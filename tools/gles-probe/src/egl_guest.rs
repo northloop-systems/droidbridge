@@ -1,5 +1,11 @@
 #![no_std]
 
+use core::sync::atomic::{AtomicU32, Ordering};
+static CURRENT: AtomicU32 = AtomicU32::new(0);
+#[no_mangle]
+pub extern "C" fn ddb_current() -> u32 {
+    CURRENT.load(Ordering::Relaxed)
+}
 use core::{ffi::c_void, ptr};
 
 type Token = *mut c_void;
@@ -17,11 +23,15 @@ extern "C" {
 pub extern "C" fn ddb_egl_wire(op: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
     let words = [op, a, b, c, d, 0];
     let mut reply = [0u8; 4];
-    if unsafe { write(1, words.as_ptr().cast(), 24) } != 24 { return 0; }
+    if unsafe { write(1, words.as_ptr().cast(), 24) } != 24 {
+        return 0;
+    }
     let mut used = 0;
     while used < reply.len() {
         let read_count = unsafe { read(0, reply.as_mut_ptr().add(used), reply.len() - used) };
-        if read_count <= 0 { return 0; }
+        if read_count <= 0 {
+            return 0;
+        }
         used += read_count as usize;
     }
     u32::from_le_bytes(reply)
@@ -29,13 +39,21 @@ pub extern "C" fn ddb_egl_wire(op: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
 
 #[no_mangle]
 pub extern "C" fn eglGetDisplay(native: Token) -> Token {
-    if native.is_null() && ddb_egl_wire(1, 0, 0, 0, 0) == 1 { DISPLAY } else { ptr::null_mut() }
+    if native.is_null() && ddb_egl_wire(1, 0, 0, 0, 0) == 1 {
+        DISPLAY
+    } else {
+        ptr::null_mut()
+    }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn eglInitialize(display: Token, major: *mut i32, minor: *mut i32) -> u32 {
-    if display != DISPLAY || major.is_null() || minor.is_null() { return 0; }
-    if ddb_egl_wire(2, 0, 0, 0, 0) != 0x0105 { return 0; }
+    if display != DISPLAY || major.is_null() || minor.is_null() {
+        return 0;
+    }
+    if ddb_egl_wire(2, 0, 0, 0, 0) != 0x0105 {
+        return 0;
+    }
     major.write(1);
     minor.write(5);
     1
@@ -43,18 +61,32 @@ pub unsafe extern "C" fn eglInitialize(display: Token, major: *mut i32, minor: *
 
 #[no_mangle]
 pub unsafe extern "C" fn eglChooseConfig(
-    display: Token, attrs: *const i32, output: *mut Token, count: i32, found: *mut i32,
+    display: Token,
+    attrs: *const i32,
+    output: *mut Token,
+    count: i32,
+    found: *mut i32,
 ) -> u32 {
-    if display != DISPLAY || output.is_null() || found.is_null() || count != 1 || !attrs.is_null() { return 0; }
-    if ddb_egl_wire(3, 0, 0, 0, 0) != 1 { return 0; }
+    if display != DISPLAY || output.is_null() || found.is_null() || count != 1 || !attrs.is_null() {
+        return 0;
+    }
+    if ddb_egl_wire(3, 0, 0, 0, 0) != 1 {
+        return 0;
+    }
     output.write(CONFIG);
     found.write(1);
     1
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn eglCreatePbufferSurface(display: Token, config: Token, attrs: *const i32) -> Token {
-    if display != DISPLAY || config != CONFIG || attrs.is_null() { return ptr::null_mut(); }
+pub unsafe extern "C" fn eglCreatePbufferSurface(
+    display: Token,
+    config: Token,
+    attrs: *const i32,
+) -> Token {
+    if display != DISPLAY || config != CONFIG || attrs.is_null() {
+        return ptr::null_mut();
+    }
     if attrs.read() != 0x3057 || attrs.add(2).read() != 0x3056 || attrs.add(4).read() != 0x3038 {
         return ptr::null_mut();
     }
@@ -66,9 +98,19 @@ pub unsafe extern "C" fn eglCreatePbufferSurface(display: Token, config: Token, 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn eglCreateContext(display: Token, config: Token, share: Token, attrs: *const i32) -> Token {
-    if display != DISPLAY || config != CONFIG || !share.is_null() || attrs.is_null()
-        || attrs.read() != 0x3098 || attrs.add(1).read() != 3 || attrs.add(2).read() != 0x3038
+pub unsafe extern "C" fn eglCreateContext(
+    display: Token,
+    config: Token,
+    share: Token,
+    attrs: *const i32,
+) -> Token {
+    if display != DISPLAY
+        || config != CONFIG
+        || !share.is_null()
+        || attrs.is_null()
+        || attrs.read() != 0x3098
+        || attrs.add(1).read() != 3
+        || attrs.add(2).read() != 0x3038
         || ddb_egl_wire(5, 0, 0, 0, 0) != 1
     {
         return ptr::null_mut();
@@ -79,26 +121,34 @@ pub unsafe extern "C" fn eglCreateContext(display: Token, config: Token, share: 
 #[no_mangle]
 pub extern "C" fn eglMakeCurrent(display: Token, draw: Token, read: Token, context: Token) -> u32 {
     if display == DISPLAY && draw == SURFACE && read == SURFACE && context == CONTEXT {
-        ddb_egl_wire(6, 0, 0, 0, 0)
-    } else { 0 }
+        let ok = ddb_egl_wire(6, 0, 0, 0, 0);
+        CURRENT.store(ok, Ordering::Relaxed);
+        ok
+    } else {
+        0
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn eglSwapBuffers(display: Token, surface: Token) -> u32 {
-    if display == DISPLAY && surface == SURFACE { ddb_egl_wire(10, 0, 0, 0, 0) } else { 0 }
+    if display == DISPLAY && surface == SURFACE {
+        ddb_egl_wire(10, 0, 0, 0, 0)
+    } else {
+        0
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn eglTerminate(display: Token) -> u32 {
-    if display == DISPLAY { ddb_egl_wire(11, 0, 0, 0, 0) } else { 0 }
+    if display == DISPLAY {
+        CURRENT.store(0, Ordering::Relaxed);
+        ddb_egl_wire(11, 0, 0, 0, 0)
+    } else {
+        0
+    }
 }
 
 // DDB's compatibility surface operations, separate from the public EGL ABI.
-#[no_mangle]
-pub extern "C" fn ddb_surface_shift(x: f32, y: f32) -> u32 {
-    ddb_egl_wire(12, x.to_bits(), y.to_bits(), 0, 0)
-}
-
 #[no_mangle]
 pub extern "C" fn ddb_surface_resize(width: u32, height: u32) -> u32 {
     ddb_egl_wire(13, width, height, 0, 0)

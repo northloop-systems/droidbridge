@@ -26,6 +26,6 @@ shared=(-flavor gnu -m aarch64linux -shared --no-undefined -z noexecstack -rpath
 unshare -Urn -- "$lld" "${shared[@]}" --soname libEGL.so -o "$out/libEGL.so" \
     "$out/egl_guest.o" "$bionic/lib64/bionic/libc.so"
 unshare -Urn -- "$lld" "${shared[@]}" --soname libGLESv3.so -o "$out/libGLESv3.so" \
-    "$out/gles_guest.o" "$out/libEGL.so"
+    "$out/gles_guest.o" "$out/libEGL.so" "$bionic/lib64/bionic/libc.so"
 unshare -Urn -- "$rustc" --edition=2021 -D warnings -C panic=abort \
     "$tools/gles-probe/src/host.rs" -o "$out/host-egl"
