@@ -1,4 +1,4 @@
-use ddb_managed_fixture::{fixture_activity, palette, render};
+use ddb_managed_fixture::{admitted_activity, fixture_activity, palette, render};
 use std::{env, fs, io, io::Read, path::Path, process::ExitCode};
 
 fn bounded(path: &str, max: u64) -> io::Result<String> {
@@ -13,7 +13,7 @@ fn bounded(path: &str, max: u64) -> io::Result<String> {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
-        [cmd, apk, badging] if cmd == "profile" => {
+        [cmd, apk, badging] if cmd == "profile" || cmd == "admitted-profile" => {
             if Path::new(apk).extension().and_then(|s| s.to_str()) != Some("apk") {
                 return Err("the managed fixture profile requires a single .apk file".into());
             }
@@ -22,14 +22,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             let report = droidbridge::inspect(Path::new(apk))?;
             let expected = report.libraries.get(&droidbridge::Abi::Arm64);
-            let expected = expected.is_some_and(|libs| libs.len() == 1 && libs.contains("libddb_fixture_jni.so"));
+            let member = expected.filter(|libs| libs.len() == 1)
+                .and_then(|libs| libs.iter().next()).filter(|name| {
+                    let b = name.as_bytes();
+                    (7..=96).contains(&b.len()) && name.starts_with("lib") && name.ends_with(".so")
+                        && b.iter().all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+                });
             if !report.has_dex || report.inspected_apks.len() != 1
-                || report.libraries.len() != 1 || !expected || !report.unsupported_abis.is_empty()
+                || report.libraries.len() != 1 || member.is_none() || !report.unsupported_abis.is_empty()
                 || !report.deferred_apks.is_empty()
             {
                 return Err("expected a single authored managed/native fixture APK".into());
             }
-            println!("{}", fixture_activity(&bounded(badging, 16 * 1024)?)?);
+            let report = bounded(badging, 16 * 1024)?;
+            if cmd == "profile" {
+                if member.map(String::as_str) != Some("libddb_fixture_jni.so") {
+                    return Err("legacy proof requires its exact fixture native module".into());
+                }
+                println!("{}", fixture_activity(&report)?);
+            } else {
+                let (package, component) = admitted_activity(&report)?;
+                println!("{package} {component} {}", member.unwrap());
+            }
         }
         [cmd, asset] if cmd == "palette" => {
             let text = bounded(asset, 6)?;

@@ -132,6 +132,11 @@ public final class StartupWitness {
             stage("FPEL", "A");
             require(this == getApplicationContext() && PACKAGE.equals(getPackageName()));
             require(getAssets() != null);
+            // Reject missing split before native registration; Activity also reads it.
+            try { readExpected(this, "fixture/signed-split.txt", "ddb-signed-split-startup-v1\n"); }
+            catch (IOException error) {
+                throw new IllegalStateException("signed split asset unavailable during Activity startup", error);
+            }
             Handler main = new Handler(Looper.getMainLooper());
             require(main.post(new Runnable() {
                 @Override public void run() {

@@ -52,6 +52,8 @@ if [[ $# -ge 11 ]]; then
     bionic_args=("$(realpath -- "${11}")")
     harness=bionic_jni_harness
 fi
+native_deps="${DDB_AUTHORED_NATIVE_DEPS:-0}"
+[[ $native_deps == 0 || ($native_deps == 1 && ${#bionic_args[@]} == 1) ]]
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 mkdir -p "$stage/app-classes" "$stage/compat-classes" "$stage/dex" "$stage/convert-in" "$stage/convert-out" \
@@ -80,20 +82,96 @@ host_java() {
         -XX:ActiveProcessorCount=1 -Xmx256m -Djava.awt.headless=true "$@"
 }
 
+# Two distinct authored identities; actual admission derives from signed bytes.
+fixture_package=org.northloop.ddb.fixture
+fixture_component=org.northloop.ddb.fixture.BootActivity
+fixture_method=nativeBridge
+fixture_lib=libddb_fixture_jni.so
+case "${DDB_AUTHORED_FIXTURE_VARIANT:-classic}" in
+    classic) ;;
+    alternative)
+        fixture_package=dev.ddb.alternate
+        fixture_component=dev.ddb.alternate.AlternateActivity
+        fixture_method=advanceNative
+        fixture_lib=libalternate_entry.so
+        ;;
+    *) echo "Unknown authored fixture variant" >&2; exit 1 ;;
+esac
+mkdir -p "$stage/fixture-profile"
+unshare -Urn -- python3 -I - "$source_dir" "$activity" "$stage/fixture-profile"     "$fixture_package" "$fixture_component" "$fixture_method" <<'PY2'
+from pathlib import Path
+import sys
+src, variant, out, package, component, method = sys.argv[1:]
+src, out = Path(src), Path(out)
+name = component.rsplit('.', 1)[1]
+for path, target in (
+    (src / "fixture/AndroidManifest.xml", "AndroidManifest.xml"),
+    (src / "fixture/AssetSplitManifest.xml", "AssetSplitManifest.xml"),
+    (src / "fixture/NativeSplitManifest.xml", "NativeSplitManifest.xml"),
+    (src / variant / "src/org/northloop/ddb/fixture/BootActivity.java", name + ".java"),
+    (src / "fixture/src/org/northloop/ddb/fixture/StartupWitness.java", "StartupWitness.java"),
+):
+    text = path.read_text()
+    (out / target).write_text(text.replace("org.northloop.ddb.fixture", package)
+        .replace("BootActivity", name).replace("nativeBridge", method))
+PY2
+export DDB_FIXTURE_CLASS="${fixture_component//./\/}"
+export DDB_FIXTURE_METHOD="$fixture_method"
+export DDB_FIXTURE_LIB="$fixture_lib"
+# Negative controls mutate only explicitly authored regression declarations.
+# They never broaden package admission or change an Android payload at runtime.
+case "${DDB_AUTHORED_FIXTURE_FAULT:-none}" in
+    none) ;;
+    guest-class) export DDB_FIXTURE_CLASS="$DDB_FIXTURE_CLASS"_Wrong ;;
+    guest-method) export DDB_FIXTURE_METHOD="$fixture_method"_Wrong ;;
+    wrong-secondary)
+        sed -i "s/${fixture_method}Read/${fixture_method}ReadWrong/g" "$stage/fixture-profile/${fixture_component##*.}.java"
+        ;;
+    duplicate-descriptor)
+        sed -i '/private static native int .*Read();/a\    private static native int duplicateRead();' "$stage/fixture-profile/${fixture_component##*.}.java"
+        ;;
+    missing-declaration)
+        sed -i '/private static native void .*Reset();/d; /        .*Reset();/d; /throw new IllegalStateException("typed native void side effect");/d' "$stage/fixture-profile/${fixture_component##*.}.java"
+        ;;
+    unsupported-descriptor)
+        sed -i 's/String witness/Object witness/g' "$stage/fixture-profile/${fixture_component##*.}.java"
+        ;;
+    *) echo "Unknown authored fixture declaration control" >&2; exit 1 ;;
+esac
+
 bash "$bridge/build-fixture.sh" --asset-pipes "$7" "$8" "$9" "${10}" "$stage/native" "${bionic_args[@]}" "${gles_args[@]}"
 
 # Build both manifests/resources before compiling the APK's own classes. The
 # negative is authored and freshly signed with the same DEX/native bytes.
 unshare -Urn -- "$sdk/aapt2" compile --dir "$source_dir/fixture/res" -o "$stage/authored-res.zip"
-unshare -Urn -- "$sdk/aapt2" link -I "$platform" --manifest "$source_dir/fixture/AndroidManifest.xml" \
+unshare -Urn -- "$sdk/aapt2" link -I "$platform" --manifest "$stage/fixture-profile/AndroidManifest.xml" \
     -A "$source_dir/fixture/assets" -R "$stage/authored-res.zip" --auto-add-overlay \
     --java "$stage/generated-api" -o "$stage/unsigned.apk"
-unshare -Urn -- "$sdk/aapt2" link -I "$platform" --manifest "$source_dir/fixture/AssetSplitManifest.xml" \
+unshare -Urn -- "$sdk/aapt2" link -I "$platform" --manifest "$stage/fixture-profile/AssetSplitManifest.xml" \
     -A "$source_dir/fixture/split-assets" -o "$stage/unsigned-asset-split.apk"
 unshare -Urn -- "$sdk/zipalign" -p -f 4 "$stage/unsigned-asset-split.apk" "$stage/unsigned-asset-split.aligned.apk"
+if [[ $native_deps == 1 ]]; then
+    # Freshly signed wrong-version control uses exactly the same native bytes.
+    sed 's/android:versionCodeMajor="2"/android:versionCodeMajor="3"/' \
+        "$stage/fixture-profile/NativeSplitManifest.xml" > "$stage/NativeSplitMismatch.xml"
+    for manifest in "$stage/fixture-profile/NativeSplitManifest.xml" "$stage/NativeSplitMismatch.xml"; do
+        native_suffix=native-split
+        if [[ $manifest == "$stage/NativeSplitMismatch.xml" ]]; then native_suffix=native-mismatch; fi
+        unshare -Urn -- "$sdk/aapt2" link -I "$platform" --manifest "$manifest" \
+            -o "$stage/unsigned-$native_suffix.apk"
+        unshare -Urn -- python3 -I - "$stage/unsigned-$native_suffix.apk" "$stage/native/libddb_fixture_helper.so" <<'PY2'
+from zipfile import ZipFile
+import sys
+with ZipFile(sys.argv[1], "a") as z:
+    z.write(sys.argv[2], "lib/arm64-v8a/libddb_fixture_helper.so")
+PY2
+        unshare -Urn -- "$sdk/zipalign" -p -f 4 "$stage/unsigned-$native_suffix.apk" "$stage/unsigned-$native_suffix.aligned.apk"
+    done
+    readelf -d "$stage/native/$fixture_lib" | grep -F 'Shared library: [libddb_fixture_helper.so]' >/dev/null
+fi
 # Package-owned negatives only: one required provider refuses, and an
 # otherwise provider-free launcher inherits an application permission.
-unshare -Urn -- python3 -I - "$source_dir/fixture/AndroidManifest.xml" "$stage" <<'PY2'
+unshare -Urn -- python3 -I - "$stage/fixture-profile/AndroidManifest.xml" "$stage" <<'PY2'
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
@@ -128,9 +206,9 @@ for negative in provider-reject permission-reject; do
 done
 
 host_java -m jdk.compiler/com.sun.tools.javac.Main -source 8 -target 8 -Xlint:all,-options -Werror \
-    -cp "$platform" -d "$stage/app-classes" "$source_dir/$activity/src/org/northloop/ddb/fixture/BootActivity.java" \
-    "$source_dir/fixture/src/org/northloop/ddb/fixture/StartupWitness.java" \
-    "$stage/generated-api/org/northloop/ddb/fixture/R.java"
+    -cp "$platform" -d "$stage/app-classes" "$stage/fixture-profile/${fixture_component##*.}.java" \
+    "$stage/fixture-profile/StartupWitness.java" \
+    "$stage/generated-api/${fixture_package//./\/}/R.java"
 find "$source_dir/api" "$source_dir/../../runtime/android-threading/src" "$source_dir/../../runtime/android-package-assets/src" -name '*.java' | sort > "$stage/api-sources"
 host_java -m jdk.compiler/com.sun.tools.javac.Main -source 8 -target 8 -Xlint:all,-options -Werror \
     -d "$stage/compat-classes" "@$stage/api-sources"
@@ -139,11 +217,11 @@ host_java -m jdk.jartool/sun.tools.jar.Main --create --file "$stage/compat.jar" 
 host_java -cp "$sdk/lib/d8.jar" com.android.tools.r8.D8 \
     --lib "$platform" --min-api 28 --output "$stage/dex" "$stage/authored-input.jar"
 for which in unsigned unsigned-provider-reject unsigned-permission-reject; do
-    unshare -Urn -- python3 -I - "$stage/$which.apk" "$stage/dex/classes.dex" "$stage/native/libddb_fixture_jni.so" <<'PY2'
+    unshare -Urn -- python3 -I - "$stage/$which.apk" "$stage/dex/classes.dex" "$stage/native/$fixture_lib" "$fixture_lib" <<'PY2'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "a") as z:
     z.write(sys.argv[2], "classes.dex")
-    z.write(sys.argv[3], "lib/arm64-v8a/libddb_fixture_jni.so")
+    z.write(sys.argv[3], "lib/arm64-v8a/" + sys.argv[4])
 PY2
     unshare -Urn -- "$sdk/zipalign" -p -f 4 "$stage/$which.apk" "$stage/$which.aligned.apk"
 done
@@ -162,13 +240,18 @@ sign_apk() {
 }
 sign_apk "$stage/unsigned.aligned.apk" "$stage/convert-in/fixture.apk" "$stage/signing.txt"
 sign_apk "$stage/unsigned-asset-split.aligned.apk" "$stage/asset-split.apk" "$stage/asset-split-signing.txt"
+if [[ $native_deps == 1 ]]; then
+    for native_suffix in native-split native-mismatch; do
+        sign_apk "$stage/unsigned-$native_suffix.aligned.apk" "$stage/$native_suffix.apk" "$stage/$native_suffix-signing.txt"
+    done
+fi
 for negative in provider-reject permission-reject; do
     sign_apk "$stage/unsigned-$negative.aligned.apk" "$stage/$negative.apk" "$stage/$negative-signing.txt"
-    unshare -Urn -- python3 -I - "$stage/convert-in/fixture.apk" "$stage/$negative.apk" <<'PY2'
+    unshare -Urn -- python3 -I - "$stage/convert-in/fixture.apk" "$stage/$negative.apk" "$fixture_lib" <<'PY2'
 from zipfile import ZipFile
 import sys
 with ZipFile(sys.argv[1]) as normal, ZipFile(sys.argv[2]) as rejected:
-    for name in ("classes.dex", "lib/arm64-v8a/libddb_fixture_jni.so", "resources.arsc", "assets/fixture/palette.rgb"):
+    for name in ("classes.dex", "lib/arm64-v8a/" + sys.argv[3], "resources.arsc", "assets/fixture/palette.rgb"):
         if normal.read(name) != rejected.read(name):
             raise SystemExit("startup control must differ only in its signed manifest")
     if normal.read("AndroidManifest.xml") == rejected.read("AndroidManifest.xml"):
@@ -176,7 +259,9 @@ with ZipFile(sys.argv[1]) as normal, ZipFile(sys.argv[2]) as rejected:
 PY2
 done
 unshare -Urn -- "$sdk/aapt2" dump badging "$stage/convert-in/fixture.apk" > "$stage/badging.txt"
-component=$(unshare -Urn -- "$runtime" profile "$stage/convert-in/fixture.apk" "$stage/badging.txt")
+admission=$(unshare -Urn -- "$runtime" admitted-profile "$stage/convert-in/fixture.apk" "$stage/badging.txt")
+read -r package component admitted_lib <<<"$admission"
+[[ $package == "$fixture_package" && $component == "$fixture_component" && $admitted_lib == "$fixture_lib" ]]
 unshare -Urn -- unzip -p "$stage/convert-in/fixture.apk" assets/fixture/palette.rgb > "$stage/palette.rgb"
 unshare -Urn -- "$runtime" palette "$stage/palette.rgb" >/dev/null
 
@@ -187,14 +272,14 @@ bash "$bridge/jvm-child.sh" "$java_home" "$stage/convert-in" "$stage/convert-out
     -jar /input/converter.jar /input/fixture.apk /out/guest.jar --classpath /input/compat.jar --threads 1 >&2
 find "$stage/app-classes" -name '*.class' -printf '%P\n' | sort > "$stage/authored-class-list.txt"
 unshare -Urn -- python3 -I - "$stage/convert-in/fixture.apk" "$stage/convert-out/guest.jar" "$stage/translated-classes.txt" \
-    "$stage/authored-class-list.txt" <<'PY'
+    "$stage/authored-class-list.txt" "$admitted_lib" <<'PY'
 from pathlib import Path
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as apk:
     entries = set(apk.namelist())
     assert {"classes.dex", "AndroidManifest.xml", "assets/fixture/palette.rgb"} <= entries
     assert not any(n.endswith(".class") for n in entries)
-    assert {n for n in entries if n.startswith("lib/")} == {"lib/arm64-v8a/libddb_fixture_jni.so"}
+    assert {n for n in entries if n.startswith("lib/")} == {"lib/arm64-v8a/" + sys.argv[5]}
 with zipfile.ZipFile(sys.argv[2]) as guest:
     classes = sorted(n for n in guest.namelist() if n.endswith(".class"))
     expected = Path(sys.argv[4]).read_text(encoding="ascii").splitlines()
@@ -205,8 +290,10 @@ cp "$stage/convert-out/guest.jar" "$stage/boot-in/guest.jar"
 cp "$stage/compat.jar" "$stage/boot-in/compat.jar"
 cp "$stage/native/libddb_live_jni.so" "$stage/boot-in/"
 cp "$stage/native/$harness" "$stage/guest-in/"
-unshare -Urn -- unzip -p "$stage/convert-in/fixture.apk" lib/arm64-v8a/libddb_fixture_jni.so > "$stage/guest-in/libddb_fixture_jni.so"
-cmp "$stage/native/libddb_fixture_jni.so" "$stage/guest-in/libddb_fixture_jni.so"
+if [[ $native_deps == 0 ]]; then
+    unshare -Urn -- unzip -p "$stage/convert-in/fixture.apk" "lib/arm64-v8a/$admitted_lib" > "$stage/guest-in/libddb_admitted_module.so"
+    cmp "$stage/native/$admitted_lib" "$stage/guest-in/libddb_admitted_module.so"
+fi
 if [[ ${#gles_args[@]} -ge 1 ]]; then
     cp "$stage/native/libEGL.so" "$stage/native/libGLESv3.so" "$stage/guest-in/"
     if [[ $audio == true ]]; then cp "$stage/native/libOpenSLES.so" "$stage/guest-in/"; fi
@@ -229,7 +316,7 @@ done
 boot_input="$stage/boot-in"
 asset_src="$source_dir/../nested-apk-proof/src"
 host_java -m jdk.compiler/com.sun.tools.javac.Main -Xlint:all -Werror -cp "$sdk/lib/apksigner.jar" \
-    -d "$stage/asset-service-classes" "$asset_src/VerifyNestedApk.java" "$asset_src/InstallIdentity.java" "$asset_src/SignedAssetService.java"
+    -d "$stage/asset-service-classes" "$asset_src/VerifyNestedApk.java" "$asset_src/InstallIdentity.java" "$asset_src/SignedAssetService.java" "$asset_src/StageAuthoredNative.java"
 
 # The authored fixtures, including negative manifests, each get their own
 # complete authenticated exact-member set. Nothing under the asset archive
@@ -258,8 +345,62 @@ for key, original in (("boot-in", base),
         outer.write(original, "base.apk")
         if key != "base-only":
             outer.write(split, "config.assets.apk")
+        if (root / "native-split.apk").is_file():
+            outer.write(root / "native-split.apk", "config.native.apk")
     os.chmod(output, 0o400)
+if (root / "native-split.apk").is_file():
+    for key in ("native-absent", "native-mismatch"):
+        output = root / "asset-archives" / (key + ".apkm")
+        with ZipFile(output, "x", compression=ZIP_DEFLATED) as outer:
+            outer.write(base, "base.apk")
+            outer.write(split, "config.assets.apk")
+            if key == "native-mismatch":
+                outer.write(root / "native-mismatch.apk", "config.native.apk")
+        os.chmod(output, 0o400)
 PY2
+
+if [[ $native_deps == 1 ]]; then
+    mkdir -m 700 "$stage/native-stage"
+    host_java -cp "$stage/asset-service-classes:$sdk/lib/apksigner.jar" StageAuthoredNative \
+        "$asset_reader" "$stage/asset-archives/boot-in.apkm" "$package" "$admitted_lib" "$stage/native-stage" > "$stage/native-deps.txt"
+    cat "$stage/native-deps.txt" >&2
+    cmp "$stage/native/$admitted_lib" "$stage/native-stage/$admitted_lib"
+    cmp "$stage/native/libddb_fixture_helper.so" "$stage/native-stage/libddb_fixture_helper.so"
+    cp "$stage/native-stage/$admitted_lib" "$stage/guest-in/libddb_admitted_module.so"
+    cp "$stage/native-stage/libddb_fixture_helper.so" "$stage/guest-in/"
+    # The staged payload is exact signed bytes; no unsigned or different split
+    # can supply a missing dependency. Raw probe uses only authored libraries.
+    mkdir -m 700 "$stage/guest-without-helper"
+    cp "$stage/guest-in/"* "$stage/guest-without-helper/"
+    rm "$stage/guest-without-helper/libddb_fixture_helper.so"
+    missing_helper_status=0
+    printf '1\n' | bash "$bridge/guest-child.sh" "${guest_args[@]}" "$stage/guest-without-helper" "${bionic_args[@]}" \
+        > "$stage/missing-helper.messages" || missing_helper_status=$?
+    [[ $missing_helper_status == 5 && ! -s "$stage/missing-helper.messages" ]]
+    printf 'Missing signed native helper: Bionic refused entry library (exit 5), no callbacks.\n' >&2
+    for native_negative in native-absent native-mismatch; do
+        mkdir -m 700 "$stage/rejected-$native_negative"
+        if host_java -cp "$stage/asset-service-classes:$sdk/lib/apksigner.jar" StageAuthoredNative \
+            "$asset_reader" "$stage/asset-archives/$native_negative.apkm" "$package" "$admitted_lib" \
+            "$stage/rejected-$native_negative" > "$stage/$native_negative.out" 2> "$stage/$native_negative.err"; then
+            echo 'Invalid signed native member set unexpectedly admitted modules.' >&2
+            exit 1
+        fi
+        [[ -z $(find "$stage/rejected-$native_negative" -mindepth 1 -print -quit) ]]
+        if [[ $native_negative == native-absent ]]; then
+            grep -F 'nested APK validation or index construction' "$stage/$native_negative.err" >/dev/null
+        else
+            grep -F 'signed APK package/split identity rejected' "$stage/$native_negative.err" >/dev/null
+        fi
+        printf 'Rejected authored split set %s before staging any native module.\n' "$native_negative" | tee -a "$stage/native-deps.txt" >&2
+    done
+    (
+        cd "$stage/native-stage"
+        sha256sum -- "$admitted_lib" libddb_fixture_helper.so
+        readelf -d "$admitted_lib" | grep -F 'Shared library: [libddb_fixture_helper.so]'
+        printf 'Real Bionic missing-helper refusal: exit 5, no native callbacks.\n'
+    ) >> "$stage/native-deps.txt"
+fi
 
 # Neither isolated process can see the APK, original JVM classes or user data.
 # The launcher supervises two dedicated inherited asset channels. They do
@@ -271,10 +412,11 @@ live_boot() {
     local -a members=(base.apk)
     if [[ $mode == base+split ]]; then members+=(config.assets.apk)
     elif [[ $mode != base ]]; then return 1; fi
+    if [[ $native_deps == 1 ]]; then members+=(config.native.apk); fi
     unshare -Urn -- python3 -I "$source_dir/run-with-signed-assets.py" --broker \
         "$java_bin" -XX:ActiveProcessorCount=1 -Xmx128m -Djava.awt.headless=true -Xverify:all \
         -cp "$stage/asset-service-classes:$sdk/lib/apksigner.jar" SignedAssetService --pipes \
-        "$asset_reader" "$bundle" org.northloop.ddb.fixture arm64-v8a "${members[@]}" \
+        "$asset_reader" "$bundle" "$package" arm64-v8a "${members[@]}" \
         --supervisor "$stage/native/supervisor" --asset-pipes \
         "$bridge/jvm-child.sh" "$java_home" "$boot_input" "$jvm_output" -Xverify:all -Xcheck:jni \
         -cp /input/compat.jar:/input/guest.jar ddb.runtime.Launcher "$component" /input/libddb_live_jni.so "${java_args[@]}" \
@@ -307,7 +449,7 @@ for negative in provider-reject permission-reject; do
         exit 1
     fi
 done
-grep -F 'required local provider did not initialize: org.northloop.ddb.fixture.StartupWitness$EarlyProvider' \
+grep -F "required local provider did not initialize: $package.StartupWitness\$EarlyProvider" \
     "$stage/provider-reject.stderr" >/dev/null
 grep -F 'launcher lacks local front-door access' "$stage/permission-reject.stderr" >/dev/null
 printf 'Signed local provider startup refusal: no Application onCreate or Activity frame.\n' >&2
@@ -316,9 +458,10 @@ printf 'Signed inherited application permission refusal: no startup callbacks or
 graphics_args=()
 if [[ ${#gles_args[@]} -ge 1 ]]; then
     mkdir -m 700 "$stage/guest-without-gles" "$stage/boot-out-bad-draw"
-    cp "$stage/guest-in/$harness" "$stage/guest-in/libddb_fixture_jni.so" \
+    cp "$stage/guest-in/$harness" "$stage/guest-in/libddb_admitted_module.so" \
         "$stage/guest-in/libEGL.so" "$stage/guest-without-gles/"
     if [[ $audio == true ]]; then cp "$stage/native/libOpenSLES.so" "$stage/guest-without-gles/"; fi
+    if [[ $native_deps == 1 ]]; then cp "$stage/guest-in/libddb_fixture_helper.so" "$stage/guest-without-gles/"; fi
     missing_gles_status=0
     printf '1\n' | bash "$bridge/guest-child.sh" "${guest_args[@]}" "$stage/guest-without-gles" "${bionic_args[@]}" \
         > "$stage/missing-gles.messages" || missing_gles_status=$?
@@ -328,8 +471,9 @@ if [[ ${#gles_args[@]} -ge 1 ]]; then
         graphics_args=(--interaction-graphics "$gles/host-child.sh" "$stage/native/host-egl" --interaction "$stage/session-frames")
         if [[ $audio == true ]]; then
             mkdir -m 700 "$stage/guest-without-audio" "$stage/audio-nack"
-            cp "$stage/guest-in/$harness" "$stage/guest-in/libddb_fixture_jni.so" \
+            cp "$stage/guest-in/$harness" "$stage/guest-in/libddb_admitted_module.so" \
                 "$stage/guest-in/libEGL.so" "$stage/guest-in/libGLESv3.so" "$stage/guest-without-audio/"
+            if [[ $native_deps == 1 ]]; then cp "$stage/guest-in/libddb_fixture_helper.so" "$stage/guest-without-audio/"; fi
             missing_audio_status=0
             printf '1\n' | bash "$bridge/guest-child.sh" "${guest_args[@]}" "$stage/guest-without-audio" "${bionic_args[@]}" \
                 > "$stage/missing-audio.messages" || missing_audio_status=$?
@@ -369,7 +513,10 @@ fi
 [[ ! -s "$stage/no-asset-split.commands" ]]
 grep -F 'signed split asset unavailable during Activity startup' "$stage/no-asset-split.stderr" >/dev/null
 printf 'Signed base alone refused the missing split-only Activity asset and emitted no frame.\n' >&2
-live_boot "$stage/guest-in" "$stage/boot-out" "${graphics_args[@]}" > "$stage/frame.commands" 2> "$stage/live-jni.txt"
+if ! live_boot "$stage/guest-in" "$stage/boot-out" "${graphics_args[@]}" > "$stage/frame.commands" 2> "$stage/live-jni.txt"; then
+    cat "$stage/live-jni.txt" >&2
+    exit 1
+fi
 grep -Fx 'DDB signed startup read the split-only asset; main and worker Looper callbacks completed' \
     "$stage/live-jni.txt" >/dev/null
 grep -Fx 'DDB signed framework startup: factory, Application attach, ordered providers, Application onCreate, Activity onCreate with null saved state' \

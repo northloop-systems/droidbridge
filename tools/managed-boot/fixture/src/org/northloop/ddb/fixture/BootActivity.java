@@ -9,14 +9,28 @@ import java.io.IOException;
 import java.io.InputStream;
 
 public final class BootActivity extends Activity {
-    private native boolean bindBridge();
+    private static native int nativeBridgeRead();
+    private static native int nativeBridgeTransform(int value);
+    private static native void nativeBridgeReset();
     private static native int nativeBridge(int value, String witness);
+
+    private static void verifyTypedNativeMethods() {
+        if (nativeBridgeRead() != 11) throw new IllegalStateException("initial native scalar");
+        int input = Integer.MIN_VALUE + 41;
+        int expected = Integer.rotateLeft(input, 5) ^ 0x51;
+        if (nativeBridgeTransform(input) != expected || nativeBridgeRead() != expected) {
+            throw new IllegalStateException("typed native integer result");
+        }
+        nativeBridgeReset();
+        if (nativeBridgeRead() != -17) throw new IllegalStateException("typed native void side effect");
+        System.err.println("DDB typed native Java assertions: integer argument, result, state, and void side effect passed");
+    }
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         StartupWitness.activityOnCreate(this, state);
-        if (!bindBridge()) throw new IllegalStateException("fixture native registration failed");
+        verifyTypedNativeMethods();
         if (nativeBridge(17, "A\uD83D\uDE03Z") != 42) throw new IllegalStateException("fixture native callback failed");
         final Paint paint = new Paint();
         paint.setColor(0xff000000 | palette());

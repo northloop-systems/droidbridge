@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+export DDB_FIXTURE_CLASS="${DDB_FIXTURE_CLASS:-org/northloop/ddb/fixture/BootActivity}"
+export DDB_FIXTURE_METHOD="${DDB_FIXTURE_METHOD:-nativeBridge}"
+fixture_lib="${DDB_FIXTURE_LIB:-libddb_fixture_jni.so}"
+[[ $fixture_lib =~ ^lib[A-Za-z0-9_]+\.so$ ]]
 asset_pipes=false
 if [[ ${1:-} == --asset-pipes ]]; then
     shift
@@ -68,6 +72,15 @@ fi
 host=(--edition=2021 -D warnings -C panic=abort)
 guest=("${host[@]}" --target=aarch64-linux-android -C relocation-model=pic -C opt-level=2)
 guest_assets=()
+if [[ ${DDB_AUTHORED_NATIVE_DEPS:-0} == 1 ]]; then
+    [[ $asset_pipes == true && -n $bionic ]]
+    unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_fixture_helper --crate-type lib --emit=obj \
+        "$source_dir/src/fixture_helper.rs" -o "$out/fixture_helper.o"
+    unshare -Urn -- "$lld" -flavor gnu -m aarch64linux -shared --no-undefined -z noexecstack \
+        --soname libddb_fixture_helper.so -o "$out/libddb_fixture_helper.so" "$out/fixture_helper.o"
+    fixture_config+=(--cfg authored_native_deps)
+    fixture_objects+=("$out/libddb_fixture_helper.so")
+fi
 if [[ $asset_pipes == true ]]; then
     unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_asset_abi --crate-type rlib \
         "$repo/compat/assets-abi/src/lib.rs" -o "$out/libddb_asset_abi.rlib"
@@ -100,25 +113,25 @@ else
         -o "$out/linux_jni_harness" "$out/fixture-start.o" "$out/libddb_guest.a" "$cross/lib/libc.so.6"
 fi
 unshare -Urn -- "$lld" -flavor gnu -m aarch64linux -shared --no-undefined -z noexecstack \
-    -rpath '$ORIGIN' --soname libddb_fixture_jni.so -o "$out/libddb_fixture_jni.so" \
+    -rpath '$ORIGIN' --soname "$fixture_lib" -o "$out/$fixture_lib" \
     "$out/fixture_library.o" "${fixture_objects[@]}"
 if [[ $gles == true ]]; then
-    readelf -d "$out/libddb_fixture_jni.so" | grep -F 'Shared library: [libEGL.so]' >/dev/null
-    readelf -d "$out/libddb_fixture_jni.so" | grep -F 'Shared library: [libGLESv3.so]' >/dev/null
+    readelf -d "$out/$fixture_lib" | grep -F 'Shared library: [libEGL.so]' >/dev/null
+    readelf -d "$out/$fixture_lib" | grep -F 'Shared library: [libGLESv3.so]' >/dev/null
 fi
 unshare -Urn -- "$rustc" "${host[@]}" --crate-name ddb_runtime_session --crate-type rlib \
     "$repo/src/runtime_session.rs" -o "$out/libddb_runtime_session.rlib"
 unshare -Urn -- "$rustc" "${host[@]}" --crate-name ddb_opensles --crate-type rlib \
     --cfg 'feature="host"' "$repo/compat/opensles/src/lib.rs" -o "$out/libddb_opensles.rlib"
 unshare -Urn -- "$rustc" "${host[@]}" --extern "ddb_runtime_session=$out/libddb_runtime_session.rlib" \
-    --extern "ddb_opensles=$out/libddb_opensles.rlib" "$source_dir/src/supervisor.rs" -o "$out/supervisor"
+    --extern "ddb_opensles=$out/libddb_opensles.rlib" --extern "ddb_fixture_jni=$out/libddb_host_jni.rlib" "$source_dir/src/supervisor.rs" -o "$out/supervisor"
 if [[ $audio == true ]]; then
-    readelf -d "$out/libddb_fixture_jni.so" | grep -F 'Shared library: [libOpenSLES.so]' >/dev/null
+    readelf -d "$out/$fixture_lib" | grep -F 'Shared library: [libOpenSLES.so]' >/dev/null
 fi
 readelf -h "$out/libddb_live_jni.so" | grep 'Machine:.*X86-64' >/dev/null
-readelf -h "$out/libddb_fixture_jni.so" | grep 'Machine:.*AArch64' >/dev/null
-readelf --dyn-syms --wide "$out/libddb_fixture_jni.so" | grep -E '[[:space:]]JNI_OnLoad$' >/dev/null
-if readelf --dyn-syms --wide "$out/libddb_fixture_jni.so" | grep -q 'Java_.*nativeBridge'; then
+readelf -h "$out/$fixture_lib" | grep 'Machine:.*AArch64' >/dev/null
+readelf --dyn-syms --wide "$out/$fixture_lib" | grep -E '[[:space:]]JNI_OnLoad$' >/dev/null
+if readelf --dyn-syms --wide "$out/$fixture_lib" | grep -q 'Java_'; then
     echo "Unexpected static JNI export" >&2
     exit 1
 fi

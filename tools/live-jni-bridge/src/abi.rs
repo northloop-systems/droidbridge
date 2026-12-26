@@ -4,8 +4,6 @@
 use core::ffi::{c_char, c_void};
 
 pub const VERSION: i32 = 0x0001_0006;
-pub const BOOT_CLASS: &[u8] = b"org/northloop/ddb/fixture/BootActivity\0";
-pub const BRIDGE_NAME: &[u8] = b"nativeBridge\0";
 pub const BRIDGE_SIG: &[u8] = b"(ILjava/lang/String;)I\0";
 pub const LENGTH_NAME: &[u8] = b"length\0";
 pub const LENGTH_SIG: &[u8] = b"()I\0";
@@ -45,7 +43,11 @@ pub struct Native {
     pub call_int_method_a: Option<unsafe extern "system" fn(*mut Env, Handle, Handle, *const c_void) -> i32>,
     pub slots52_112: [Handle; 61],
     pub get_static_method_id: Option<Method>,
-    pub slots114_214: [Handle; 101],
+    pub slots114_167: [Handle; 54],
+    pub get_string_utf_length: Option<unsafe extern "system" fn(*mut Env, Handle) -> i32>,
+    pub get_string_utf_chars: Option<unsafe extern "system" fn(*mut Env, Handle, *mut u8) -> *const c_char>,
+    pub release_string_utf_chars: Option<unsafe extern "system" fn(*mut Env, Handle, *const c_char)>,
+    pub slots171_214: [Handle; 44],
     pub register_natives: Option<unsafe extern "system" fn(*mut Env, Handle, *const NativeMethod, i32) -> i32>,
     pub unregister_natives: Option<unsafe extern "system" fn(*mut Env, Handle) -> i32>,
     pub slots217_227: [Handle; 11],
@@ -75,6 +77,9 @@ const _: () = {
     assert!(offset_of!(Native, get_method_id) == 33 * SLOT);
     assert!(offset_of!(Native, call_int_method_a) == 51 * SLOT);
     assert!(offset_of!(Native, get_static_method_id) == 113 * SLOT);
+    assert!(offset_of!(Native, get_string_utf_length) == 168 * SLOT);
+    assert!(offset_of!(Native, get_string_utf_chars) == 169 * SLOT);
+    assert!(offset_of!(Native, release_string_utf_chars) == 170 * SLOT);
     assert!(offset_of!(Native, register_natives) == 215 * SLOT);
     assert!(offset_of!(Native, unregister_natives) == 216 * SLOT);
     assert!(offset_of!(Native, exception_check) == 228 * SLOT);
@@ -104,3 +109,22 @@ pub struct AssetCalls {
     pub close: unsafe extern "C" fn(Handle),
 }
 pub type AssetProbeFn = unsafe extern "C" fn(*mut Env, Handle, *const AssetCalls) -> i32;
+
+pub fn valid_identifier(name: &[u8]) -> bool {
+    !name.is_empty() && name.len() <= 64
+        && (name[0].is_ascii_alphabetic() || matches!(name[0], b'_' | b'$'))
+        && name.iter().all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$'))
+}
+
+pub fn valid_class(name: &[u8]) -> bool {
+    !name.is_empty() && name.len() <= 240 && name.contains(&b'/')
+        && name.split(|&c| c == b'/').all(valid_identifier)
+}
+
+/// Fixed, audited signatures with distinct typed trampolines. A declaration
+/// table may contain at most one method for each signature (no overloads).
+pub const DESCRIPTORS: [&[u8]; 4] = [BRIDGE_SIG, b"()I\0", b"(I)I\0", b"()V\0"];
+pub type NoArgIntFn = unsafe extern "system" fn(*mut Env, Handle) -> i32;
+pub type IntFn = unsafe extern "system" fn(*mut Env, Handle, i32) -> i32;
+pub type NoArgVoidFn = unsafe extern "system" fn(*mut Env, Handle);
+pub const MAX_RECORDS: usize = DESCRIPTORS.len();

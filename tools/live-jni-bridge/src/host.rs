@@ -1,4 +1,4 @@
-use std::{cell::Cell, io::{self, BufRead, Read, Write}, ptr, sync::OnceLock, thread::{self, ThreadId}};
+use std::{ffi::CString, cell::Cell, io::{self, BufRead, Read, Write}, ptr, sync::OnceLock, thread::{self, ThreadId}};
 use ddb_fixture_jni::{self as abi, Env, Handle, Native, NativeMethod};
 
 fn read_line(reader: &mut impl BufRead) -> io::Result<String> {
@@ -87,6 +87,35 @@ unsafe fn run(env: *mut Env, value: i32, string: Handle) -> io::Result<i32> {
         .ok_or_else(|| invalid("unexpected guest result"))
 }
 
+/// Scalar callbacks contain no object arguments and share only signed values.
+/// A transport fault has no valid substitute return value; stop the isolated
+/// process rather than pretending that the native method succeeded.
+fn scalar(slot: usize, value: i32) -> i32 {
+    let mut reader = io::stdin().lock();
+    let mut writer = io::stdout().lock();
+    request(&mut writer, &format!("JVM_SCALAR {slot} {value}"))
+        .and_then(|()| read_line(&mut reader))
+        .ok().and_then(|line| line.strip_prefix("SCALAR_RETURN ")?.parse::<i32>().ok())
+        .unwrap_or_else(|| std::process::abort())
+}
+
+fn scalar_checked(class: Handle, slot: usize, value: i32) -> i32 {
+    if class.is_null() || BOOT_OWNER.get() != Some(&thread::current().id()) {
+        std::process::abort();
+    }
+    enter(|| scalar(slot, value)).unwrap_or_else(|| std::process::abort())
+}
+
+unsafe extern "system" fn noarg_int(_: *mut Env, class: Handle) -> i32 {
+    scalar_checked(class, 1, 0)
+}
+unsafe extern "system" fn int_int(_: *mut Env, class: Handle, value: i32) -> i32 {
+    scalar_checked(class, 2, value)
+}
+unsafe extern "system" fn noarg_void(_: *mut Env, class: Handle) {
+    if scalar_checked(class, 3, 0) != 0 { std::process::abort(); }
+}
+
 static BOOT_OWNER: OnceLock<ThreadId> = OnceLock::new();
 thread_local! { static JNI_ACTIVE: Cell<bool> = const { Cell::new(false) }; }
 
@@ -131,9 +160,37 @@ unsafe fn get_assets<'a>(
     Some(assets)
 }
 
-unsafe fn register(env: *mut Env, activity: Handle) -> Option<()> {
+unsafe fn jni_name(env: *mut Env, table: &Native, value: Handle, max: i32) -> Option<CString> {
+    if value.is_null() { return None; }
+    let len = table.get_string_utf_length?(env, value);
+    if !(1..=max).contains(&len) || !no_exception(table, env) { return None; }
+    let borrow = table.get_string_utf_chars?;
+    let release = table.release_string_utf_chars?;
+    let chars = borrow(env, value, ptr::null_mut());
+    if chars.is_null() { return None; }
+    let bytes = std::slice::from_raw_parts(chars.cast::<u8>(), len as usize).to_vec();
+    release(env, value, chars);
+    CString::new(bytes).ok()
+}
+
+unsafe fn register(env: *mut Env, activity: Handle, name: Handle, native_name: Handle) -> Option<()> {
     let table = abi::table(env)?;
     if activity.is_null() || !no_exception(table, env) { return None; }
+    let class_name = jni_name(env, table, name, 240)?;
+    let declaration_names = jni_name(env, table, native_name, 259)?;
+    let fields: Vec<_> = declaration_names.to_str().ok()?.split(',').collect();
+    if fields.len() != abi::MAX_RECORDS || fields[0] == "-" { return None; }
+    let mut names = Vec::with_capacity(abi::MAX_RECORDS);
+    for &name in &fields {
+        if name == "-" { names.push(None); continue; }
+        if !abi::valid_identifier(name.as_bytes()) || fields.iter().filter(|&&f| f == name).count() != 1 {
+            return None;
+        }
+        names.push(Some(CString::new(name).ok()?));
+    }
+    if !abi::valid_class(class_name.as_bytes()) {
+        return None;
+    }
     let unregister = table.unregister_natives?;
     table.delete_local_ref?;
     // The admitted Activity called this during onCreate. Its class comes
@@ -142,30 +199,31 @@ unsafe fn register(env: *mut Env, activity: Handle) -> Option<()> {
     if reference.is_null() { return None; }
     let class = LocalRef { table, env, reference };
     if !no_exception(table, env) { return None; }
-    let method = table.get_static_method_id?(
-        env, class.reference, abi::BRIDGE_NAME.as_ptr().cast(), abi::BRIDGE_SIG.as_ptr().cast(),
-    );
-    if method.is_null() || !no_exception(table, env) { return None; }
+    let mut native = Vec::with_capacity(abi::MAX_RECORDS);
+    let functions = [bridge as abi::BridgeFn as Handle, noarg_int as abi::NoArgIntFn as Handle,
+        int_int as abi::IntFn as Handle, noarg_void as abi::NoArgVoidFn as Handle];
+    for (slot, name) in names.iter().enumerate() {
+        let Some(name) = name else { continue; };
+        let signature = abi::DESCRIPTORS[slot].as_ptr().cast();
+        let method = table.get_static_method_id?(env, class.reference, name.as_ptr(), signature);
+        if method.is_null() || !no_exception(table, env) { return None; }
+        native.push(NativeMethod { name: name.as_ptr(), signature, function: functions[slot] });
+    }
     let mut reader = io::stdin().lock();
     let mut writer = io::stdout().lock();
-    request(&mut writer, "JVM_BOOTSTRAP").ok()?;
+    request(&mut writer, &format!("JVM_BOOTSTRAP {} {}",
+        class_name.to_str().ok()?, declaration_names.to_str().ok()?)).ok()?;
     let asset_ref = match read_line(&mut reader).ok()?.as_str() {
         "REGISTER_GO" => None,
         "REGISTER_GO_ASSETS" => Some(get_assets(table, env, activity, class.reference)?),
         _ => return None,
     };
-    let bridge: abi::BridgeFn = bridge;
-    let native = NativeMethod {
-        name: abi::BRIDGE_NAME.as_ptr().cast(),
-        signature: abi::BRIDGE_SIG.as_ptr().cast(),
-        function: bridge as Handle,
-    };
-    if table.register_natives?(env, class.reference, &native, 1) != 0 { return None; }
+    if table.register_natives?(env, class.reference, native.as_ptr(), native.len() as i32) != 0 { return None; }
     // Keeping the actual local AssetManager reference alive until the guest
     // reports that its asset proof and detach are complete. No host pointer
     // or private Java data gets put on the runtime transport.
     let acknowledged = (|| {
-        request(&mut writer, "JVM_REGISTERED nativeBridge (ILjava/lang/String;)I").ok()?;
+        request(&mut writer, "JVM_REGISTERED").ok()?;
         if asset_ref.is_some() {
             request(&mut writer, "JVM_ASSET_REF_READY").ok()?;
         }
@@ -182,11 +240,11 @@ unsafe fn register(env: *mut Env, activity: Handle) -> Option<()> {
 /// signed Activity after startup. RegisterNatives binds its actual static
 /// native bridge, on the same thread and only once.
 #[no_mangle]
-pub unsafe extern "system" fn Java_org_northloop_ddb_fixture_BootActivity_bindBridge(
-    env: *mut Env, activity: Handle,
+pub unsafe extern "system" fn Java_ddb_runtime_NativeBootstrap_bind(
+    env: *mut Env, _class: Handle, activity: Handle, class_name: Handle, method_name: Handle,
 ) -> u8 {
     u8::from(enter(|| {
         BOOT_OWNER.set(thread::current().id()).ok()?;
-        register(env, activity)
+        register(env, activity, class_name, method_name)
     }).flatten().is_some())
 }

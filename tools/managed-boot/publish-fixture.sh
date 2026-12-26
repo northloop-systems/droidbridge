@@ -27,6 +27,9 @@ case "$mode" in
         ;;
     *) echo "Unknown authored fixture output mode." >&2; exit 1 ;;
 esac
+if [[ ${DDB_AUTHORED_NATIVE_DEPS:-0} == 1 ]]; then
+    test -s "$stage/native-deps.txt" && test -s "$stage/native-split-signing.txt"
+fi
 # No final directory or files are created until every relevant private
 # artifact has passed its oracle. This is not a crash-atomic filesystem claim.
 mkdir -m 700 -- "$output"
@@ -36,3 +39,6 @@ cp -- "$stage/convert-in/fixture.apk" "$output/synthetic-fixture.apk"
 if [[ $mode == interaction* ]]; then cp -r -- "$stage/session-frames" "$output/"; fi
 if [[ $mode == gles ]]; then cp -- "$stage/gles-frame.rgba" "$output/"; fi
 if [[ $mode == interaction-audio ]]; then cp -- "$stage/session-audio.wav" "$output/"; fi
+if [[ ${DDB_AUTHORED_NATIVE_DEPS:-0} == 1 ]]; then
+    cp -- "$stage/native-deps.txt" "$stage/native-split-signing.txt" "$output/"
+fi
