@@ -11,6 +11,7 @@ import java.io.FileOutputStream;
 
 /** Process-local subset of the Android context contract. */
 public abstract class Context {
+    public static final String WINDOW_SERVICE = "window";
     public static final int MODE_PRIVATE = 0;
     public static final int MODE_APPEND = 0x8000;
 
