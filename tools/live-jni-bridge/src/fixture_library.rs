@@ -126,6 +126,39 @@ pub unsafe extern "C" fn ddb_verify_fixture_assets(
     if manager.is_null() { return -3; }
     let file = (calls.open)(manager, PATH.as_ptr().cast(), 2);
     if file.is_null() { return -4; }
+    let root = (calls.open_dir)(manager, b"\0".as_ptr().cast());
+    let dir = (calls.open_dir)(manager, b"fixture\0".as_ptr().cast());
+    let other = (calls.open_dir)(manager, b"fixture\0".as_ptr().cast());
+    let named = |p: *const core::ffi::c_char, expected: &[u8]| {
+        !p.is_null() && core::ffi::CStr::from_ptr(p).to_bytes() == expected
+    };
+    if root.is_null() || dir.is_null() || other.is_null()
+        || !(calls.open_dir)(manager, b"\0".as_ptr().cast()).is_null()
+        || !(calls.next)(file).is_null() || !(calls.next)(manager).is_null()
+        || (calls.read)(dir, ptr::null_mut(), 0) != -1 { return -6; }
+    (calls.close)(dir);
+    (calls.close_dir)(file);
+    let first = (calls.next)(dir);
+    if !(calls.next)(root).is_null() || !(calls.next)(root).is_null()
+        || !named(first, b"palette.rgb")
+        || !named((calls.next)(other), b"palette.rgb")
+        || !named((calls.next)(dir), b"signed-split.txt")
+        || !(calls.next)(dir).is_null() || !(calls.next)(dir).is_null() { return -7; }
+    (calls.rewind)(root);
+    if !(calls.next)(root).is_null() { return -8; }
+    (calls.rewind)(dir);
+    if !named((calls.next)(dir), b"palette.rgb") { return -8; }
+    (calls.close_dir)(dir);
+    let replacement = (calls.open_dir)(manager, b"fixture\0".as_ptr().cast());
+    if !named((calls.next)(replacement), b"palette.rgb") { return -9; }
+    (calls.close_dir)(dir);
+    (calls.rewind)(dir);
+    if !(calls.next)(dir).is_null() || !named((calls.next)(replacement), b"signed-split.txt") { return -9; }
+    (calls.close_dir)(replacement);
+    if !(calls.open_dir)(manager, PATH.as_ptr().cast()).is_null()
+        || !(calls.open_dir)(manager, b"../fixture\0".as_ptr().cast()).is_null()
+        || !(calls.open_dir)(file, b"fixture\0".as_ptr().cast()).is_null() { return -10; }
+    // Leave root and other live to exercise detach cleanup.
     let mut bytes = [0u8; 32];
     let count = (calls.read)(file, bytes.as_mut_ptr().cast(), bytes.len());
     let matches = count == EXPECTED.len() as i32 && &bytes[..EXPECTED.len()] == EXPECTED;

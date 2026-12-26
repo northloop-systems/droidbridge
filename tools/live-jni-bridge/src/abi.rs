@@ -107,6 +107,10 @@ pub struct AssetCalls {
     pub open: unsafe extern "C" fn(Handle, *const c_char, i32) -> Handle,
     pub read: unsafe extern "C" fn(Handle, Handle, usize) -> i32,
     pub close: unsafe extern "C" fn(Handle),
+    pub open_dir: unsafe extern "C" fn(Handle, *const c_char) -> Handle,
+    pub next: unsafe extern "C" fn(Handle) -> *const c_char,
+    pub rewind: extern "C" fn(Handle),
+    pub close_dir: unsafe extern "C" fn(Handle),
 }
 pub type AssetProbeFn = unsafe extern "C" fn(*mut Env, Handle, *const AssetCalls) -> i32;
 

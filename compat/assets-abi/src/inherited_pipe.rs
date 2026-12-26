@@ -8,7 +8,7 @@ use core::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use super::{ddb_attach_asset_service, detach_asset_service, AssetOps, Detach};
+use super::{attach, DirectoryOps, detach_asset_service, AssetOps, Detach};
 
 const TX: c_int = 3;
 const RX: c_int = 4;
@@ -159,7 +159,7 @@ pub unsafe extern "C" fn ddb_attach_inherited_asset_service(guest_java_asset: *m
     PIPE.active.store(true, Ordering::Release);
     let mut magic = [0; 8];
     if !incoming(&mut magic) || &magic != b"DDBAST02" { fail(); return null_mut(); }
-    let manager = ddb_attach_asset_service(guest_java_asset, ptr::addr_of!(PIPE).cast_mut().cast(), &OPS);
+    let manager = attach(guest_java_asset, ptr::addr_of!(PIPE).cast_mut().cast(), &OPS, Some(DIRS));
     if manager.is_null() { fail(); return null_mut(); }
     PIPE.manager.store(manager as usize, Ordering::Release);
     manager
@@ -174,4 +174,54 @@ pub unsafe extern "C" fn ddb_detach_inherited_asset_service(manager: *mut c_void
     let ended = clean && outgoing(&[0]) && incoming(&mut acknowledgement) && acknowledgement == [1];
     fail();
     if ended { 0 } else { -1 }
+}
+
+const DIRS: DirectoryOps = DirectoryOps {
+    open: dir_open,
+    next: dir_next,
+    rewind: |id| dir_ack(7, id),
+    close: |id| dir_ack(8, id),
+};
+
+fn dir_open(path: &[u8]) -> Result<u32, ()> {
+    let [hi, lo] = (path.len() as u16).to_be_bytes();
+    let mut id = [0; 4];
+    if !outgoing(&[5, hi, lo]) || !outgoing(path) || !incoming(&mut id) {
+        return Err(());
+    }
+    let id = u32::from_be_bytes(id);
+    if id != 0 && !(1 << 30..=i32::MAX as u32).contains(&id) {
+        fail();
+        return Err(());
+    }
+    Ok(id)
+}
+
+fn dir_request(op: u8, id: u32) -> bool {
+    let [a, b, c, d] = id.to_be_bytes();
+    outgoing(&[op, a, b, c, d])
+}
+
+fn dir_ack(op: u8, id: u32) -> bool {
+    let mut reply = [0];
+    if dir_request(op, id) && incoming(&mut reply) && reply == [1] { return true; }
+    fail();
+    false
+}
+
+fn dir_next(id: u32, buffer: &mut [u8]) -> Result<usize, ()> {
+    let mut size = [0; 2];
+    if !dir_request(6, id) || !incoming(&mut size) { return Err(()); }
+    let n = u16::from_be_bytes(size) as usize;
+    if n == 0 { return Ok(0); }
+    if n <= buffer.len() && incoming(&mut buffer[..n]) {
+        if let Ok(name) = core::str::from_utf8(&buffer[..n]) {
+            if !matches!(name, "." | "..") && !name.contains(['/', '\\', ':'])
+                && !name.chars().any(char::is_control) {
+                return Ok(n);
+            }
+        }
+    }
+    fail();
+    Err(())
 }

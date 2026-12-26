@@ -135,6 +135,53 @@ def spawn_with_ends(argv, directions):
             os.close(fd)
 
 
+def read_exact(fd, count):
+    result = bytearray()
+    with selectors.DefaultSelector() as ready:
+        ready.register(fd, selectors.EVENT_READ)
+        while len(result) < count:
+            assert ready.select(timeout=30), "signed pipe response timed out"
+            chunk = os.read(fd, count - len(result))
+            assert chunk, "truncated signed pipe response"
+            result.extend(chunk)
+    return bytes(result)
+
+
+def reject_replay(cross_peer):
+    # Exercise the broker directly, bypassing the ABI's local token checks.
+    pipes = [os.pipe2(os.O_CLOEXEC) for _ in range(4)]
+    a, ar, b, br = pipes
+    broker = spawn_with_ends(cmd, [(a[0], True), (ar[1], False), (b[0], True), (br[1], False)])
+    try:
+        for request, reply in ((a, ar), (b, br)):
+            assert read_exact(reply[0], 8) == b"DDBAST02"
+            os.write(request[1], b"\x05\x00\x05split")
+        first = read_exact(ar[0], 4)
+        second = read_exact(br[0], 4)
+        assert first != second and all(int.from_bytes(i, "big") for i in (first, second))
+        if cross_peer:
+            os.write(b[1], b"\x06" + first)
+        else:
+            os.write(b[1], b"\x08" + second)
+            assert read_exact(br[0], 1) == b"\x01"
+            os.write(b[1], b"\x06" + second)
+        os.write(a[1], b"\x00")
+        assert read_exact(ar[0], 1) == b"\x01"
+        _, error = broker.communicate(timeout=15)
+        assert broker.returncode != 0 and b"unknown local directory handle" in error, error
+    finally:
+        if broker.poll() is None:
+            broker.kill()
+            broker.wait(timeout=3)
+        for pair in pipes:
+            for fd in pair:
+                os.close(fd)
+
+
+reject_replay(True)
+reject_replay(False)
+print("Signed pipes refused cross-peer and closed directory handles", flush=True)
+
 created = [os.pipe2(os.O_CLOEXEC) for _ in range(4)]
 j_req, j_repl, n_req, n_repl = created
 still_owned = {fd for pair in created for fd in pair}

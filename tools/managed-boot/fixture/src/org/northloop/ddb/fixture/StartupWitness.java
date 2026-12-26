@@ -51,6 +51,9 @@ public final class StartupWitness {
         require(activity.getIntent().hasCategory(Intent.CATEGORY_LAUNCHER));
         try {
             readExpected(activity, "fixture/signed-split.txt", "ddb-signed-split-startup-v1\n");
+            require(java.util.Arrays.equals(activity.getAssets().list(""), new String[]{"fixture"}));
+            require(java.util.Arrays.equals(activity.getAssets().list("fixture"),
+                    new String[]{"palette.rgb", "signed-split.txt"}));
         } catch (IOException error) {
             throw new IllegalStateException("signed split asset unavailable during Activity startup", error);
         }

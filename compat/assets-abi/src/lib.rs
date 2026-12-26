@@ -40,10 +40,20 @@ struct Endpoint {
     open: Open,
     read: Read,
     close: Close,
+    directories: Option<DirectoryOps>,
+}
+
+#[derive(Clone, Copy)]
+struct DirectoryOps {
+    open: fn(&[u8]) -> Result<u32, ()>,
+    next: fn(u32, &mut [u8]) -> Result<usize, ()>,
+    rewind: fn(u32) -> bool,
+    close: fn(u32) -> bool,
 }
 
 #[derive(Clone, Copy)]
 struct Slot {
+    directory: bool,
     token: usize,
     remote: u32,
     length: u64,
@@ -51,7 +61,7 @@ struct Slot {
 }
 
 impl Slot {
-    const EMPTY: Self = Self { token: 0, remote: 0, length: 0, position: 0 };
+    const EMPTY: Self = Self { directory: false, token: 0, remote: 0, length: 0, position: 0 };
 }
 
 struct Scope {
@@ -79,13 +89,23 @@ impl Scope {
         Some((self.generation << 8) | kind)
     }
 
-    fn slot(&self, token: *mut c_void) -> Option<usize> {
+    fn lookup(&self, token: *mut c_void, directory: bool) -> Option<usize> {
         let token = token as usize;
         let index = (token & 255).checked_sub(1)?;
         (self.active != 0 && token != 0
-            && self.slots.get(index).is_some_and(|slot| slot.token == token)).then_some(index)
+            && self.slots.get(index).is_some_and(|slot| slot.token == token && slot.directory == directory)).then_some(index)
+    }
+
+    fn slot(&self, token: *mut c_void) -> Option<usize> {
+        self.lookup(token, false)
     }
 }
+
+// Kept outside Scope so borrowing Scope for another call never invalidates
+// a previously returned C string. Only the owning slot writes its buffer.
+struct Names(UnsafeCell<[[u8; MAX_PATH + 1]; MAX_OPEN]>);
+unsafe impl Sync for Names {}
+static NAMES: Names = Names(UnsafeCell::new([[0; MAX_PATH + 1]; MAX_OPEN]));
 
 struct Synchronized {
     busy: AtomicBool,
@@ -108,7 +128,7 @@ fn with_scope<T>(operate: impl FnOnce(&mut Scope) -> T) -> Option<T> {
     Some(operate(unsafe { &mut *SHARED.scope.get() }))
 }
 
-unsafe fn relative<'a>(name: *const c_char) -> Option<&'a [u8]> {
+unsafe fn relative<'a>(name: *const c_char, root: bool) -> Option<&'a [u8]> {
     if name.is_null() { return None; }
     let byte = name.cast::<u8>();
     // Android's public ABI requires a caller-provided valid NUL-terminated
@@ -117,6 +137,7 @@ unsafe fn relative<'a>(name: *const c_char) -> Option<&'a [u8]> {
     while len <= MAX_PATH && *byte.add(len) != 0 {
         len += 1;
     }
+    if root && len == 0 { return Some(b""); }
     if len == 0 || len > MAX_PATH { return None; }
     let raw = core::slice::from_raw_parts(byte, len);
     let text = core::str::from_utf8(raw).ok()?;
@@ -137,6 +158,11 @@ pub unsafe extern "C" fn ddb_attach_asset_service(
     context: *mut c_void,
     ops: *const AssetOps,
 ) -> *mut c_void {
+    attach(guest_java_asset, context, ops, None)
+}
+
+unsafe fn attach(guest_java_asset: *mut c_void, context: *mut c_void, ops: *const AssetOps,
+                 directories: Option<DirectoryOps>) -> *mut c_void {
     let Some(ops) = ops.as_ref() else { return null_mut(); };
     let (Some(open), Some(read), Some(close)) = (ops.open, ops.read, ops.close) else { return null_mut(); };
     if ops.version != ABI || guest_java_asset.is_null() || context.is_null() { return null_mut(); }
@@ -146,7 +172,7 @@ pub unsafe extern "C" fn ddb_attach_asset_service(
         scope.active = token;
         scope.failing = false;
         scope.java_asset = guest_java_asset;
-        scope.endpoint = Some(Endpoint { context, open, read, close });
+        scope.endpoint = Some(Endpoint { context, open, read, close, directories });
         token as *mut c_void
     }).unwrap_or(null_mut())
 }
@@ -163,7 +189,7 @@ unsafe fn detach_asset_service(manager: *mut c_void) -> Detach {
         let mut success = !scope.failing;
         for slot in &mut scope.slots {
             if slot.token != 0 {
-                if (endpoint.close)(endpoint.context, slot.remote) != 0 { success = false; }
+                if !endpoint.release(slot) { success = false; }
                 *slot = Slot::EMPTY;
             }
         }
@@ -194,15 +220,34 @@ pub extern "C" fn AAssetManager_fromJava(env: *mut c_void, java_asset: *mut c_vo
 
 #[no_mangle]
 pub unsafe extern "C" fn AAssetManager_open(manager: *mut c_void, name: *const c_char, mode: i32) -> *mut c_void {
-    if !(0..=3).contains(&mode) { return null_mut(); }
-    let Some(name) = relative(name) else { return null_mut(); };
+    open_handle(manager, name, Some(mode))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn AAssetManager_openDir(manager: *mut c_void, name: *const c_char) -> *mut c_void {
+    open_handle(manager, name, None)
+}
+
+unsafe fn open_handle(manager: *mut c_void, name: *const c_char, mode: Option<i32>) -> *mut c_void {
+    let directory = mode.is_none();
+    if mode.is_some_and(|m| !(0..=3).contains(&m)) { return null_mut(); }
+    let Some(name) = relative(name, directory) else { return null_mut(); };
     with_scope(|scope| {
         if scope.active == 0 || manager as usize != scope.active || scope.failing { return null_mut(); }
         let Some(endpoint) = scope.endpoint else { return null_mut(); };
         let Some(i) = scope.slots.iter().position(|slot| slot.token == 0) else { return null_mut(); };
         let Some(token) = scope.issue(i + 1) else { return null_mut(); };
         let mut length = 0u64;
-        let remote = (endpoint.open)(endpoint.context, name.as_ptr(), name.len(), mode, &mut length);
+        let remote = if let Some(mode) = mode {
+            (endpoint.open)(endpoint.context, name.as_ptr(), name.len(), mode, &mut length)
+        } else {
+            let Some(ops) = endpoint.directories else { return null_mut(); };
+            let Ok(id) = (ops.open)(name) else {
+                scope.failing = true;
+                return null_mut();
+            };
+            id
+        };
         if remote == 0 { return null_mut(); }
         if length > i64::MAX as u64 || scope.slots.iter().any(|slot| slot.remote == remote) {
             scope.failing = true;
@@ -210,7 +255,7 @@ pub unsafe extern "C" fn AAssetManager_open(manager: *mut c_void, name: *const c
             // close it early because that could invalidate its original owner.
             return null_mut();
         }
-        scope.slots[i] = Slot { token, remote, length, position: 0 };
+        scope.slots[i] = Slot { directory, token, remote, length, position: 0 };
         token as *mut c_void
     }).unwrap_or(null_mut())
 }
@@ -276,11 +321,30 @@ pub extern "C" fn AAsset_getRemainingLength(asset: *mut c_void) -> i64 { AAsset_
 
 #[no_mangle]
 pub unsafe extern "C" fn AAsset_close(asset: *mut c_void) {
+    close_handle(asset, false);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn AAssetDir_close(dir: *mut c_void) {
+    close_handle(dir, true);
+}
+
+impl Endpoint {
+    unsafe fn release(self, slot: &Slot) -> bool {
+        if slot.directory {
+            self.directories.is_some_and(|ops| (ops.close)(slot.remote))
+        } else {
+            (self.close)(self.context, slot.remote) == 0
+        }
+    }
+}
+
+unsafe fn close_handle(asset: *mut c_void, directory: bool) {
     let _ = with_scope(|scope| {
-        let Some(i) = scope.slot(asset) else { return; };
+        let Some(i) = scope.lookup(asset, directory) else { return; };
         let Some(endpoint) = scope.endpoint else { return; };
         let slot = core::mem::replace(&mut scope.slots[i], Slot::EMPTY);
-        if (endpoint.close)(endpoint.context, slot.remote) != 0 { scope.failing = true; }
+        if !endpoint.release(&slot) { scope.failing = true; }
     });
 }
 
@@ -296,4 +360,35 @@ pub extern "C" fn AAsset_openFileDescriptor64(_: *mut c_void, _: *mut i64, _: *m
 #[no_mangle]
 pub extern "C" fn AAsset_openFileDescriptor(asset: *mut c_void, start: *mut i64, length: *mut i64) -> i32 {
     AAsset_openFileDescriptor64(asset, start, length)
+}
+
+#[no_mangle]
+pub extern "C" fn AAssetDir_rewind(dir: *mut c_void) {
+    let _ = with_scope(|scope| {
+        if scope.failing { return; }
+        let Some(i) = scope.lookup(dir, true) else { return; };
+        let Some(ops) = scope.endpoint.and_then(|e| e.directories) else { return; };
+        if !(ops.rewind)(scope.slots[i].remote) { scope.failing = true; }
+    });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn AAssetDir_getNextFileName(dir: *mut c_void) -> *const c_char {
+    with_scope(|scope| {
+        if scope.failing { return None; }
+        let i = scope.lookup(dir, true)?;
+        let ops = scope.endpoint?.directories?;
+        let buffer = &mut (*NAMES.0.get())[i];
+        match (ops.next)(scope.slots[i].remote, &mut buffer[..MAX_PATH]) {
+            Ok(0) => None,
+            Ok(n) if n <= MAX_PATH => {
+                buffer[n] = 0;
+                Some(buffer.as_ptr().cast())
+            }
+            _ => {
+                scope.failing = true;
+                None
+            }
+        }
+    }).flatten().unwrap_or(core::ptr::null())
 }
