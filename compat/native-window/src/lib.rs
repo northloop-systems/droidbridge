@@ -69,6 +69,8 @@ impl Geometry {
 struct WindowState {
     generation: usize,
     refs: u32,
+    suspended: bool,
+    owner: usize,
     base: Geometry,
     current: Geometry,
     posted: Geometry,
@@ -77,8 +79,15 @@ struct WindowState {
 }
 
 impl WindowState {
-    fn valid(&self, window: Window) -> bool {
+    fn matches(&self, window: Window) -> bool {
         self.refs != 0 && token(self.generation) == window
+    }
+    fn owner_thread(&self) -> bool {
+        extern "C" { fn pthread_self() -> usize; }
+        self.owner == 0 || self.owner == unsafe { pthread_self() }
+    }
+    fn valid(&self, window: Window) -> bool {
+        self.matches(window) && !self.suspended && self.owner_thread()
     }
 }
 
@@ -92,6 +101,8 @@ static STATE_LOCK: AtomicBool = AtomicBool::new(false);
 static STATE: Shared<WindowState> = Shared(UnsafeCell::new(WindowState {
     generation: 0,
     refs: 0,
+    suspended: false,
+    owner: 0,
     base: Geometry::EMPTY,
     current: Geometry::EMPTY,
     posted: Geometry::EMPTY,
@@ -139,6 +150,8 @@ pub extern "C" fn ddb_window_create(width: i32, height: i32) -> Window {
         }
         state.generation += 1;
         state.refs = 1;
+        state.suspended = false;
+        state.owner = 0;
         state.base = geometry;
         state.current = geometry;
         state.posted = Geometry::EMPTY;
@@ -343,4 +356,35 @@ pub extern "C" fn ddb_window_release_owner(window: Window) -> i32 {
         state.sequence = 0;
         0
     })
+}
+
+/// Trusted persistent lease support (not exported from the app-facing ABI).
+#[no_mangle]
+pub extern "C" fn ddb_window_bind_owner(window: Window) -> i32 {
+    extern "C" { fn pthread_self() -> usize; }
+    with_state(|s| {
+        if !s.valid(window) || s.refs != 1 || s.owner != 0 { return BUSY; }
+        s.owner = unsafe { pthread_self() };
+        0
+    })
+}
+#[no_mangle]
+pub extern "C" fn ddb_window_suspend(window: Window) -> i32 {
+    with_state(|s| {
+        if !s.valid(window) || s.owner == 0 || s.refs <= 1 || s.locked { return BUSY; }
+        s.suspended = true;
+        0
+    })
+}
+#[no_mangle]
+pub extern "C" fn ddb_window_resume(window: Window) -> i32 {
+    with_state(|s| {
+        if !s.matches(window) || !s.suspended || !s.owner_thread() || s.refs <= 1 || s.locked { return BUSY; }
+        s.suspended = false;
+        0
+    })
+}
+#[no_mangle]
+pub extern "C" fn ddb_window_scope_active(window: Window) -> i32 {
+    with_state(|s| i32::from(s.valid(window)))
 }

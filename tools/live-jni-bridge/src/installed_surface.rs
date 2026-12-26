@@ -18,6 +18,10 @@ struct Buffer {
 extern "C" {
     fn ddb_window_create(width: i32, height: i32) -> Handle;
     fn ddb_window_release_owner(window: Handle) -> i32;
+    fn ddb_window_bind_owner(window: Handle) -> i32;
+    fn ddb_window_suspend(window: Handle) -> i32;
+    fn ddb_window_resume(window: Handle) -> i32;
+    fn ddb_window_scope_active(window: Handle) -> i32;
     fn ANativeWindow_acquire(window: Handle);
     fn ANativeWindow_release(window: Handle);
     fn ANativeWindow_getWidth(window: Handle) -> i32;
@@ -36,9 +40,10 @@ struct Scope {
     height: i32,
     window: usize,
     posted: bool,
+    persistent: bool,
 }
 impl Scope {
-    const EMPTY: Self = Self { env: 0, surface: 0, generation: 0, width: 0, height: 0, window: 0, posted: false };
+    const EMPTY: Self = Self { env: 0, surface: 0, generation: 0, width: 0, height: 0, window: 0, posted: false, persistent: false };
 }
 
 struct Shared(UnsafeCell<Scope>);
@@ -68,7 +73,7 @@ pub extern "C" fn ddb_surface_scope_begin(
         if s.window != 0 { return -1; }
         let window = unsafe { ddb_window_create(width, height) };
         if window.is_null() { return -1; }
-        *s = Scope { env: env.addr(), surface: surface.addr(), generation, width, height, window: window.addr(), posted: false };
+        *s = Scope { env: env.addr(), surface: surface.addr(), generation, width, height, window: window.addr(), posted: false, persistent: false };
         0
     })
 }
@@ -80,7 +85,7 @@ pub extern "C" fn ddb_surface_scope_begin(
 #[no_mangle]
 pub extern "C" fn ddb_surface_scope_end(env: Handle, surface: Handle) -> i32 {
     scoped(|s| {
-        if s.window == 0 || env.addr() != s.env || surface.addr() != s.surface { return -1; }
+        if s.persistent || s.window == 0 || env.addr() != s.env || surface.addr() != s.surface { return -1; }
         let window = ptr::without_provenance_mut(s.window);
         if unsafe { ddb_window_release_owner(window) } != 0 { return -1; }
         let posted = s.posted;
@@ -92,8 +97,11 @@ pub extern "C" fn ddb_surface_scope_end(env: Handle, surface: Handle) -> i32 {
 #[no_mangle]
 pub extern "C" fn ANativeWindow_fromSurface(env: Handle, surface: Handle) -> Handle {
     scoped(|s| {
-        if s.window == 0 || env.addr() != s.env || surface.addr() != s.surface { return ptr::null_mut(); }
+        if s.window == 0 || s.env == 0 || env.addr() != s.env || surface.addr() != s.surface { return ptr::null_mut(); }
         let window = ptr::without_provenance_mut(s.window);
+        // A void public acquire silently refuses a copied token on a
+        // foreign pthread. Never return an apparently acquired capability.
+        if unsafe { ddb_window_scope_active(window) } != 1 { return ptr::null_mut(); }
         unsafe { ANativeWindow_acquire(window) };
         window
     })
@@ -107,7 +115,7 @@ pub extern "C" fn ANativeWindow_fromSurface(env: Handle, surface: Handle) -> Han
 pub unsafe extern "C" fn ddb_surface_egl_acquire(window: Handle, out: *mut u32) -> i32 {
     if out.is_null() || !out.is_aligned() { return -1; }
     scoped(|s| {
-        if s.window == 0 || window.addr() != s.window
+        if s.window == 0 || s.env == 0 || window.addr() != s.window
             || ANativeWindow_getWidth(window) != s.width || ANativeWindow_getHeight(window) != s.height {
             return -1;
         }
@@ -122,7 +130,7 @@ pub unsafe extern "C" fn ddb_surface_egl_acquire(window: Handle, out: *mut u32) 
 #[no_mangle]
 pub extern "C" fn ddb_surface_egl_release(window: Handle) {
     scoped(|s| {
-        if s.window != 0 && window.addr() == s.window {
+        if s.window != 0 && s.env != 0 && window.addr() == s.window {
             unsafe { ANativeWindow_release(window) };
         }
     });
@@ -137,7 +145,7 @@ pub extern "C" fn ddb_surface_egl_release(window: Handle) {
 pub unsafe extern "C" fn ddb_surface_egl_post(window: Handle, pixels: *mut u8, length: usize) -> i32 {
     if pixels.is_null() { return -1; }
     scoped(|s| {
-        if s.window == 0 || window.addr() != s.window
+        if s.window == 0 || s.env == 0 || window.addr() != s.window
             || ANativeWindow_getWidth(window) != s.width || ANativeWindow_getHeight(window) != s.height {
             return -1;
         }
@@ -161,5 +169,69 @@ pub unsafe extern "C" fn ddb_surface_egl_post(window: Handle, pixels: *mut u8, l
         if ddb_window_copy_posted(window, pixels, length) != length as i32 { return -1; }
         s.posted = true;
         0
+    })
+}
+
+/// The only persistent admission route: same live host-managed generation
+/// and geometry, actual guest owner thread, fresh call-local JNI reference.
+#[no_mangle]
+pub extern "C" fn ddb_surface_persistent_begin(
+    env: Handle, surface: Handle, generation: u32, width: i32, height: i32,
+) -> i32 {
+    if env.is_null() || surface.is_null() || generation == 0
+        || !(1..=128).contains(&width) || !(1..=128).contains(&height) { return -1; }
+    scoped(|s| {
+        if s.window != 0 {
+            if !s.persistent || s.env != 0 || s.generation != generation
+                || s.width != width || s.height != height
+                || unsafe { ddb_window_resume(ptr::without_provenance_mut(s.window)) } != 0 {
+                return -1;
+            }
+            s.env = env.addr();
+            s.surface = surface.addr();
+            return 0;
+        }
+        let window = unsafe { ddb_window_create(width, height) };
+        if window.is_null() { return -1; }
+        if unsafe { ddb_window_bind_owner(window) } != 0 {
+            let _ = unsafe { ddb_window_release_owner(window) };
+            return -1;
+        }
+        *s = Scope { env: env.addr(), surface: surface.addr(), generation, width, height,
+            window: window.addr(), posted: false, persistent: true };
+        0
+    })
+}
+
+/// 0 = live lease suspended, 1 = all app/EGL references actually released,
+/// negative = invalid/locked owner. The host independently checks matching
+/// retained/retired EGL lifecycle. All local references expire here.
+#[no_mangle]
+pub extern "C" fn ddb_surface_persistent_end(env: Handle, surface: Handle) -> i32 {
+    scoped(|s| {
+        if !s.persistent || s.window == 0 || s.env == 0
+            || s.env != env.addr() || s.surface != surface.addr() { return -1; }
+        let window = ptr::without_provenance_mut(s.window);
+        if unsafe { ddb_window_release_owner(window) } == 0 {
+            *s = Scope::EMPTY;
+            return 1;
+        }
+        if unsafe { ddb_window_suspend(window) } != 0 { return -1; }
+        s.env = 0;
+        s.surface = 0;
+        0
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn ddb_surface_persistent_finish() -> i32 {
+    scoped(|s| if s.window == 0 { 0 } else { -1 })
+}
+
+#[no_mangle]
+pub extern "C" fn ddb_surface_scope_active() -> i32 {
+    scoped(|s| {
+        if s.window == 0 || s.env == 0 { return 0; }
+        unsafe { ddb_window_scope_active(ptr::without_provenance_mut(s.window)) }
     })
 }

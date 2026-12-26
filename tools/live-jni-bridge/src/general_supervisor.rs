@@ -12,8 +12,8 @@ fn line_into(reader: &mut impl BufRead, buf: &mut [u8]) -> Option<usize> {
     Some(bytes.len())
 }
 
-fn send_plan(plan: &Plan, writer: &mut impl Write, surface_mode: bool, asset_mode: bool, audio_mode: bool, thread_mode: bool) -> io::Result<()> {
-    writeln!(writer, "{}\n{} {}", if thread_mode { 8 } else if audio_mode && asset_mode && surface_mode { 9 } else if audio_mode { 7 } else if asset_mode { 6 } else if surface_mode { 5 } else { 4 }, plan.class_count, plan.method_count)?;
+fn send_plan(plan: &Plan, writer: &mut impl Write, surface_mode: bool, asset_mode: bool, audio_mode: bool, thread_mode: bool, persistent: bool) -> io::Result<()> {
+    writeln!(writer, "{}\n{} {}", if persistent { 10 } else if thread_mode { 8 } else if audio_mode && asset_mode && surface_mode { 9 } else if audio_mode { 7 } else if asset_mode { 6 } else if surface_mode { 5 } else { 4 }, plan.class_count, plan.method_count)?;
     for class in &plan.classes[..plan.class_count] {
         writer.write_all(class.bytes())?;
         writer.write_all(b"\n")?;
@@ -127,6 +127,7 @@ impl Drop for AudioWorker {
 pub(super) struct SurfaceGraphics<'a> {
     pub command: &'a [OsString],
     pub output: &'a Path,
+    pub persistent: bool,
 }
 
 pub(super) fn run(
@@ -159,6 +160,8 @@ pub(super) fn run(
     if audio_output.is_some_and(|path| path.exists() || path.is_symlink()) {
         return Err("installed audio output already exists".into());
     }
+    let persistent = graphics.as_ref().is_some_and(|config| config.persistent);
+    if persistent && (native_asset_mode || audio_output.is_some() || thread_mode) { return Err("persistent Surface requires standalone graphics profile".into()); }
     let combined = native_asset_mode && graphics.is_some() && audio_output.is_some();
     if native_asset_mode && (graphics.is_some() || audio_output.is_some()) && !combined { return Err("invalid partial combined profile".into()); }
     let mut audio_worker = AudioWorker(None);
@@ -190,7 +193,7 @@ pub(super) fn run(
     let mut guest = super::spawn_services(guest_args, guest_assets, audio_peer, graphics_peer)?;
     let mut gr = BufReader::new(guest.0.stdout.take().ok_or("guest output")?);
     let mut gw = guest.0.stdin.take().ok_or("guest input")?;
-    send_plan(&plan, &mut gw, graphics.is_some(), native_asset_mode, audio_output.is_some(), thread_mode)?;
+    send_plan(&plan, &mut gw, graphics.is_some(), native_asset_mode, audio_output.is_some(), thread_mode, persistent)?;
     read(&mut gr, "GENERAL_READY\n").map_err(|_| io::Error::new(
         io::ErrorKind::InvalidData, "multi-class guest JNI_OnLoad registration not accepted",
     ))?;
@@ -199,6 +202,7 @@ pub(super) fn run(
     gw.write_all(b"START\n")?;
     jw.write_all(b"GENERAL_ACK\n")?;
     eprintln!("DDB installed native declaration set: {} classes / {} methods", plan.class_count, plan.method_count);
+    let mut persistent_graphics = super::persistent_graphics::PersistentGraphics::new();
     const MAX_PRESENTS: usize = 8;
     let mut presented: Vec<([u32; 3], Vec<u8>)> = Vec::new();
     let mut native_asset_calls = 0;
@@ -210,6 +214,7 @@ pub(super) fn run(
         if line == b"JVM_DONE" {
             if count == 0 { return Err("no multi-class native call executed".into()); }
             if thread_mode && worker_progress.completed == 0 { return Err("no actual JNI worker attach/detach completed".into()); }
+            if persistent && !persistent_graphics.is_retired() { return Err("persistent Surface retained at session termination".into()); }
             if graphics.is_some() && presented.is_empty() { return Err("no native Surface frame completed".into()); }
             if native_asset_mode && native_asset_calls == 0 { return Err("no admitted native asset scope completed".into()); }
             gw.write_all(b"END\n")?;
@@ -331,10 +336,12 @@ pub(super) fn run(
         }
         if packet.kind == g::REF_SURFACE {
             let config = graphics.as_ref().ok_or("Surface call outside installed graphics profile")?;
-            if presented.len() == MAX_PRESENTS { return Err("installed graphics frame budget exceeded".into()); }
+            if !persistent && presented.len() == MAX_PRESENTS { return Err("installed graphics frame budget exceeded".into()); }
             let geometry = packet.args.map(|value| value as u32);
             let [generation, width, height] = geometry;
-            let frames = if let Some((reader, writer)) = graphics_io.as_mut() {
+            let frames = if persistent {
+                persistent_graphics.call(&mut gr, &mut gw, config.command, geometry, MAX_PRESENTS - presented.len())?
+            } else if let Some((reader, writer)) = graphics_io.as_mut() {
                 render_surface(reader, writer, config.command, generation, width, height, MAX_PRESENTS - presented.len())?
             } else { render_surface(&mut gr, &mut gw, config.command, generation, width, height, MAX_PRESENTS - presented.len())? };
             presented.extend(frames.into_iter().map(|pixels| (geometry, pixels)));
