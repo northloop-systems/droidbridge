@@ -1,8 +1,8 @@
 use std::{ffi::OsString, io::Write, path::PathBuf, process::ExitCode};
 
-use droidbridge::{inspect, plan, Plan, RuntimeRequirement};
+use droidbridge::{inspect, launch::assess_application, plan, Plan, RuntimeRequirement};
 
-const USAGE: &str = "Usage: droidbridge inspect <APK bundle> | droidbridge plan <APK bundle>";
+const USAGE: &str = "Usage: droidbridge inspect|plan|readiness <APK bundle>";
 
 fn describe(requirement: RuntimeRequirement) -> &'static str {
     match requirement {
@@ -13,9 +13,9 @@ fn describe(requirement: RuntimeRequirement) -> &'static str {
 }
 
 fn run(args: Vec<OsString>, out: &mut impl Write) -> Result<bool, Box<dyn std::error::Error>> {
-    let (is_plan, path) = match args.as_slice() {
-        [cmd, path] if cmd == "inspect" => (false, PathBuf::from(path)),
-        [cmd, path] if cmd == "plan" => (true, PathBuf::from(path)),
+    let (command, path) = match args.as_slice() {
+        [cmd, path] if cmd == "inspect" || cmd == "plan" || cmd == "readiness" =>
+            (cmd, PathBuf::from(path)),
         _ => return Err(USAGE.into()),
     };
     let report = inspect(&path)?;
@@ -34,8 +34,23 @@ fn run(args: Vec<OsString>, out: &mut impl Write) -> Result<bool, Box<dyn std::e
         writeln!(out, "Unrecognized native ABI: {abi:?}")?;
     }
     writeln!(out, "DEX entry observed: {}", report.has_dex)?;
-    if !is_plan {
+    if command == "inspect" {
         return Ok(true);
+    }
+    if command == "readiness" {
+        let assessment = assess_application(&report);
+        writeln!(out, "Application launch: BLOCKED (read-only assessment; nothing executed)")?;
+        if let Some(requirement) = assessment.requirement {
+            writeln!(out, "Inspected CPU requirement: {}", describe(requirement))?;
+        }
+        if let Some(why) = assessment.unsupported {
+            writeln!(out, "Package cannot be classified: {why}")?;
+        }
+        writeln!(out, "Managed routes: direct DEX or DEX-to-host-JVM, each with verified Android framework/JNI support")?;
+        for gate in assessment.blockers {
+            writeln!(out, "Blocked: {}", gate.description())?;
+        }
+        return Ok(false);
     }
     writeln!(out, "Target host: Linux x86_64")?;
     match plan(&report) {

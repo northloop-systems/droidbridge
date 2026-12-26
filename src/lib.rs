@@ -1,4 +1,12 @@
 mod archive;
+#[cfg(feature = "nested-apk-stream")]
+pub mod install_metadata;
+#[cfg(feature = "nested-apk-stream")]
+mod seekable_deflate;
+#[cfg(feature = "nested-apk-stream")]
+pub mod nested_apk;
+#[cfg(feature = "nested-apk-stream")]
+pub mod packaged_assets;
 pub mod jni;
 pub mod translation;
 
@@ -262,3 +270,9 @@ pub fn plan(report: &Report) -> Plan {
         Plan::ReviewRequired(requirement)
     }
 }
+
+// Reusable package execution state; independent of the selected managed/native backends.
+pub mod runtime_session;
+
+// Read-only application eligibility; authored regressions never admit an unknown package.
+pub mod launch;

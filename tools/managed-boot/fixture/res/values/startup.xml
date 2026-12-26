@@ -1,0 +1,4 @@
+<resources>
+    <string name="startup_marker">ddb-authored-startup-v1</string>
+    <bool name="startup_enabled">true</bool>
+</resources>

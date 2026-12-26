@@ -107,6 +107,29 @@ pub(crate) struct Entry {
     deflated: bool,
 }
 
+#[cfg(feature = "nested-apk-stream")]
+#[derive(Clone, Copy)]
+pub(crate) struct EntrySpan {
+    pub(crate) offset: u64,
+    pub(crate) size: u64,
+    pub(crate) compressed: u64,
+    pub(crate) crc: u32,
+    pub(crate) deflated: bool,
+}
+
+#[cfg(feature = "nested-apk-stream")]
+impl Entry {
+    pub(crate) fn span(&self) -> EntrySpan {
+        EntrySpan {
+            offset: self.offset,
+            size: self.size,
+            compressed: self.compressed,
+            crc: self.crc,
+            deflated: self.deflated,
+        }
+    }
+}
+
 pub(crate) struct Archive<R> {
     reader: Budget<R>,
     pub(crate) entries: Vec<Entry>,
@@ -297,6 +320,18 @@ impl<R: Read + Seek> Archive<R> {
             return Err(invalid("overlapping ZIP entries"));
         }
         Ok(Self { reader, entries })
+    }
+
+    #[cfg(feature = "nested-apk-stream")]
+    pub(crate) fn into_entry(self, path: &str) -> io::Result<(R, EntrySpan)> {
+        let entry = self.entries.iter().find(|entry| !entry.directory && entry.name == path)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "exact APK member not found"))?;
+        Ok((self.reader.inner, entry.span()))
+    }
+
+    #[cfg(feature = "nested-apk-stream")]
+    pub(crate) fn into_parts(self) -> (R, Vec<Entry>) {
+        (self.reader.inner, self.entries)
     }
 
     pub(crate) fn prefix<const N: usize>(&mut self, entry: &Entry) -> io::Result<[u8; N]> {

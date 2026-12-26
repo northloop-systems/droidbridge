@@ -1,0 +1,87 @@
+package android.content.res;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+
+/** Immutable snapshot of admitted scalar resources for the package's default configuration. */
+public class Resources {
+    private final String packageName;
+    private final Map<Integer, Entry> entries;
+    private final Map<String, Integer> names;
+
+    /** DDB construction record, not part of the public Android API. */
+    public static final class Entry {
+        private final String type;
+        private final String name;
+        private final Object value;
+        public Entry(String type, String name, Object value) {
+            this.type = Objects.requireNonNull(type);
+            this.name = Objects.requireNonNull(name);
+            this.value = value;
+            if (value != null && !((type.equals("string") && value instanceof String)
+                    || (type.equals("integer") && value instanceof Integer)
+                    || (type.equals("bool") && value instanceof Boolean)))
+                throw new IllegalArgumentException("resource value does not match its declared scalar type");
+        }
+    }
+
+    public Resources(String packageName, Map<Integer, Entry> entries) {
+        this.packageName = Objects.requireNonNull(packageName);
+        this.entries = Map.copyOf(entries);
+        Map<String, Integer> index = new LinkedHashMap<>();
+        entries.forEach((id, entry) -> {
+            if ((id >>> 24) != 0x7f || index.putIfAbsent(entry.type + "/" + entry.name, id) != null)
+                throw new IllegalArgumentException("invalid or duplicate local resource");
+        });
+        names = Map.copyOf(index);
+    }
+
+    public String getString(int id) { return value(id, String.class, "string"); }
+    public CharSequence getText(int id) { return getString(id); }
+    public int getInteger(int id) { return value(id, Integer.class, "integer"); }
+    public boolean getBoolean(int id) { return value(id, Boolean.class, "bool"); }
+
+    public String getResourcePackageName(int id) { entry(id); return packageName; }
+    public String getResourceEntryName(int id) { return entry(id).name; }
+    public String getResourceTypeName(int id) { return entry(id).type; }
+    public String getResourceName(int id) {
+        Entry e = entry(id);
+        return packageName + ":" + e.type + "/" + e.name;
+    }
+    public int getIdentifier(String name, String defType, String defPackage) {
+        if (name == null || name.isEmpty() || name.length() > 512) return 0;
+        int colon = name.indexOf(':');
+        if (colon >= 0) {
+            defPackage = name.substring(0, colon);
+            name = name.substring(colon + 1);
+        }
+        if (!packageName.equals(defPackage)) return 0;
+        if (!name.contains("/")) {
+            if (defType == null || defType.isEmpty()) return 0;
+            name = defType + "/" + name;
+        }
+        return names.getOrDefault(name, 0);
+    }
+
+    private Entry entry(int id) {
+        Entry e = entries.get(id);
+        if (e == null) throw missing(id, "unknown");
+        return e;
+    }
+
+    private <T> T value(int id, Class<T> expected, String type) {
+        Entry e = entry(id);
+        if (!expected.isInstance(e.value)) throw missing(id, "no supported default " + type);
+        return expected.cast(e.value);
+    }
+
+    private static NotFoundException missing(int id, String reason) {
+        return new NotFoundException(reason + " resource 0x" + Integer.toHexString(id));
+    }
+
+    public static class NotFoundException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        public NotFoundException(String message) { super(message); }
+    }
+}
