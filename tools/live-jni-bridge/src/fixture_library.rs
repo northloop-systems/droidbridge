@@ -58,7 +58,7 @@ unsafe extern "system" fn native_bridge(env: *mut Env, class: Handle, input: i32
         if ddb_graphics_session_event(input) != 0 { return -6; }
         #[cfg(authored_audio)]
         if input == 18 && ddb_run_authored_audio() != 0 {
-            // No callback/tick may continue with a failed transport or ended
+            // No callback may continue with a failed transport or ended
             // authored callback context. The supervisor aborts the session.
             return -7;
         }

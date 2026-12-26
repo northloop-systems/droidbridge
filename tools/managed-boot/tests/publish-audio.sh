@@ -21,15 +21,15 @@ from pathlib import Path
 import sys, wave
 p = Path(sys.argv[1])
 with wave.open(str(p)) as f:
-    assert (f.getnchannels(), f.getsampwidth(), f.getframerate(), f.getnframes()) == (2,2,48000,960)
-    original = f.readframes(960)
+    assert (f.getnchannels(), f.getsampwidth(), f.getframerate(), f.getnframes()) == (2,2,48000,144000)
+    original = f.readframes(144000)
 data=bytearray(p.read_bytes())
 assert len(data)==44+len(original)
 data[44] ^= 1  # Change only a PCM sample; preserve valid header, rate and length.
 p.write_bytes(data)
 with wave.open(str(p)) as f:
-    assert (f.getnchannels(), f.getsampwidth(), f.getframerate(), f.getnframes()) == (2,2,48000,960)
-    assert f.readframes(960) != original
+    assert (f.getnchannels(), f.getsampwidth(), f.getframerate(), f.getnframes()) == (2,2,48000,144000)
+    assert f.readframes(144000) != original
 PY
 if bash "$tools/managed-boot/publish-fixture.sh" "$private" "$stage/rejected" interaction-audio > "$stage/bad.stdout" 2> "$stage/bad.stderr"; then
     echo 'Correctly shaped but wrong PCM unexpectedly published.' >&2

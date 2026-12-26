@@ -137,14 +137,14 @@ pub(super) fn run(
     guest.finish(true)?;
     renderer.finish(true)?;
     jvm.finish(true)?;
-    if audio.as_ref().is_some_and(|capture| capture.frames() != 960) {
+    if audio.as_ref().is_some_and(|capture| capture.frames() != 144000) {
         return Err("authored OpenSL session did not deliver its declared PCM frames".into());
     }
     if let Some(capture) = audio {
         let path = frames_out.with_file_name("session-audio.wav");
         let mut output = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
         capture.write_wav(&mut output)?;
-        eprintln!("DDB persistent shared session captured 960 real guest PCM frames; no audio device");
+        eprintln!("DDB persistent shared session captured 144000 real guest PCM frames; no audio device");
     }
     fs::create_dir(frames_out)?;
     for (i, frame) in frames.iter().enumerate() {

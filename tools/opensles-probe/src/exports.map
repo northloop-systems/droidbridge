@@ -4,6 +4,5 @@
         SL_IID_ENGINE;
         SL_IID_PLAY;
         SL_IID_ANDROIDSIMPLEBUFFERQUEUE;
-        ddb_sl_service_tick;
     local: *;
 };

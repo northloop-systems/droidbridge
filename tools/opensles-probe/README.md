@@ -16,16 +16,20 @@ It does not access an audio device or play sound.
   The accepted format is interleaved signed little-endian PCM16 stereo at
   48,000 Hz (48,000,000 milliHz), one or two queued buffers, 1–480 frames
   per buffer. Invalid format or overflow does not emit audio.
-- The runtime calls private `ddb_sl_service_tick()` at a safe point: one
-  packet is forwarded only when PLAYING and a callback is registered.
-  PRECONDITIONS means idle/no supported work; IO_ERROR means transport
-  failed. Host ACK arrives before queue consumption/index update and before
-  the actual guest callback. Pause retains queued buffers; resume makes
-  them eligible for subsequent ticks; stop resets position; Clear discards
-  pending buffers without callbacks and resets queue index. Destroy drops
-  objects/pending data in the guest. A process-wide transport sequence
-  remains monotonic across Clear and engine destruction; it is distinct
-  from the Android queue index.
+- A Bionic pthread sleeps on a condition variable while idle. PLAYING
+  and a nonempty queue schedule delivery after the head buffer's frame
+  duration. Pause retains queued buffers, stop also resets position, and
+  Clear discards queued copies and resets the queue index. A change during
+  the pacing sleep cancels that reservation. Resume starts a fresh interval.
+  Transport sequence remains monotonic across Clear and engine recreation.
+- An accepted packet advances position and frees its slot before the optional
+  callback runs on the worker without the state mutex. The callback can
+  query, refill, pause, stop, clear or destroy. External controls wait for an
+  active transfer and callback. External destruction invalidates interfaces,
+  suppresses uncommitted callbacks and joins the worker before returning.
+  Callback-side destruction defers worker release until callback return.
+  Keep callback data live until then. Callbacks must return without waiting
+  on a thread blocked in a synchronous control or Destroy.
 - Session transport: little-endian u32 `0x41554431` (AUDIO), then 16 bytes
   `{tag=1, index, count, payload_size}` (four little-endian u32).
   `index` starts at one and is strictly consecutive for the session.
@@ -49,20 +53,13 @@ It does not access an audio device or play sound.
   TEST records in the standalone regression are independent callback
   witnesses, never part of the runtime demultiplexer.
 
-This is a deterministic runtime-owned service tick, not Android's asynchronous
-real-time callback scheduler. Buffers are copied and bounded; no generic
-mixing, resampling, recording, effects, audio-device selection, audio timing,
-OpenSL thread semantics or arbitrary library/game compatibility is claimed.
-An actual production session loop must schedule ticks on the supported guest
-thread. This fixture requires a single serialized guest thread; concurrent
-OpenSL calls and asynchronous callbacks are unsupported. Within a callback,
-only queue-state queries and enqueue are permitted; do not call Destroy
-(the void method cannot report a refusal and does not destroy while pumping),
-Clear, SetPlayState or recursively service the queue. Keep the callback context
-and all required objects alive until the service tick returns. A transport
-IO_ERROR is terminal for the session: stop and discard the candidate host
-capture, never retry over an ambiguous partial/acknowledged stream. No
-caller-owned guest pointers are sent to the host.
+This is paced offline capture. Scheduling and host acknowledgment can add
+latency. There is no hardware clock, mixer, resampling, recording or device
+selection. The integrated fixture reserves its existing duplex session pipe
+for audio during the authored sequence. Concurrent unrelated exchanges on
+that pipe are unsupported. Pipe readiness waits time out after one second.
+Transport failure stops playback and poisons the session. Discard candidate
+output and never retry an ambiguous transfer. No guest pointer crosses the pipe.
 
 ## Pinned ABI provenance
 
@@ -104,9 +101,12 @@ bash tools/opensles-probe/run-fixture.sh \
   "$rust_lld" "$rustc" "$bionic_fixture_root" "$new_output_dir"
 ```
 
-The regression asserts exact 20 ms arithmetic-noise PCM (960 stereo frames,
+The regression asserts exact three-second arithmetic-noise PCM (144,000 stereo frames,
 not music or a recording), matching WAV and callback order in three runs;
-NACK, unsupported format, overflow, missing shared library, pause/clear and
-lifecycle controls. The host uses the same `AudioCapture` runtime decoder,
+NACK, stalled ACK, unsupported format, overflow and missing library controls.
+It checks all 300 callbacks use one distinct pthread, pauses after the first
+buffer, stops and clears at the midpoint, then races Destroy against the
+last callback with another buffer pending. The callback page becomes
+inaccessible after Destroy to catch late access. The host uses the same `AudioCapture` runtime decoder,
 and an independent Python oracle checks every byte and WAV metadata. All
 outputs are private scratch and generated, not committed.

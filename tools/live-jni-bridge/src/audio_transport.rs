@@ -12,7 +12,7 @@ pub(super) struct AudioStream {
 
 impl AudioStream {
     pub(super) fn capture(reject_for_control: bool) -> io::Result<Self> {
-        let capture = AudioCapture::new(64 * 1024)
+        let capture = AudioCapture::new(512 * MAX_PACKET_BYTES)
             .map_err(|_| io::Error::other("invalid private audio capture capacity"))?;
         Ok(Self { capture, reject_for_control })
     }
@@ -50,7 +50,7 @@ pub(super) fn next_record(
     input: &mut impl Read, replies: &mut impl Write, audio: Option<&mut AudioStream>, running: bool,
 ) -> io::Result<[u8;4]> {
     let mut audio = audio;
-    for _ in 0..=32 {
+    for _ in 0..=512 {
         let mut word = [0; 4];
         input.read_exact(&mut word)?;
         if word != AUDIO_MAGIC.to_le_bytes() { return Ok(word); }

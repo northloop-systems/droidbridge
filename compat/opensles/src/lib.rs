@@ -9,7 +9,7 @@ pub mod wire;
 #[cfg(feature = "host")] pub mod capture;
 use abi::*;
 use wire::{AUDIO_MAGIC, ACK, PacketHeader, PCM_TAG};
-use core::{cell::UnsafeCell, ffi::c_void, ptr, sync::atomic::{AtomicBool, Ordering}};
+use core::{cell::UnsafeCell, ffi::c_void, ptr};
 
 #[repr(transparent)]
 pub struct ImmutablePtr<T>(*const T);
@@ -33,36 +33,25 @@ struct State {
     objects: [u32; 3], play: u32, capacity: usize, head: usize, count: usize, index: u32,
     consumed_frames: u32, sequence:u32, packets: [Packet; MAX_BUFFERS],
     callback: Option<BufferCallback>, context: *mut c_void,
-    pumping: bool,
+    worker: usize, epoch: u64, busy: bool, failed: bool, waiters: usize, joining: bool,
 }
 impl State {
     const fn new()->Self {
         Self { objects: [ABSENT; 3], play: STOPPED, capacity: 0, head:0, count:0, index:0,
             consumed_frames:0, sequence:0, packets:[Packet::EMPTY; MAX_BUFFERS], callback:None,
-            context:ptr::null_mut(), pumping:false }
+            context:ptr::null_mut(), worker:0, epoch:0, busy:false, failed:false, waiters:0, joining:false }
     }
-    fn clear(&mut self) { self.head=0; self.count=0; self.index=0; self.packets=[Packet::EMPTY; MAX_BUFFERS]; }
+    fn clear(&mut self) {
+        self.epoch=self.epoch.wrapping_add(1);
+        self.head=0; self.count=0; self.index=0; self.packets=[Packet::EMPTY; MAX_BUFFERS];
+    }
     fn drop_player(&mut self) {
         self.clear(); self.objects[PLAYER_OBJECT]=ABSENT; self.play=STOPPED; self.capacity=0;
         self.consumed_frames=0; self.callback=None; self.context=ptr::null_mut();
     }
 }
-struct Global { locked: AtomicBool, state: UnsafeCell<State> }
-// Atomic acquisition serializes accesses. The callback is called without a mutable State borrow.
-unsafe impl Sync for Global {}
-static GLOBAL: Global = Global { locked:AtomicBool::new(false), state:UnsafeCell::new(State::new()) };
-struct Guard;
-impl Guard {
-    fn acquire()->Option<Self> {
-        GLOBAL.locked.compare_exchange(false,true,Ordering::Acquire,Ordering::Relaxed).ok().map(|_| Self)
-    }
-    fn state(&mut self)->&mut State { unsafe { &mut *GLOBAL.state.get() } }
-}
-impl Drop for Guard { fn drop(&mut self) { GLOBAL.locked.store(false,Ordering::Release); } }
-fn with_state(f: impl FnOnce(&mut State)->ResultCode)->ResultCode {
-    let Some(mut g)=Guard::acquire() else {return PRECONDITIONS;};
-    f(g.state())
-}
+mod worker;
+use worker::with_state;
 
 static OBJECT_TABLE:ObjectVtable=ObjectVtable {
     realize,get_state,get_interface,destroy,resume:None,register_callback:None,abort_async:None,
@@ -104,7 +93,7 @@ pub unsafe extern "C" fn slCreateEngine(out:*mut Object, options:u32, _opts:*con
     out.write(ptr::null());
     if options!=0 || interfaces!=0 {return UNSUPPORTED;}
     with_state(|s|{
-        if s.objects[ENGINE_OBJECT]!=ABSENT || s.pumping {return PRECONDITIONS;}
+        if s.worker!=0 || s.objects[ENGINE_OBJECT]!=ABSENT {return PRECONDITIONS;}
         s.objects[ENGINE_OBJECT]=UNREALIZED;
         out.write(engine_object()); SUCCESS
     })
@@ -144,13 +133,7 @@ unsafe extern "C" fn get_interface(object:Object,id:Iid,out:*mut c_void)->Result
 }
 unsafe extern "C" fn destroy(object:Object) {
     let Some(i)=object_index(object) else {return;};
-    let _=with_state(|s|{
-        if s.pumping {return PRECONDITIONS;}
-        if i<=PLAYER_OBJECT {s.drop_player();}
-        if i<=MIX_OBJECT {s.objects[MIX_OBJECT]=ABSENT;}
-        if i==ENGINE_OBJECT {let seq=s.sequence;*s=State::new();s.sequence=seq;}
-        SUCCESS
-    });
+    worker::destroy(i);
 }
 unsafe extern "C" fn create_output_mix(engine:Engine,out:*mut Object,interfaces:u32,
     _ids:*const Iid,_required:*const u32)->ResultCode
@@ -182,15 +165,19 @@ unsafe extern "C" fn create_audio_player(engine:Engine,out:*mut Object,source:*m
     if (*snk.locator.cast::<OutputLocator>()).output_mix!=mix_object() {return INVALID;}
     with_state(|s|{
         if s.objects[ENGINE_OBJECT]!=REALIZED || s.objects[MIX_OBJECT]!=REALIZED ||
-           s.objects[PLAYER_OBJECT]!=ABSENT {return PRECONDITIONS;}
+           s.worker!=0 || s.objects[PLAYER_OBJECT]!=ABSENT {return PRECONDITIONS;}
+        if s.failed || !worker::start(s) {return IO_ERROR;}
         s.drop_player(); s.capacity=n; s.objects[PLAYER_OBJECT]=UNREALIZED;
         out.write(player_object()); SUCCESS
     })
 }
 unsafe extern "C" fn set_play_state(play:Play,value:u32)->ResultCode {
     if play!=play_itf() || ![STOPPED,PAUSED,PLAYING].contains(&value){return INVALID;}
-    with_state(|s|{
-        if !player_ready(s) || s.pumping {return PRECONDITIONS;}
+    worker::control(|s|{
+        if !player_ready(s) {return PRECONDITIONS;}
+        if s.failed && value==PLAYING {return IO_ERROR;}
+        // Reasserting PLAYING must not restart the head buffer's timer.
+        if s.play!=value {s.epoch=s.epoch.wrapping_add(1);}
         s.play=value;
         if value==STOPPED {s.consumed_frames=0;}
         SUCCESS
@@ -213,6 +200,7 @@ unsafe extern "C" fn enqueue(queue:Queue,data:*const c_void,size:u32)->ResultCod
     if queue!=queue_itf()||data.is_null()||size==0||size>MAX_PCM_BYTES||size%4!=0{return INVALID;}
     with_state(|s|{
         if !player_ready(s){return PRECONDITIONS;}
+        if s.failed {return IO_ERROR;}
         if s.count>=s.capacity {return BUFFER_INSUFFICIENT;}
         let tail=(s.head+s.count)%MAX_BUFFERS;
         let p=&mut s.packets[tail]; p.size=size;
@@ -222,8 +210,8 @@ unsafe extern "C" fn enqueue(queue:Queue,data:*const c_void,size:u32)->ResultCod
 }
 unsafe extern "C" fn clear(queue:Queue)->ResultCode {
     if queue!=queue_itf(){return INVALID;}
-    with_state(|s|{
-        if !player_ready(s) || s.pumping{return PRECONDITIONS;}
+    worker::control(|s|{
+        if !player_ready(s){return PRECONDITIONS;}
         s.clear(); SUCCESS
     })
 }
@@ -236,14 +224,24 @@ unsafe extern "C" fn queue_state(queue:Queue,out:*mut QueueState)->ResultCode {
 }
 unsafe extern "C" fn register_callback(queue:Queue,callback:Option<BufferCallback>,context:*mut c_void)->ResultCode {
     if queue!=queue_itf(){return INVALID;}
-    with_state(|s|{
-        if !player_ready(s)||s.play!=STOPPED||s.pumping{return PRECONDITIONS;}
+    worker::control(|s|{
+        if !player_ready(s)||s.play!=STOPPED{return PRECONDITIONS;}
         s.callback=callback;s.context=context;SUCCESS
     })
 }
 extern "C" { fn write(fd:i32,data:*const u8,count:usize)->isize; fn read(fd:i32,data:*mut u8,count:usize)->isize; }
+// The session uses pipes with one outstanding audio transaction. Bound each
+// wait even if the peer stays alive without reading or acknowledging.
+#[repr(C)]
+struct PollFd { fd:i32, events:i16, revents:i16 }
+fn ready(fd:i32,events:i16)->bool {
+    extern "C" { fn poll(fds:*mut PollFd,count:usize,timeout:i32)->i32; }
+    let mut p=PollFd{fd,events,revents:0};
+    unsafe { poll(&mut p,1,1000)==1 && p.revents & events!=0 }
+}
 fn write_all(mut bytes:&[u8])->bool {
     while !bytes.is_empty(){
+        if !ready(1,4){return false;}
         let n=unsafe{write(1,bytes.as_ptr(),bytes.len())};
         if n<=0{return false;} let Some(rest)=bytes.get(n as usize..) else{return false;}; bytes=rest;
     }
@@ -253,41 +251,11 @@ fn acknowledge()->bool {
     let mut word=[0u8;4];
     let mut rest=&mut word[..];
     while !rest.is_empty() {
+        if !ready(0,1){return false;}
         let n=unsafe{read(0,rest.as_mut_ptr(),rest.len())};
         if n<=0{return false;}
         let Some(next)=rest.get_mut(n as usize..) else{return false;};
         rest=next;
     }
     u32::from_le_bytes(word)==ACK
-}
-/// Runtime-owned explicit service tick. This is not an OpenSL ES entry point.
-/// A supervisor schedules it at a supported safe point; no user-app API changes.
-/// Only one acknowledged packet can be consumed in a tick.
-/// Consume exactly one copied packet when PLAYING, then call the guest callback
-/// after state update and guard release. No audio device, timing thread or speaker.
-#[no_mangle]
-pub unsafe extern "C" fn ddb_sl_service_tick()->ResultCode {
-    let queue=queue_itf();
-    let (callback,context)={
-        let Some(mut g)=Guard::acquire() else{return PRECONDITIONS;};
-        let s=g.state();
-        if !player_ready(s)||s.play!=PLAYING||s.count==0||s.pumping{return PRECONDITIONS;}
-        let Some(callback)=s.callback else{return PRECONDITIONS;};
-        let Some(p)=s.packets.get(s.head).copied() else{return PRECONDITIONS;};
-        let Some(data)=p.bytes.get(..p.size) else{return PRECONDITIONS;};
-        let Some(index)=s.index.checked_add(1) else{return PRECONDITIONS;};
-        let Some(frames)=s.consumed_frames.checked_add((p.size/4) as u32) else{return PRECONDITIONS;};
-        let Some(sequence)=s.sequence.checked_add(1) else{return PRECONDITIONS;};
-        let header=PacketHeader{tag:PCM_TAG,index:sequence,count:(p.size/4) as u32,payload_size:p.size as u32};
-        if !header.valid() || !write_all(&AUDIO_MAGIC.to_le_bytes()) || !write_all(&header.encode()) ||
-           !write_all(data) || !acknowledge() {return IO_ERROR;}
-        let Some(slot)=s.packets.get_mut(s.head) else{return PRECONDITIONS;};
-        *slot=Packet::EMPTY; s.sequence=sequence;s.head=(s.head+1)%MAX_BUFFERS;s.count-=1;
-        s.index=index;s.consumed_frames=frames;s.pumping=true;
-        (callback,s.context)
-    };
-    callback(queue,context);
-    // The authored fixture is single-threaded; fail closed rather than wait if
-    // an unsupported concurrent caller holds our short state guard.
-    with_state(|s|{s.pumping=false;SUCCESS})
 }

@@ -64,6 +64,9 @@ done
 unshare -Urn -- "$stage/host" reject "$stage/nack.bin" "$stage/nack.wav" \
   "$child" "${guest_args[@]}" "$fixture" 2>"$stage/nack.err"
 test ! -e "$stage/nack.bin" && test ! -e "$stage/nack.wav"
+unshare -Urn -- "$stage/host" stall "$stage/stall.bin" "$stage/stall.wav" \
+  "$child" "${guest_args[@]}" "$fixture" 2>"$stage/stall.err"
+test ! -e "$stage/stall.bin" && test ! -e "$stage/stall.wav"
 # Unsupported PCM and overflow are independent negative runs: no wave or records.
 for mode in F O; do
     status=0

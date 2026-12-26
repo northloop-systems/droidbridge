@@ -10,7 +10,11 @@ extern "C" {
     static SL_IID_ANDROIDSIMPLEBUFFERQUEUE: Iid;
     fn slCreateEngine(out:*mut Object,options:u32,opts:*const EngineOption,
         interfaces:u32,ids:*const Iid,required:*const u32)->ResultCode;
-    fn ddb_sl_service_tick()->ResultCode;
+    fn mmap(addr:*mut c_void,size:usize,prot:i32,flags:i32,fd:i32,offset:i64)->*mut c_void;
+    fn mprotect(addr:*mut c_void,size:usize,prot:i32)->i32;
+    fn munmap(addr:*mut c_void,size:usize)->i32;
+    fn pthread_self()->usize;
+    fn usleep(us:u32)->i32;
     #[cfg(not(authored_session))] fn read(fd:i32,buffer:*mut u8,count:usize)->isize;
     fn write(fd:i32,buffer:*const u8,count:usize)->isize;
     #[cfg(not(authored_session))] fn abort()->!;
@@ -30,14 +34,41 @@ fn emit(tag:u32,index:u32,count:u32)->bool {
     }
     true
 }
-#[repr(C)]
-struct Witness { calls:u32, good:bool, test_receipts:bool }
+use core::sync::atomic::{AtomicU32,AtomicUsize,AtomicBool,Ordering::*};
+struct Witness {
+    calls:AtomicU32, worker:AtomicUsize, exited:AtomicBool,
+    owner:usize, play:Play, total:u32, test_receipts:bool,
+}
 unsafe extern "C" fn consumed(queue:Queue,context:*mut c_void){
-    let Some(w)=context.cast::<Witness>().as_mut() else{return;};
+    let w=&*context.cast::<Witness>();
+    let tid=pthread_self();
+    let prior=w.worker.swap(tid,AcqRel);
     let mut state=QueueState::default();
-    if ((**queue).get_state)(queue,&mut state)!=SUCCESS {w.good=false;return;}
-    w.calls+=1;
-    if state.index!=w.calls || (w.test_receipts && !emit(2,state.index,state.count)){w.good=false;}
+    let n=w.calls.load(Acquire)+1;
+    if tid==w.owner || (prior!=0 && prior!=tid) ||
+        ((**queue).get_state)(queue,&mut state)!=SUCCESS || state.index!=if n>150 {n-150}else{n} ||
+        state.count!=u32::from(n==1) ||
+        (w.test_receipts && !emit(2,n,state.count)) {return;}
+    if n==1 && ((**w.play).set_play_state)(w.play,PAUSED)!=SUCCESS {return;}
+    if n==150 {
+        let discard=packet(0);
+        if ((**queue).enqueue)(queue,discard.as_ptr().cast(),MAX_PCM_BYTES as u32)!=SUCCESS ||
+            ((**w.play).set_play_state)(w.play,STOPPED)!=SUCCESS {return;}
+    } else if n>=2 && n<w.total {
+        let next=packet((n+1) as i32);
+        if ((**queue).enqueue)(queue,next.as_ptr().cast(),MAX_PCM_BYTES as u32)!=SUCCESS {return;}
+    }
+    w.calls.store(n,Release);
+    if n==w.total {
+        // Keep the callback in flight until the app invalidates the player.
+        for _ in 0..2000 {
+            if ((**queue).get_state)(queue,&mut state)==PRECONDITIONS {
+                w.exited.store(true,Release);
+                return;
+            }
+            usleep(1000);
+        }
+    }
 }
 fn packet(id:i32)->[i16;960] {
     core::array::from_fn(|j|{
@@ -86,45 +117,81 @@ unsafe fn run(mode:u8,test_receipts:bool)->i32 {
     let mut play:Play=ptr::null(); let mut queue:Queue=ptr::null();
     check!(((**player).get_interface)(player,SL_IID_PLAY,ptr::addr_of_mut!(play).cast())==SUCCESS&&!play.is_null(),13);
     check!(((**player).get_interface)(player,SL_IID_ANDROIDSIMPLEBUFFERQUEUE,ptr::addr_of_mut!(queue).cast())==SUCCESS&&!queue.is_null(),14);
-    let mut witness=Witness{calls:0,good:true,test_receipts};
-    check!(((**queue).register_callback)(queue,Some(consumed),ptr::addr_of_mut!(witness).cast())==SUCCESS,15);
+    let total=300;
+    // Give callback data a private page that becomes inaccessible immediately
+    // after Destroy. A late callback will fault even if its old data survives.
+    let page=mmap(ptr::null_mut(),4096,3,0x22,-1,0);
+    check!(page as isize != -1,41);
+    page.cast::<Witness>().write(Witness{calls:AtomicU32::new(0),worker:AtomicUsize::new(0),exited:AtomicBool::new(false),
+        owner:pthread_self(),play,total,test_receipts});
+    let witness=&*page.cast::<Witness>();
+    check!(((**queue).register_callback)(queue,Some(consumed),page)==SUCCESS,15);
     let discard=packet(0);let a=packet(1);let b=packet(2);
     let enqueue=|p:&[i16;960]|((**queue).enqueue)(queue,p.as_ptr().cast(),MAX_PCM_BYTES as u32);
     let mut qs=QueueState::default();
     let state=|st:&mut QueueState|((**queue).get_state)(queue,st)==SUCCESS;
     check!(enqueue(&discard)==SUCCESS&&state(&mut qs)&&qs==(QueueState{count:1,index:0}),16);
-    check!(ddb_sl_service_tick()==PRECONDITIONS&&witness.calls==0,17);
+    check!(witness.calls.load(Acquire)==0,17);
     check!(((**queue).clear)(queue)==SUCCESS&&state(&mut qs)&&qs==(QueueState{count:0,index:0}),18);
+    check!(((**play).set_play_state)(play,PAUSED)==SUCCESS&&enqueue(&discard)==SUCCESS,38);
+    check!(((**play).set_play_state)(play,STOPPED)==SUCCESS&&((**play).get_position)(play,&mut st)==SUCCESS&&st==0,39);
+    check!(((**queue).clear)(queue)==SUCCESS,40);
     check!(enqueue(&a)==SUCCESS&&enqueue(&b)==SUCCESS&&state(&mut qs)&&qs==(QueueState{count:2,index:0}),19);
-    check!(enqueue(&discard)==BUFFER_INSUFFICIENT&&state(&mut qs)&&qs==(QueueState{count:2,index:0})&&witness.calls==0,20);
+    check!(enqueue(&discard)==BUFFER_INSUFFICIENT&&state(&mut qs)&&qs==(QueueState{count:2,index:0})&&witness.calls.load(Acquire)==0,20);
     if mode==b'O'{
         // Overflow did not consume or start playback; no packet/callback emitted.
         ((**player).destroy)(player);((**mix).destroy)(mix);((**eng_obj).destroy)(eng_obj);
+        munmap(page,4096);
         return 32;
     }
     check!(((**play).set_play_state)(play,PLAYING)==SUCCESS,21);
-    let pumped=ddb_sl_service_tick();
-    if pumped==IO_ERROR {
-        check!(witness.calls==0&&witness.good&&state(&mut qs)&&qs==(QueueState{count:2,index:0}),37);
-        return 22;
-    }
-    check!(pumped==SUCCESS&&witness.good&&witness.calls==1,22);
-    check!(state(&mut qs)&&qs==(QueueState{count:1,index:1}),23);
-    check!(((**play).get_position)(play,&mut st)==SUCCESS&&st==10,24);
-    check!(((**play).set_play_state)(play,PAUSED)==SUCCESS&&((**play).get_play_state)(play,&mut st)==SUCCESS&&st==PAUSED,25);
-    check!(ddb_sl_service_tick()==PRECONDITIONS&&witness.calls==1&&state(&mut qs)&&qs==(QueueState{count:1,index:1}),26);
-    check!(((**play).set_play_state)(play,PLAYING)==SUCCESS&&ddb_sl_service_tick()==SUCCESS&&witness.good&&witness.calls==2,27);
-    check!(state(&mut qs)&&qs==(QueueState{count:0,index:2})&&((**play).get_position)(play,&mut st)==SUCCESS&&st==20,28);
-    check!(ddb_sl_service_tick()==PRECONDITIONS&&witness.calls==2,29);
-    check!(enqueue(&discard)==SUCCESS&&((**play).set_play_state)(play,STOPPED)==SUCCESS,30);
-    check!(((**queue).clear)(queue)==SUCCESS&&state(&mut qs)&&qs==(QueueState{count:0,index:0})&&witness.calls==2,33);
-    check!(((**play).get_position)(play,&mut st)==SUCCESS&&st==0,34);
-    ((**player).destroy)(player);((**mix).destroy)(mix);((**eng_obj).destroy)(eng_obj);
+    let result=(|| {
+        for _ in 0..2000 {
+            if witness.calls.load(Acquire)==1 {break;}
+            if ((**play).get_play_state)(play,&mut st)==SUCCESS && st==STOPPED {
+                check!(state(&mut qs)&&qs==(QueueState{count:2,index:0})&&witness.calls.load(Acquire)==0,37);
+                return 22;
+            }
+            usleep(1000);
+        }
+        usleep(30000);
+        check!(witness.calls.load(Acquire)==1&&state(&mut qs)&&qs==(QueueState{count:1,index:1}),23);
+        check!(((**play).get_position)(play,&mut st)==SUCCESS&&st==10,24);
+        check!(((**play).get_play_state)(play,&mut st)==SUCCESS&&st==PAUSED,25);
+        check!(((**play).set_play_state)(play,PLAYING)==SUCCESS,27);
+        {
+            for _ in 0..5000 {
+                if witness.calls.load(Acquire)==150 {break;}
+                usleep(1000);
+            }
+            usleep(30000);
+            check!(witness.calls.load(Acquire)==150&&state(&mut qs)&&qs==(QueueState{count:1,index:150}),42);
+            check!(((**play).get_position)(play,&mut st)==SUCCESS&&st==0,43);
+            check!(((**queue).clear)(queue)==SUCCESS&&state(&mut qs)&&qs==QueueState::default(),44);
+            check!(enqueue(&packet(151))==SUCCESS&&((**play).set_play_state)(play,PLAYING)==SUCCESS,45);
+        }
+        let final_index=150;
+        for _ in 0..5000 {
+            if witness.calls.load(Acquire)==total {break;}
+            usleep(1000);
+        }
+        check!(state(&mut qs)&&qs==(QueueState{count:0,index:final_index})&&((**play).get_position)(play,&mut st)==SUCCESS&&st==final_index*10,28);
+        check!(witness.calls.load(Acquire)==total&&enqueue(&discard)==SUCCESS,29);
+        0
+    })();
+    ((**player).destroy)(player);
+    let finished=witness.exited.load(Acquire)&&witness.calls.load(Acquire)==total;
+    check!(mprotect(page,4096,0)==0,46);
+    usleep(30000);
+    check!(munmap(page,4096)==0,47);
+    ((**mix).destroy)(mix);((**eng_obj).destroy)(eng_obj);
+    if result!=0 {return result;}
+    check!(finished,30);
     // Recreate an engine to witness full release of the three fixture objects.
     let mut second=ptr::null();
     check!(slCreateEngine(&mut second,0,ptr::null(),0,ptr::null(),ptr::null())==SUCCESS&&!second.is_null(),35);
     ((**second).destroy)(second);
-    if !test_receipts || emit(3,2,0){0}else{36}
+    if !test_receipts || emit(3,total,0){0}else{36}
 }
 #[cfg(not(authored_session))]
 #[no_mangle]
@@ -136,7 +203,6 @@ pub extern "C" fn ddb_fixture_main(_:i32,_:*mut c_void,_:*mut c_void)->i32 {
 
 /// Original authored activity/JNI regression sequence for integration into the
 /// signed APK fixture. Emits only runtime AUDIO packets, never TEST records.
-/// DDB's explicit service safe points are invoked here by the authored harness.
 #[cfg(authored_session)]
 #[no_mangle]
 pub extern "C" fn ddb_run_authored_audio()->i32 { unsafe{run(b'P',false)} }
