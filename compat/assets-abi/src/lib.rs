@@ -7,6 +7,23 @@
 
 pub mod inherited_pipe;
 
+// The standalone installed libandroid static archive is panic-abort. If an
+// unexpected unwind reaches its personality, terminate the isolated guest;
+// never let a panic cross the Android API boundary.
+#[cfg(installed_asset_lib)]
+#[panic_handler]
+fn installed_panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    extern "C" { fn abort() -> !; }
+    unsafe { abort() }
+}
+
+#[cfg(installed_asset_lib)]
+#[no_mangle]
+pub extern "C" fn rust_eh_personality() -> ! {
+    extern "C" { fn abort() -> !; }
+    unsafe { abort() }
+}
+
 use core::{
     cell::UnsafeCell,
     ffi::{c_char, c_void},
@@ -67,6 +84,7 @@ impl Slot {
 struct Scope {
     active: usize,
     java_asset: *mut c_void,
+    java_env: *mut c_void,
     endpoint: Option<Endpoint>,
     failing: bool,
     generation: usize,
@@ -77,6 +95,7 @@ impl Scope {
     const INIT: Self = Self {
         active: 0,
         java_asset: null_mut(),
+        java_env: null_mut(),
         endpoint: None,
         failing: false,
         generation: 0,
@@ -158,10 +177,10 @@ pub unsafe extern "C" fn ddb_attach_asset_service(
     context: *mut c_void,
     ops: *const AssetOps,
 ) -> *mut c_void {
-    attach(guest_java_asset, context, ops, None)
+    attach(null_mut(), guest_java_asset, context, ops, None)
 }
 
-unsafe fn attach(guest_java_asset: *mut c_void, context: *mut c_void, ops: *const AssetOps,
+unsafe fn attach(guest_java_env: *mut c_void, guest_java_asset: *mut c_void, context: *mut c_void, ops: *const AssetOps,
                  directories: Option<DirectoryOps>) -> *mut c_void {
     let Some(ops) = ops.as_ref() else { return null_mut(); };
     let (Some(open), Some(read), Some(close)) = (ops.open, ops.read, ops.close) else { return null_mut(); };
@@ -172,6 +191,7 @@ unsafe fn attach(guest_java_asset: *mut c_void, context: *mut c_void, ops: *cons
         scope.active = token;
         scope.failing = false;
         scope.java_asset = guest_java_asset;
+        scope.java_env = guest_java_env;
         scope.endpoint = Some(Endpoint { context, open, read, close, directories });
         token as *mut c_void
     }).unwrap_or(null_mut())
@@ -195,10 +215,17 @@ unsafe fn detach_asset_service(manager: *mut c_void) -> Detach {
         }
         scope.active = 0;
         scope.java_asset = null_mut();
+        scope.java_env = null_mut();
         scope.endpoint = None;
         scope.failing = false;
         Detach::Revoked(success)
     }).unwrap_or(Detach::NotRevoked)
+}
+
+fn binding_matches(manager: *mut c_void, env: *mut c_void, java_asset: *mut c_void) -> bool {
+    with_scope(|scope| scope.active != 0 && scope.active == manager as usize
+        && !env.is_null() && !java_asset.is_null() && scope.java_env == env && scope.java_asset == java_asset)
+        .unwrap_or(false)
 }
 
 #[no_mangle]
@@ -210,7 +237,8 @@ pub unsafe extern "C" fn ddb_detach_asset_service(manager: *mut c_void) -> i32 {
 pub extern "C" fn AAssetManager_fromJava(env: *mut c_void, java_asset: *mut c_void) -> *mut c_void {
     if env.is_null() || java_asset.is_null() { return null_mut(); }
     with_scope(|scope| {
-        if scope.active != 0 && !scope.failing && scope.java_asset == java_asset {
+        if scope.active != 0 && !scope.failing && scope.java_asset == java_asset
+            && (scope.java_env.is_null() || scope.java_env == env) {
             scope.active as *mut c_void
         } else {
             null_mut()

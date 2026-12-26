@@ -9,6 +9,7 @@ normal_load=false
 general=false
 ndk=false
 surface=false
+native_assets=false
 registry_surface=false
 registry_names=()
 dependency_mode=single
@@ -37,10 +38,11 @@ if [[ ${1:-} == --ndk-scalar-v1 || ${1:-} == --ndk-surface-v1 ]]; then
     dependency_mode=dependencies
     shift 3
 fi
-if [[ ${1:-} == --installed-native || ${1:-} == --installed-native-load || ${1:-} == --installed-general || ${1:-} == --installed-general-surface ]]; then
-    if [[ $1 == --installed-native-load || $1 == --installed-general || $1 == --installed-general-surface ]]; then normal_load=true; fi
-    if [[ $1 == --installed-general || $1 == --installed-general-surface ]]; then general=true; fi
+if [[ ${1:-} == --installed-native || ${1:-} == --installed-native-load || ${1:-} == --installed-general || ${1:-} == --installed-general-surface || ${1:-} == --installed-general-assets ]]; then
+    if [[ $1 == --installed-native-load || $1 == --installed-general || $1 == --installed-general-surface || $1 == --installed-general-assets ]]; then normal_load=true; fi
+    if [[ $1 == --installed-general || $1 == --installed-general-surface || $1 == --installed-general-assets ]]; then general=true; fi
     if [[ $1 == --installed-general-surface ]]; then surface=true; fi
+    if [[ $1 == --installed-general-assets ]]; then native_assets=true; fi
     [[ $# -ge 17 ]] || { echo 'Missing explicit installed-native parameters' >&2; exit 1; }
     native=true
     dependency_mode=dependencies
@@ -52,10 +54,11 @@ if [[ ${1:-} == --installed-native || ${1:-} == --installed-native-load || ${1:-
     shift 8
     abi=arm64-v8a
 fi
+if [[ $native_assets == true && $ndk != true ]]; then echo "Native assets require explicit scalar NDK registry" >&2; exit 1; fi
 if [[ $registry_surface != "$surface" ]]; then echo "Surface launch requires explicit --ndk-surface-v1 and --installed-general-surface together" >&2; exit 1; fi
 if [[ $ndk == true && $native != true ]]; then echo "NDK profile requires explicit installed-native mode" >&2; exit 1; fi
 if [[ $# -lt 9 || $# -gt 16 ]]; then
-    echo "Usage: $0 [--ndk-scalar-v1|--ndk-surface-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET] [--installed-native|--installed-native-load|--installed-general|--installed-general-surface ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
+    echo "Usage: $0 [--ndk-scalar-v1|--ndk-surface-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET] [--installed-native|--installed-native-load|--installed-general|--installed-general-surface|--installed-general-assets ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
     exit 1
 fi
 sdk=$(realpath -- "$1")
@@ -108,6 +111,7 @@ if [[ $native == true ]]; then
     if [[ $general == true ]]; then
         preflight=apk-general
         if [[ $surface == true ]]; then preflight=apk-surface; fi
+        if [[ $native_assets == true ]]; then preflight=apk-assets; fi
         unshare -Urn -- python3 -I "$here/inspect-managed-input.py" "$preflight" "$stage/classes.txt" "$entry" "$stage/boot-in/native-declarations.txt" "$dependency_mode" "${paths[@]}"
     else
         unshare -Urn -- python3 -I "$here/inspect-managed-input.py" apk-native "$stage/classes.txt" "$entry" "$stage/boot-in/native-owner.txt" "$dependency_mode" "${paths[@]}"
@@ -188,6 +192,10 @@ if [[ $native == true ]]; then
         digest=$(awk '$2 == "host-egl" {print $1}' "$registry_manifest")
         pin "$stage/host-egl" "$digest"
         chmod 500 "$stage/host-egl"
+    elif [[ $native_assets == true ]]; then
+        transport=--installed-general-assets
+        jvm_args+=(--installed-general-assets "$entry")
+        [[ -f "$stage/guest-in/libandroid.so" ]] || { echo "Native AssetManager profile requires admitted libandroid.so" >&2; exit 1; }
     elif [[ $general == true ]]; then
         transport=--installed-general
         jvm_args+=(--installed-general "$entry")

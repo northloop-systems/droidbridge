@@ -12,8 +12,8 @@ fn line_into(reader: &mut impl BufRead, buf: &mut [u8]) -> Option<usize> {
     Some(bytes.len())
 }
 
-fn send_plan(plan: &Plan, writer: &mut impl Write, surface_mode: bool) -> io::Result<()> {
-    writeln!(writer, "{}\n{} {}", if surface_mode { 5 } else { 4 }, plan.class_count, plan.method_count)?;
+fn send_plan(plan: &Plan, writer: &mut impl Write, surface_mode: bool, asset_mode: bool) -> io::Result<()> {
+    writeln!(writer, "{}\n{} {}", if asset_mode { 6 } else if surface_mode { 5 } else { 4 }, plan.class_count, plan.method_count)?;
     for class in &plan.classes[..plan.class_count] {
         writer.write_all(class.bytes())?;
         writer.write_all(b"\n")?;
@@ -29,6 +29,19 @@ fn send_plan(plan: &Plan, writer: &mut impl Write, surface_mode: bool) -> io::Re
     writer.flush()
 }
 
+fn array_payload(reader: &mut impl BufRead, writer: &mut impl Write, kind: usize, length: usize) -> io::Result<()> {
+    let expected = g::array_hex_len(kind, length).ok_or_else(|| io::Error::other("bounded JNI array length"))?;
+    let mut hex = [0u8; g::MAX_ARRAY_HEX + 1];
+    let len = line_into(reader, &mut hex).ok_or_else(|| io::Error::other("invalid JNI array payload"))?;
+    if len != expected || hex[..len].iter().any(|&b| g::hex_value(b).is_none()) {
+        return Err(io::Error::other("invalid JNI array payload"));
+    }
+    writer.write_all(&hex[..len])?;
+    writer.write_all(b"\n")?;
+    hex[..len].fill(0);
+    Ok(())
+}
+
 pub(super) struct SurfaceGraphics<'a> {
     pub command: &'a [OsString],
     pub output: &'a Path,
@@ -36,27 +49,38 @@ pub(super) struct SurfaceGraphics<'a> {
 
 pub(super) fn run(
     java_args: &[OsString], guest_args: &[OsString], endpoints: (Option<Endpoints>, Option<Endpoints>),
-    graphics: Option<SurfaceGraphics<'_>>,
+    graphics: Option<SurfaceGraphics<'_>>, native_asset_mode: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (jvm_assets, unused_native_assets) = endpoints;
+    let (jvm_assets, native_assets) = endpoints;
     if jvm_assets.is_none() { return Err("multi-class installed launch requires admitted Java asset service".into()); }
-    // This ABI provides no native asset service.
-    drop(unused_native_assets);
     let mut jvm = spawn(java_args, jvm_assets)?;
-    let mut guest = spawn(guest_args, None)?;
     let mut jr = BufReader::new(jvm.0.stdout.take().ok_or("JVM output")?);
-    let mut gr = BufReader::new(guest.0.stdout.take().ok_or("guest output")?);
     let mut jw = jvm.0.stdin.take().ok_or("JVM input")?;
-    let mut gw = guest.0.stdin.take().ok_or("guest input")?;
     read(&mut jr, "JVM_GENERAL\n")?;
     let plan = Plan::read(|buf| line_into(&mut jr, buf)).ok_or("invalid general JNI declaration plan")?;
     if plan.methods[..plan.method_count].iter().any(|method| method.signature == 22) != graphics.is_some() {
         return Err("managed Surface declaration requires explicit installed graphics mode".into());
     }
+    if plan.methods[..plan.method_count].iter().any(|method| method.signature == 29) != native_asset_mode
+        || (native_asset_mode && graphics.is_some()) {
+        return Err("AssetManager declaration requires explicit installed native asset mode".into());
+    }
     if let Some(config) = graphics.as_ref() {
         if config.output.exists() || config.output.is_symlink() { return Err("installed graphics output already exists".into()); }
     }
-    send_plan(&plan, &mut gw, graphics.is_some())?;
+    // Only the explicit native asset profile can inherit the authenticated
+    // native peer, after validating the actual reflected declaration plan.
+    // No native endpoints are inherited in scalar/graphics profiles.
+    let guest_assets = if native_asset_mode {
+        Some(native_assets.ok_or("missing admitted native asset peer")?)
+    } else {
+        drop(native_assets);
+        None
+    };
+    let mut guest = spawn(guest_args, guest_assets)?;
+    let mut gr = BufReader::new(guest.0.stdout.take().ok_or("guest output")?);
+    let mut gw = guest.0.stdin.take().ok_or("guest input")?;
+    send_plan(&plan, &mut gw, graphics.is_some(), native_asset_mode)?;
     read(&mut gr, "GENERAL_READY\n").map_err(|_| io::Error::new(
         io::ErrorKind::InvalidData, "multi-class guest JNI_OnLoad registration not accepted",
     ))?;
@@ -66,6 +90,7 @@ pub(super) fn run(
     jw.write_all(b"GENERAL_ACK\n")?;
     eprintln!("DDB installed native declaration set: {} classes / {} methods", plan.class_count, plan.method_count);
     let mut presented: Option<([u32; 3], Vec<u8>)> = None;
+    let mut native_asset_calls = 0;
     for count in 0..=MAX_CALLS {
         let mut buf = [0u8; 160];
         let length = line_into(&mut jr, &mut buf).ok_or("invalid general JNI call line")?;
@@ -73,7 +98,12 @@ pub(super) fn run(
         if line == b"JVM_DONE" {
             if count == 0 { return Err("no multi-class native call executed".into()); }
             if graphics.is_some() && presented.is_none() { return Err("no native Surface frame completed".into()); }
+            if native_asset_mode && native_asset_calls == 0 { return Err("no admitted native asset scope completed".into()); }
             gw.write_all(b"END\n")?;
+            if native_asset_mode {
+                read(&mut gr, "ASSET_END_ACK\n")?;
+                eprintln!("DDB installed native asset scopes: {native_asset_calls} calls, authenticated broker END acknowledged");
+            }
             read(&mut gr, "GENERAL_END\n")?;
             drop(gw);
             let mut extra = [0u8; 1];
@@ -131,6 +161,23 @@ pub(super) fn run(
                 hex[..len].fill(0);
             }
         }
+        if let Some((input, output)) = g::array_signature(method.signature) {
+            if input != 0 && packet.kind == input {
+                array_payload(&mut jr, &mut gw, input, packet.args[0] as usize)?;
+            }
+            let length = line_into(&mut gr, &mut buf).ok_or("JNI array call failed before a valid return receipt")?;
+            let receipt = buf[..length].strip_prefix(b"GENERAL_ARRAY_RESULT ")
+                .and_then(|fields| g::ArrayReceipt::parse(fields.split(|&b| b == b' ')))
+                .filter(|&receipt| receipt.valid(method.signature, packet)).ok_or("invalid JNI array return receipt")?;
+            writeln!(jw, "GENERAL_ARRAY_RETURN {} {} {}", receipt.kind, receipt.result_len, receipt.input_len)?;
+            if input != 0 && packet.kind == input {
+                array_payload(&mut gr, &mut jw, input, receipt.input_len)?;
+            }
+            if matches!(receipt.kind, g::ARRAY_NEW_BYTE | g::ARRAY_NEW_INT) {
+                array_payload(&mut gr, &mut jw, output, receipt.result_len)?;
+            }
+            continue;
+        }
         if packet.kind == g::REF_SURFACE {
             let config = graphics.as_ref().ok_or("Surface call outside installed graphics profile")?;
             if presented.is_some() { return Err("installed graphics profile admits one scoped native frame".into()); }
@@ -142,6 +189,10 @@ pub(super) fn run(
         let length = line_into(&mut gr, &mut buf).ok_or("invalid general JNI result line")?;
         let value = buf[..length].strip_prefix(b"GENERAL_RESULT ").and_then(g::integer)
             .filter(|&value| g::result_valid(method.signature, value)).ok_or("invalid general JNI result")?;
+        if packet.kind == g::REF_ASSET {
+            if !native_asset_mode { return Err("native AssetManager argument outside admitted asset profile".into()); }
+            native_asset_calls += 1;
+        }
         writeln!(jw, "GENERAL_RETURN {value}")?;
     }
     unreachable!()

@@ -3,6 +3,9 @@ use super::{abi, Env, Handle, NativeMethod, LocalRef, BOOT_OWNER, INSTALLED_MODE
 use abi::general::{self as g, Plan, MAX_CLASSES, MAX_PLAN_BYTES};
 use std::{cell::RefCell, io::{self, Write}, ptr, sync::atomic::Ordering, thread};
 
+mod arrays;
+enum Outcome { Scalar(i64), Reference(Handle) }
+
 struct Session {
     plan: Plan,
     classes: [Handle; MAX_CLASSES],
@@ -96,7 +99,35 @@ unsafe fn surface_snapshot(env: *mut Env, reference: Handle) -> Option<[i64; 3]>
     Some([generation, width, height])
 }
 
-unsafe fn invoke(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3], reference: Option<Handle>) -> i64 {
+/// AssetManager identity is the trusted current package owner, not merely
+/// an instance of the right public class or an app-constructed backend.
+unsafe fn admitted_asset_manager(env: *mut Env, reference: Handle) -> Option<()> {
+    if reference.is_null() { return None; }
+    let table = abi::table(env)?;
+    let actual = table.get_object_class?(env, reference);
+    if actual.is_null() { return None; }
+    let actual = LocalRef { table, env, reference: actual };
+    let expected = table.find_class?(env, b"android/content/res/AssetManager\0".as_ptr().cast());
+    if expected.is_null() { return None; }
+    let expected = LocalRef { table, env, reference: expected };
+    if !no_exception(table, env) || table.is_same_object?(env, actual.reference, expected.reference) == 0 {
+        return None;
+    }
+    let runtime = table.find_class?(env, b"ddb/runtime/ManagedProcess\0".as_ptr().cast());
+    if runtime.is_null() { return None; }
+    let runtime = LocalRef { table, env, reference: runtime };
+    if !no_exception(table, env) { return None; }
+    let method = table.get_static_method_id?(env, runtime.reference, b"ddbIsCurrentAssetManager\0".as_ptr().cast(),
+        b"(Landroid/content/res/AssetManager;)Z\0".as_ptr().cast());
+    if method.is_null() || !no_exception(table, env) { return None; }
+    #[repr(C)]
+    union JValue { object: Handle, long: i64 }
+    let argument = JValue { object: reference };
+    let admitted = table.call_static_boolean_method_a?(env, runtime.reference, method, ptr::addr_of!(argument).cast());
+    (admitted == 1 && no_exception(table, env)).then_some(())
+}
+
+unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3], reference: Option<Handle>) -> Outcome {
     let outcome = enter(|| SESSION.with(|slot| {
         if BOOT_OWNER.get() != Some(&thread::current().id()) || FINISHED.load(Ordering::Acquire) || receiver.is_null() {
             return None;
@@ -124,6 +155,7 @@ unsafe fn invoke(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3], ref
         if !matches || !no_exception(table, env) { return None; }
         let mut packet = g::Call::primitives(args);
         let mut string = None;
+        let mut array = None;
         if let Some(reference) = reference {
             match method.signature {
                 16 | 17 => if reference.is_null() { packet.kind = g::REF_NULL; } else {
@@ -150,6 +182,26 @@ unsafe fn invoke(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3], ref
                     packet.kind = g::REF_OBJECT;
                     packet.alias = !method.is_static && same(env, receiver, reference) != 0;
                 },
+                23 | 24 | 27 | 28 => {
+                    if reference.is_null() { packet.kind = g::REF_NULL; }
+                    else {
+                        let (kind, _) = g::array_signature(method.signature)?;
+                        let Some(values) = arrays::input(env, reference, kind) else {
+                            eprintln!("DDB unsupported JNI array argument: type, length, or region exceeds admitted bounds");
+                            return None;
+                        };
+                        packet.kind = kind;
+                        packet.args = [values.len() as i64, 0, 0];
+                        array = Some(values);
+                    }
+                },
+                29 => {
+                    if admitted_asset_manager(env, reference).is_none() {
+                        eprintln!("DDB unsupported JNI AssetManager argument: not the current admitted package asset manager");
+                        return None;
+                    }
+                    packet.kind = g::REF_ASSET;
+                },
                 22 => {
                     let Some(snapshot) = surface_snapshot(env, reference) else {
                         eprintln!("DDB unsupported JNI Surface argument: invalid managed Surface identity or geometry");
@@ -173,7 +225,11 @@ unsafe fn invoke(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3], ref
             for byte in bytes { write!(writer, "{byte:02x}").ok()?; }
             writer.write_all(b"\n").ok()?;
         }
+        if let Some(values) = array { arrays::write_payload(&mut writer, packet.kind, &values)?; }
         writer.flush().ok()?;
+        if g::array_signature(method.signature).is_some() {
+            return arrays::finish(env, method.signature, packet, reference, &mut reader);
+        }
         let response = read_line(&mut reader).ok()?;
         let result = response.strip_prefix("GENERAL_RETURN ")?.parse::<i64>().ok()?;
         // A concurrent release/geometry change during the scoped native
@@ -182,12 +238,29 @@ unsafe fn invoke(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3], ref
             eprintln!("DDB managed Surface changed or retired during native presentation");
             return None;
         }
-        g::result_valid(method.signature, result).then_some(result)
+        if packet.kind == g::REF_ASSET && admitted_asset_manager(env, reference?).is_none() {
+            eprintln!("DDB admitted AssetManager retired during native call");
+            return None;
+        }
+        g::result_valid(method.signature, result).then_some(Outcome::Scalar(result))
     }));
     outcome.flatten().unwrap_or_else(|| {
         eprintln!("DDB native call refused: scoped JNI argument, receiver, or guest execution failed");
         std::process::abort()
     })
+}
+
+unsafe fn invoke(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3], reference: Option<Handle>) -> i64 {
+    match invoke_any(env, receiver, id, args, reference) {
+        Outcome::Scalar(value) => value,
+        Outcome::Reference(_) => std::process::abort(),
+    }
+}
+unsafe fn invoke_ref(env: *mut Env, receiver: Handle, id: usize, reference: Option<Handle>) -> Handle {
+    match invoke_any(env, receiver, id, [0; 3], reference) {
+        Outcome::Reference(handle) => handle,
+        Outcome::Scalar(_) => std::process::abort(),
+    }
 }
 
 // Descriptor-correct static/instance JNI trampolines. Each method has its
@@ -261,6 +334,13 @@ unsafe extern "system" fn call_surface<const ID: usize>(env: *mut Env, receiver:
     invoke(env, receiver, ID, [0, 0, 0], Some(surface)) as i32
 }
 
+unsafe extern "system" fn call_new_array<const ID: usize>(env: *mut Env, receiver: Handle) -> Handle {
+    invoke_ref(env, receiver, ID, None)
+}
+unsafe extern "system" fn call_array_return<const ID: usize>(env: *mut Env, receiver: Handle, array: Handle) -> Handle {
+    invoke_ref(env, receiver, ID, Some(array))
+}
+
 fn trampoline(signature: usize, id: usize) -> Option<Handle> {
     macro_rules! slots {
         ($name:ident) => {{
@@ -307,7 +387,10 @@ fn trampoline(signature: usize, id: usize) -> Option<Handle> {
         18 => slots!(call_two_int),
         19 => slots!(call_two_long),
         20 => slots!(call_jjz),
-        22 => slots!(call_surface),
+        22 | 29 => slots!(call_surface), // same typed jobject -> jint ABI, distinct admission rules.
+        23 | 24 => slots!(call_string), // primitive array and object handle same ABI; true array transport selected by exact descriptor.
+        25 | 26 => slots!(call_new_array),
+        27 | 28 => slots!(call_array_return),
         _ => None,
     }
 }

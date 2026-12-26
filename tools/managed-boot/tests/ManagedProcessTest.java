@@ -59,6 +59,9 @@ public final class ManagedProcessTest {
             if (callbackReject) require("PAQ".equals(EVENTS.toString()), "startup escaped posted callback failure");
             if ("result-close".equals(mode)) require("PAQBCSRDXZ".equals(EVENTS.toString()), "unexpected teardown order");
         }
+        require(!ManagedProcess.ddbIsCurrentAssetManager(retainedAssets)
+                && !ManagedProcess.ddbIsCurrentAssetManager(null), "managed asset native authority survived teardown");
+        if (retainedAssets != null) require(!retainedAssets.ddbIsOpen(), "managed asset open state survived teardown");
         require(backend.closes == 1, "asset backend not closed exactly once");
         require(backend.closes == 1 && backend.opens == backend.fileCloses, "asset handles leaked during teardown");
         if (handler != null) require(!handler.post(() -> { throw new AssertionError("dead main queue ran work"); }), "main queue survived");
@@ -71,6 +74,11 @@ public final class ManagedProcessTest {
         @Override public void onCreate() {
             mark('A');
             require(getAssets() == retainedAssets, "Application sees a different asset manager");
+            require(ManagedProcess.ddbIsCurrentAssetManager(getAssets()), "real Application assets not admitted");
+            try (AssetManager fake = new AssetManager(new Backend(false, false))) {
+                require(fake.ddbIsOpen() && !ManagedProcess.ddbIsCurrentAssetManager(fake),
+                        "caller-created same-class AssetManager accepted");
+            }
             handler = new Handler(Looper.getMainLooper());
             require(handler.post(() -> {
                 mark('Q');
@@ -88,6 +96,8 @@ public final class ManagedProcessTest {
                 require(new Handler(loop).post(() -> {
                     try {
                         require(Thread.currentThread() == worker && Looper.myLooper() == loop, "wrong worker owner");
+                        require(!ManagedProcess.ddbIsCurrentAssetManager(getAssets()),
+                                "managed native asset identity escaped owner thread");
                         verifyAsset(getAssets());
                     } catch (RuntimeException | Error problem) {
                         error.set(problem);
@@ -115,6 +125,7 @@ public final class ManagedProcessTest {
             Context context = getContext();
             require(context.getApplicationContext() instanceof App, "unattached provider");
             retainedAssets = context.getAssets();
+            require(ManagedProcess.ddbIsCurrentAssetManager(retainedAssets), "provider native asset identity");
             verifyAsset(retainedAssets);
             return !providerReject;
         }
@@ -129,6 +140,7 @@ public final class ManagedProcessTest {
         @Override protected void onCreate(Bundle state) {
             mark('B');
             require(state == null && getAssets() == retainedAssets, "cold Activity/app asset mismatch");
+            require(ManagedProcess.ddbIsCurrentAssetManager(getAssets()), "real Activity assets not admitted");
             require("PAQB".equals(EVENTS.toString()), "Application callback did not precede Activity");
             try { retainedStream = getAssets().open(KEY); }
             catch (IOException problem) { throw new AssertionError(problem); }
@@ -145,7 +157,11 @@ public final class ManagedProcessTest {
         @Override protected void onStop() { mark('X'); }
         @Override protected void onDestroy() {
             require(Thread.currentThread() == Looper.getMainLooper().getThread(), "destroy off main");
-            require(handler.post(() -> mark('Z')), "terminal callback refused");
+            require(ManagedProcess.ddbIsCurrentAssetManager(getAssets()), "asset/native identity ended before Activity teardown");
+            require(handler.post(() -> {
+                require(ManagedProcess.ddbIsCurrentAssetManager(getAssets()), "main terminal transaction lost asset identity");
+                mark('Z');
+            }), "terminal callback refused");
         }
     }
 

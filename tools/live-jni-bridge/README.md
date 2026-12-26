@@ -214,3 +214,60 @@ published on invalid, retired, unrecognized, or changed Surfaces.
 This first profile supports one scoped native frame in a managed
 lifecycle, not persistent EGL handles across native calls, arbitrary
 Surface pointers, multiple frames or game-engine presentation.
+
+### Primitive array arguments and actual reference returns
+
+The multi-class profile additionally admits `([B)V`, `([I)V`,
+`()[B`, `()[I`, `([B)[B`, and `([I)[I`. Actual HotSpot array
+arguments must have the exact admitted primitive-array class and are
+copied with checked JNI array-length/region APIs (maximum 4096 byte or
+1024 int elements). The isolated native call receives a scoped array
+token and typed region operations: GetArrayLength,
+GetByteArrayRegion/SetByteArrayRegion, and
+GetIntArrayRegion/SetIntArrayRegion. Bounds and reference type/lifetime
+are checked. Guest NewByteArray/NewIntArray are bounded to one
+zero-initialized local allocation of the expected return type per
+native call. A null return, original still-live input array token, or
+still-live guest-created array token is the only supported reference
+return. Unknown, stale, wrong-type tokens fail the entire native call.
+
+The guest's verified successful return receipt transfers actual array
+contents and input mutation through the same private session, without
+logging payloads or transferring live JVM pointers. HotSpot applies
+writeback with its real SetArrayRegion APIs and either returns the
+original actual JNI array reference, returns null, or constructs and
+fills a real Java primitive array through NewByteArray/NewIntArray.
+Input and created array class tokens remain scoped to the invocation
+and are revoked at return. No object arrays, arbitrary heap references,
+pins or Java array-element pointer borrowing across calls are
+implemented by this bounded profile.
+
+### Scoped current-package native AAsset service
+
+The explicit `--installed-general-assets` profile admits
+`(Landroid/content/res/AssetManager;)I`. The real JNI argument must
+be the exact final framework class and the currently owned, still-open
+package AssetManager, verified by the trusted managed process on its
+owner thread. App-created managers, null, retired managers and foreign
+backends are refused; an actual Java pointer is never copied into the
+ARM64 address space.
+
+Only this declared profile inherits the independent authenticated
+native broker endpoint. The supervisor validates the class/declaration
+plan before spawning that guest; scalar and Surface profiles continue
+to close the unused peer. The trusted native worker starts the
+session using the broker's actual readiness handshake before the
+signed module's JNI_OnLoad. Each checked Java AssetManager argument
+opens and closes a distinct guest scope with the actual native AAsset
+manager/file/directory API, using the same signed installed package
+broker as Java. The host rechecks the live current-manager identity
+when the native call returns. Leaked file/directory handles are revoked
+and scope cleanup failure rejects the call. The worker must complete
+at least one real scope and receive the broker's terminal END
+acknowledgement before the supervisor records clean completion.
+There is no filesystem search, fabricated manager, or native access
+to an app-supplied AssetManager backend.
+
+This initial native-asset profile is independent of the scoped
+Surface presentation profile; combined streaming/render sessions and
+arbitrary Java object/AssetManager methods remain unsupported.

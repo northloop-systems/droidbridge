@@ -173,3 +173,42 @@ native-window token retirement and managed destruction, and rejects signed
 null/unattached/retired Surface variants. The existing signed Window
 lifecycle suite additionally checks live resize preserves generation, invalid
 layout rollback, replacement, and hide/destroy invalidation.
+
+The general JNI profile additionally admits `([B)V`, `([I)V`, `()[B`,
+`()[I`, `([B)[B`, and `([I)[I`. The trusted JVM reads actual bounded
+byte/int arrays (4096 bytes or 1024 ints), and the guest provides scoped
+JNI GetArrayLength, Get/Set*ArrayRegion, New*Array and identity functions.
+Verified mutations are written back to the actual input array. A native
+return is null, the actual input alias, or a valid newly allocated typed
+array represented by a real JVM New*Array result; unsupported references,
+types, lengths or regions abort without output. Arbitrary arrays and other
+reference returns remain unsupported.
+
+The independently authored `external-native/run.sh --arrays` test
+checks signed extrema, real mutation/writeback, native-created zero
+initialization and return values, Java reference identity, and nulls before
+the asset-derived software frame. Four separately signed negative variants
+verify oversized byte/int arrays, out-of-bounds JNI region and wrong local
+return reference refusal.
+
+The explicit `--installed-general-assets` profile, paired with
+`--ndk-scalar-v1` and signed graph admission of libandroid, adds
+`(Landroid/content/res/AssetManager;)I`. The trusted JVM checks the
+actual object is the current package's still-open process AssetManager on
+the owner thread before and after the native call. A caller-created
+same-class manager, null, closed or retired manager is not valid.
+The Java and native guests receive separate inherited request/reply pipes
+bound to the same exact signed package asset broker. Actual ARM64
+AAssetManager_fromJava obtains a scoped capability, supports bounded
+AAsset_open/read/seek/length/remaining and directory open/next/rewind/close,
+and revokes every manager/file/dir at return. Multiple scoped native calls
+reuse the authenticated session but not previous tokens; the final native
+broker END must be acknowledged before frame publication.
+
+Run `tools/managed-boot/tests/external-native-assets/run.sh` with the same
+pinned SDK, converter, reader, renderer and ARM64 runtime toolchain
+arguments. It separately builds a developer APK and asset-only split,
+reads/rewinds/ranges/listings through two actual native AssetManager scopes,
+intentionally leaves handles for scope teardown, checks stale tokens,
+and independently verifies the same bytes through Java AssetManager before
+drawing its frame. Signed null/closed controls fail without output.

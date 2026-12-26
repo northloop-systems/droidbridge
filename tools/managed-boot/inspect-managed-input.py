@@ -10,12 +10,12 @@ MAX_CLASSES = 20000
 DEX_NAME = re.compile(r"classes(?:[2-9]|[1-9][0-9]+)?\.dex\Z")
 RESERVED = ("java/", "javax/", "jdk/", "sun/", "com/sun/", "android/", "ddb/")
 GENERAL_EXTRA = frozenset(("(Ljava/lang/String;)V", "(ILjava/lang/String;J)V", "(II)V",
-                           "(JJ)V", "(JJZ)V", "(Ljava/lang/Object;)V"))
+                           "(JJ)V", "(JJZ)V", "(Ljava/lang/Object;)V", "([B)V", "([I)V", "()[B", "()[I", "([B)[B", "([I)[I"))
 
 def fail(message):
     raise ValueError(message)
 
-def dex_classes(data, declarations, native, general=False, surface=False):
+def dex_classes(data, declarations, native, general=False, surface=False, native_assets=False):
     if len(data) < 112 or not re.fullmatch(rb"dex\n0[0-9]{2}\x00", data[:8]):
         fail("unsupported DEX header")
     def u32(offset):
@@ -102,7 +102,7 @@ def dex_classes(data, declarations, native, general=False, surface=False):
                             fail("unsupported installed native declaration " + declaration)
                         staticness = "S" if flags & 8 else "I"
                         if general:
-                            if not re.fullmatch(r"\([IJZ]?\)[VIJZ]", signature) and signature not in GENERAL_EXTRA and not (surface and signature == "(Landroid/view/Surface;)I"):
+                            if not re.fullmatch(r"\([IJZ]?\)[VIJZ]", signature) and signature not in GENERAL_EXTRA and not (surface and signature == "(Landroid/view/Surface;)I") and not (native_assets and signature == "(Landroid/content/res/AssetManager;)I"):
                                 fail("unsupported installed JNI descriptor " + declaration)
                             if any(d[:3] == (owner, method_name, signature) for d in declarations):
                                 fail("duplicate installed native declaration " + declaration)
@@ -116,7 +116,7 @@ def dex_classes(data, declarations, native, general=False, surface=False):
                         declarations.append((owner, method_name, signature, staticness))
         yield name + ".class"
 
-def scan(paths, native=None, general=False, dependencies=False, surface=False):
+def scan(paths, native=None, general=False, dependencies=False, surface=False, native_assets=False):
     result = set()
     declarations = []
     found_native = False
@@ -146,7 +146,7 @@ def scan(paths, native=None, general=False, dependencies=False, surface=False):
                 if name.endswith(".dex"):
                     if i or not DEX_NAME.fullmatch(name):
                         fail("unsupported non-base DEX: " + name)
-                    for clazz in dex_classes(archive.read(member), declarations, native, general, surface):
+                    for clazz in dex_classes(archive.read(member), declarations, native, general, surface, native_assets):
                         if clazz in result or len(result) >= MAX_CLASSES:
                             fail("duplicate or excessive DEX classes")
                         result.add(clazz)
@@ -154,6 +154,8 @@ def scan(paths, native=None, general=False, dependencies=False, surface=False):
                     fail("split resources unsupported: " + name)
     if not result:
         fail("base has no managed DEX classes")
+    if native_assets and not any(d[2] == "(Landroid/content/res/AssetManager;)I" for d in declarations):
+        fail("installed native-assets profile requires exact AssetManager JNI declaration")
     if surface and not any(d[2] == "(Landroid/view/Surface;)I" for d in declarations):
         fail("installed Surface profile requires the exact Android Surface JNI declaration")
     if native and (not found_native or not declarations):
@@ -165,11 +167,11 @@ def main():
     if command == "apk":
         classes, _ = scan(paths)
         Path(inventory).write_text("\n".join(sorted(classes)) + "\n")
-    elif command in ("apk-native", "apk-general", "apk-surface"):
+    elif command in ("apk-native", "apk-general", "apk-surface", "apk-assets"):
         basename, owner_out, dependency_mode, *paths = paths
         if dependency_mode not in ("single", "dependencies"):
             fail("unknown native dependency preflight mode")
-        classes, declarations = scan(paths, basename, command != "apk-native", dependency_mode == "dependencies", command == "apk-surface")
+        classes, declarations = scan(paths, basename, command != "apk-native", dependency_mode == "dependencies", command == "apk-surface", command == "apk-assets")
         Path(inventory).write_text("\n".join(sorted(classes)) + "\n")
         if command != "apk-native":
             lines = ["\t".join((owner[1:-1], name, desc, mode)) for owner, name, desc, mode in declarations]

@@ -8,7 +8,7 @@ use core::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use super::{attach, DirectoryOps, detach_asset_service, AssetOps, Detach};
+use super::{attach, binding_matches, DirectoryOps, detach_asset_service, AssetOps, Detach};
 
 const TX: c_int = 3;
 const RX: c_int = 4;
@@ -145,21 +145,35 @@ unsafe extern "C" fn file_close(context: *mut c_void, handle: u32) -> i32 {
 
 static OPS: AssetOps = AssetOps { version: 1, open: Some(file_open), read: Some(file_read), close: Some(file_close) };
 
-/// Call once in the signed guest launch after the supervisor created both
-/// descriptors and the VM established the real Java AssetManager reference.
-/// Changing SIGPIPE here is explicit for the dedicated fixture/guest process:
-/// a disconnected broker must fail closed rather than terminate via SIGPIPE.
-#[no_mangle]
-pub unsafe extern "C" fn ddb_attach_inherited_asset_service(guest_java_asset: *mut c_void) -> *mut c_void {
-    if guest_java_asset.is_null() || PIPE.used.swap(true, Ordering::AcqRel) || !expected_descriptors() {
-        return null_mut();
+// Start the authenticated, dedicated asset peer exactly once. Starting the
+// transport does not authorize any Java object or public AAsset manager yet.
+fn start_pipe() -> bool {
+    if PIPE.used.swap(true, Ordering::AcqRel) || !expected_descriptors() {
+        return false;
     }
-    // POSIX SIGPIPE=13, SIG_IGN=1 on Linux and Android.
-    if signal(13, 1) == usize::MAX { return null_mut(); }
+    // POSIX SIGPIPE=13, SIG_IGN=1 on Linux and Android. A disconnected broker
+    // must fail closed rather than terminate the worker with SIGPIPE.
+    if unsafe { signal(13, 1) } == usize::MAX { return false; }
     PIPE.active.store(true, Ordering::Release);
     let mut magic = [0; 8];
-    if !incoming(&mut magic) || &magic != b"DDBAST02" { fail(); return null_mut(); }
-    let manager = attach(guest_java_asset, ptr::addr_of!(PIPE).cast_mut().cast(), &OPS, Some(DIRS));
+    if !incoming(&mut magic) || &magic != b"DDBAST02" { fail(); return false; }
+    true
+}
+
+fn finish_pipe() -> bool {
+    if PIPE.manager.load(Ordering::Acquire) != 0 { return false; }
+    let mut acknowledgement = [0];
+    let ended = outgoing(&[0]) && incoming(&mut acknowledgement) && acknowledgement == [1];
+    fail();
+    ended
+}
+
+/// Legacy authored signed fixture: one reference and the entire peer are
+/// attached/detached together. Its original control path is unchanged.
+#[no_mangle]
+pub unsafe extern "C" fn ddb_attach_inherited_asset_service(guest_java_asset: *mut c_void) -> *mut c_void {
+    if guest_java_asset.is_null() || !start_pipe() { return null_mut(); }
+    let manager = attach(null_mut(), guest_java_asset, ptr::addr_of!(PIPE).cast_mut().cast(), &OPS, Some(DIRS));
     if manager.is_null() { fail(); return null_mut(); }
     PIPE.manager.store(manager as usize, Ordering::Release);
     manager
@@ -170,10 +184,47 @@ pub unsafe extern "C" fn ddb_detach_inherited_asset_service(manager: *mut c_void
     if manager.is_null() || PIPE.manager.load(Ordering::Acquire) != manager as usize { return -1; }
     let Detach::Revoked(clean) = detach_asset_service(manager) else { return -1; };
     PIPE.manager.store(0, Ordering::Release);
-    let mut acknowledgement = [0];
-    let ended = clean && outgoing(&[0]) && incoming(&mut acknowledgement) && acknowledgement == [1];
-    fail();
-    if ended { 0 } else { -1 }
+    if !clean { fail(); return -1; }
+    if finish_pipe() { 0 } else { -1 }
+}
+
+/// Trusted installed worker starts the peer before any AssetManager argument
+/// can be admitted. The transport remains independent from JNI's stdio.
+#[no_mangle]
+pub extern "C" fn ddb_installed_asset_session_start() -> i32 {
+    if start_pipe() { 0 } else { -1 }
+}
+
+/// # Safety
+/// Only the trusted worker can designate a validated current-package Java
+/// AssetManager JNI argument. No guest address is transferred to the host.
+#[no_mangle]
+pub unsafe extern "C" fn ddb_installed_asset_scope_begin(env: *mut c_void, java_asset: *mut c_void) -> i32 {
+    if env.is_null() || java_asset.is_null() || !PIPE.active.load(Ordering::Acquire)
+        || PIPE.manager.load(Ordering::Acquire) != 0 { return -1; }
+    let manager = attach(env, java_asset, ptr::addr_of!(PIPE).cast_mut().cast(), &OPS, Some(DIRS));
+    if manager.is_null() { fail(); return -1; }
+    PIPE.manager.store(manager as usize, Ordering::Release);
+    0
+}
+
+/// Release all real broker file/directory handles and revoke this manager's
+/// token at the native-call boundary; keep only the authenticated peer for
+/// future separately validated arguments.
+#[no_mangle]
+pub unsafe extern "C" fn ddb_installed_asset_scope_end(env: *mut c_void, java_asset: *mut c_void) -> i32 {
+    let manager = ptr::without_provenance_mut(PIPE.manager.load(Ordering::Acquire));
+    if !binding_matches(manager, env, java_asset) { return -1; }
+    let Detach::Revoked(clean) = detach_asset_service(manager) else { return -1; };
+    PIPE.manager.store(0, Ordering::Release);
+    if !clean { fail(); return -1; }
+    0
+}
+
+/// One terminal END/ack after every native call has closed its scope.
+#[no_mangle]
+pub extern "C" fn ddb_installed_asset_session_end() -> i32 {
+    if finish_pipe() { 0 } else { -1 }
 }
 
 const DIRS: DirectoryOps = DirectoryOps {

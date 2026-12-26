@@ -100,6 +100,11 @@ public final class AssetManager implements AutoCloseable {
         }
     }
 
+    /** Trusted host observation; does not create a new asset capability. */
+    public boolean ddbIsOpen() {
+        synchronized (lock) { return backend != null; }
+    }
+
     /** End DDB's managed application asset lifetime, including open children. */
     @Override public void close() {
         synchronized (lock) {

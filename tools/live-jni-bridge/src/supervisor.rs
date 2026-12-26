@@ -200,7 +200,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let installed = args.first().is_some_and(|arg| arg == "--installed-native");
     let general = args.first().is_some_and(|arg| arg == "--installed-general");
     let surface = args.first().is_some_and(|arg| arg == "--installed-general-surface");
-    let args = &args[usize::from(installed || general || surface)..];
+    let native_assets = args.first().is_some_and(|arg| arg == "--installed-general-assets");
+    let args = &args[usize::from(installed || general || surface || native_assets)..];
     let endpoints = if with_assets {
         let (jvm, guest) = asset_pipes::take_inherited()?;
         (Some(jvm), Some(guest))
@@ -217,9 +218,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let graphics = general_supervisor::SurfaceGraphics {
             command: &graphics[1..3], output: Path::new(&graphics[3]),
         };
-        return general_supervisor::run(java_args, guest, endpoints, Some(graphics));
+        return general_supervisor::run(java_args, guest, endpoints, Some(graphics), false);
     }
-    if general { return general_supervisor::run(java_args, right, endpoints, None); }
+    if native_assets { return general_supervisor::run(java_args, right, endpoints, None, true); }
+    if general { return general_supervisor::run(java_args, right, endpoints, None, false); }
     if installed { return installed_native(java_args, right, endpoints); }
     if let Some(mark) = right.iter().position(|arg| {
         arg == "--interaction-graphics" || arg == "--interaction-audio" || arg == "--interaction-audio-nack"
