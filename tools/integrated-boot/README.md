@@ -163,16 +163,15 @@ Append `--audio` after `--gles --interaction` to test DDB's
 [OpenSL ES ABI](../opensles-probe/README.md) in the same signed package/native
 process as the real Activity and GLES session. Its ARM64 JNI library imports
 `libOpenSLES.so`. The original arithmetic PCM is queued through native ABI
-vtables, then the app thread runs an explicit safe-point tick. The Rust session
+vtables and drained by a Bionic worker thread. The Rust session
 demultiplexes complete bounded audio records on the existing native pipe, ACKs
 only accepted records, and rejects audio while paused or when no audio sink is
 configured. The actual guest refill callbacks run after host acknowledgment.
 The artifact is written only after the entire isolated package session succeeds.
 
-The test verifies an exact 20 ms offline PCM16 WAV, present from real native
+The test verifies an exact three-second offline PCM16 WAV, present from real native
 guest delivery, and retains all four graphics frames and both native-window
 sizes. Missing OpenSL and an intentional host NACK both reject the application
 session without a committed picture or WAV. Callback context remains alive
-through the tick; the narrow adapter does not claim asynchronous audio,
-callback-side destruction, actual speaker playback or an arbitrary game's
-audio compatibility.
+until player destruction joins the worker. The fixture uses offline capture
+and serializes audio with graphics traffic on the shared pipe.

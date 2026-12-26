@@ -92,8 +92,8 @@ The remaining launch gates, in dependency order:
    resource lifetime, frame/input events, audio and media with traceable failure
    reporting. The current EGL/GLES path uses an authored, bounded command
    subset and offscreen software renderer. OpenSL ES covers an acknowledged
-   single-thread 48-kHz stereo buffer-queue capture, with no hardware playback
-   or general asynchronous service. Neither is a full Unity implementation.
+   asynchronous 48-kHz stereo buffer queue with offline capture and guest
+   pthread callbacks. Neither is a full Unity implementation.
 5. Admit only an isolated offline run after input/CPU/memory/files/network
    controls and original split validation are verified. If the genuine app
    requires authentication, anti-cheat, DRM or an online service before practice,

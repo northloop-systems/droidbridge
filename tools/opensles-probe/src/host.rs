@@ -9,15 +9,16 @@ fn check(ok:bool,msg:&str)->io::Result<()>{if ok{Ok(())}else{Err(io::Error::new(
 fn main()->Result<(),Box<dyn std::error::Error>>{
  let args:Vec<_>=env::args_os().skip(1).collect();
  let [mode, receipt, wav, script, tail @ ..]=args.as_slice() else{return Err("host MODE RECEIPT WAV CHILD [args...]".into());};
- let reject=mode=="reject";
+ let stall=mode=="stall";
+ let reject=mode=="reject"||stall;
  check(mode=="positive"||reject,"invalid driver mode")?;
  let mut peer=Peer(Command::new("bash").arg(script).args(tail).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?);
  let mut input=peer.0.stdin.take().ok_or("child input")?;
  let mut output=peer.0.stdout.take().ok_or("child output")?;
  input.write_all(b"P")?;
- let mut capture=AudioCapture::new(3840).map_err(|e|format!("{e:?}"))?;
- let mut trace=Vec::with_capacity(3940);
- for seq in 1..=2u32 {
+ let mut capture=AudioCapture::new(300*1920).map_err(|e|format!("{e:?}"))?;
+ let mut trace=Vec::with_capacity(300*1960+20);
+ for seq in 1..=300u32 {
     let magic=exact::<4>(&mut output)?;
     check(magic==AUDIO_MAGIC.to_le_bytes(),"expected audio multiplex discriminator")?;
     let bytes=exact::<16>(&mut output)?;
@@ -27,14 +28,13 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
     let payload=&mut payload[..header.payload_size as usize];
     output.read_exact(payload)?;
     if reject {
-        // Refuse the packet, then require actual guest pump IO_ERROR (exit22)
+        // Refuse the packet, then require actual guest worker IO_ERROR (exit22)
         // and no callback/test completion record. No capture or file output.
-        input.write_all(&NACK.to_le_bytes())?;
-        drop(input);
+        if !stall {input.write_all(&NACK.to_le_bytes())?;}
         let mut extra=[0u8;1];
         check(output.read(&mut extra)?==0,"NACK produced a callback or extra PCM")?;
-        check(peer.0.wait()?.code()==Some(22),"NACK did not fail the guest pump")?;
-        println!("Host NACK control: no callback or committed PCM, guest exited 22");
+        check(peer.0.wait()?.code()==Some(22),"NACK did not fail the guest worker")?;
+        println!("Host {mode:?} control: no callback or committed PCM, guest exited 22");
         return Ok(());
     }
     capture.accept_packet(header,payload).map_err(|e|format!("{e:?}"))?;
@@ -45,18 +45,18 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
     let bytes=exact::<16>(&mut output)?;
     let witness=PacketHeader::decode(bytes);
     check(magic==TEST_MAGIC.to_le_bytes() && witness.tag==2 && witness.index==seq &&
-          witness.count==2-seq && witness.payload_size==0,"callback did not observe consumed queue state")?;
+          witness.count==u32::from(seq==1) && witness.payload_size==0,"callback did not observe consumed queue state")?;
     trace.extend_from_slice(&magic);trace.extend_from_slice(&bytes);
  }
  let magic=exact::<4>(&mut output)?;
  let bytes=exact::<16>(&mut output)?;
  let done=PacketHeader::decode(bytes);
- check(magic==TEST_MAGIC.to_le_bytes() && done==(PacketHeader{tag:3,index:2,count:0,payload_size:0}),"missing authored teardown witness")?;
+ check(magic==TEST_MAGIC.to_le_bytes() && done==(PacketHeader{tag:3,index:300,count:0,payload_size:0}),"missing authored teardown witness")?;
  trace.extend_from_slice(&magic);trace.extend_from_slice(&bytes);
  drop(input);let mut extra=[0u8;1];
  check(output.read(&mut extra)?==0,"trailing audio fixture bytes")?;
  check(peer.0.wait()?.success(),"audio fixture did not complete")?;
- check(capture.frames()==960&&capture.last_index()==2,"wrong authored PCM duration")?;
+ check(capture.frames()==144000&&capture.last_index()==300,"wrong authored PCM duration")?;
  OpenOptions::new().write(true).create_new(true).open(receipt)?.write_all(&trace)?;
  let mut wave=OpenOptions::new().write(true).create_new(true).open(wav)?;
  wave.write_all(&capture.wav_header())?;wave.write_all(capture.pcm())?;
