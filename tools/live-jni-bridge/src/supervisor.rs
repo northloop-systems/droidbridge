@@ -10,6 +10,7 @@ use std::{
 mod asset_pipes;
 mod audio_transport;
 mod session_transport;
+mod general_supervisor;
 mod graphics_transport;
 
 struct Peer(Child);
@@ -196,7 +197,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let with_assets = args.first().is_some_and(|arg| arg == "--asset-pipes");
     let args = &args[usize::from(with_assets)..];
     let installed = args.first().is_some_and(|arg| arg == "--installed-native");
-    let args = &args[usize::from(installed)..];
+    let general = args.first().is_some_and(|arg| arg == "--installed-general");
+    let args = &args[usize::from(installed || general)..];
     let endpoints = if with_assets {
         let (jvm, guest) = asset_pipes::take_inherited()?;
         (Some(jvm), Some(guest))
@@ -206,6 +208,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let separator = args.iter().position(|arg| arg == "--").ok_or("missing fixture command separator")?;
     let (java_args, right) = args.split_at(separator);
     let right = &right[1..];
+    if general { return general_supervisor::run(java_args, right, endpoints); }
     if installed { return installed_native(java_args, right, endpoints); }
     if let Some(mark) = right.iter().position(|arg| {
         arg == "--interaction-graphics" || arg == "--interaction-audio" || arg == "--interaction-audio-nack"

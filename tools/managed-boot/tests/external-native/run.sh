@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+normal=false
+general=false
+ndk=false
+case "${1:-}" in
+    --normal-load) normal=true; shift ;;
+    --general) normal=true; general=true; shift ;;
+    --ndk) normal=true; ndk=true; shift ;;
+esac
 sdk=$(realpath "$1")
 platform=$(realpath "$2")
 converter=$(realpath "$3")
@@ -15,6 +23,24 @@ bionic=$(realpath "${11}")
 here=$(cd "$(dirname "$0")" && pwd)
 launch="$here/../../run-signed-apk.sh"
 bridge="$here/../../../live-jni-bridge"
+app_source="$here"
+app_java=("$here/NativeActivity.java")
+mode_flag=--installed-native
+native_source="$here/native.rs"
+if [[ $normal == true ]]; then
+    app_source="$here/../normal-load"
+    app_java=("$app_source/NativeActivity.java" "$app_source/NativeApplication.java")
+    mode_flag=--installed-native-load
+fi
+if [[ $general == true ]]; then
+    app_source="$here/../external-general"
+    app_java=("$app_source/GeneralActivity.java" "$app_source/NativeState.java" "$app_source/NativeRead.java" "$here/../normal-load/NativeApplication.java")
+    native_source="$app_source/native.rs"
+    mode_flag=--installed-general
+elif [[ $ndk == true ]]; then
+    native_source="$here/../external-ndk/native.rs"
+    app_java=("$here/../external-ndk/NativeActivity.java" "$app_source/NativeApplication.java")
+fi
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 cd "$stage"
@@ -26,12 +52,20 @@ bash "$bridge/build-installed-native.sh" "$cross" "$llvm" "$lld" "$rustc" "$stag
 "$rustc" --edition=2021 -D warnings -C panic=abort --target=aarch64-linux-android -C relocation-model=pic -C opt-level=2 \
     --crate-name ddb_fixture_jni --crate-type rlib "$bridge/src/abi.rs" -o libdeveloperjni.rlib
 "$rustc" --edition=2021 -D warnings -C panic=abort --target=aarch64-linux-android -C relocation-model=pic -C opt-level=2 \
-    --crate-name external_native --crate-type lib --emit=obj --extern ddb_fixture_jni=libdeveloperjni.rlib "$here/native.rs" -o native.o
-"$lld" -flavor gnu -m aarch64linux --no-undefined -shared -z noexecstack --soname libexternal_entry.so -o libexternal_entry.so native.o
+    --crate-name external_native --crate-type lib --emit=obj --extern ddb_fixture_jni=libdeveloperjni.rlib "$native_source" -o native.o
+link_args=()
+if [[ $ndk == true ]]; then
+    bash "$bridge/build-installed-ndk.sh" "$rustc" "$lld" "$bionic" "$stage/ndk"
+    "$rustc" --edition=2021 -D warnings -C panic=abort --target=aarch64-linux-android -C relocation-model=pic -C opt-level=2 \
+        --crate-name external_color --crate-type lib --emit=obj "$here/../external-ndk/helper.rs" -o helper.o
+    "$lld" -flavor gnu -m aarch64linux --no-undefined -shared --soname libexternal_color.so -o libexternal_color.so helper.o
+    link_args=(-rpath '$ORIGIN' libexternal_color.so "$stage/ndk/libandroid.so" "$stage/ndk/liblog.so")
+fi
+"$lld" -flavor gnu -m aarch64linux --no-undefined -shared -z noexecstack --soname libexternal_entry.so -o libexternal_entry.so native.o "${link_args[@]}"
 readelf -h libexternal_entry.so | grep 'Machine:.*AArch64'
-"$sdk/aapt2" link -I "$platform" --manifest "$here/AndroidManifest.xml" -o unsigned.apk
+"$sdk/aapt2" link -I "$platform" --manifest "$app_source/AndroidManifest.xml" -o unsigned.apk
 "$sdk/aapt2" link -I "$platform" --manifest "$here/SplitManifest.xml" -A assets -o unsigned-split.apk
-javac -source 8 -target 8 -Xlint:all,-options -Werror -cp "$platform" -d app "$here/NativeActivity.java"
+javac -source 8 -target 8 -Xlint:all,-options -Werror -cp "$platform" -d app "${app_java[@]}"
 jar cf input.jar -C app .
 java -cp "$sdk/lib/d8.jar" com.android.tools.r8.D8 --lib "$platform" --min-api 28 --output dex input.jar
 python3 -I - <<'PY'
@@ -42,28 +76,107 @@ with ZipFile("unsigned.apk", "a") as z:
 PY
 keytool -genkeypair -keystore test.p12 -storepass fixture -alias test -keyalg RSA -dname CN=ExternalNativeDeveloper -validity 2
 signer=(java -jar "$sdk/lib/apksigner.jar")
-for apk in unsigned unsigned-split; do
+packages=(unsigned unsigned-split)
+if [[ $ndk == true ]]; then
+    "$sdk/aapt2" link -I "$platform" --manifest "$here/../external-ndk/NativeSplitManifest.xml" -o unsigned-native.apk
+    python3 -I - <<'PY2'
+from zipfile import ZipFile
+with ZipFile("unsigned-native.apk", "a") as archive:
+    archive.write("libexternal_color.so", "lib/arm64-v8a/libexternal_color.so")
+PY2
+    packages+=(unsigned-native)
+fi
+members=()
+for apk in "${packages[@]}"; do
+    members+=("$apk.signed.apk")
     "${signer[@]}" sign --ks test.p12 --ks-pass pass:fixture --min-sdk-version 24 --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --out "$apk.signed.apk" "$apk.apk"
 done
 cert=$("${signer[@]}" verify --print-certs unsigned.signed.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-before=$(sha256sum unsigned.signed.apk unsigned-split.signed.apk)
+before=$(sha256sum "${members[@]}")
 # Optional private authored artifact receipt for independent reviewers; never copy signing key.
 if [[ -n ${DDB_EXTERNAL_TEST_RECEIPT_DIR:-} ]]; then
     mkdir -m 700 -- "$DDB_EXTERNAL_TEST_RECEIPT_DIR"
-    cp -- unsigned.signed.apk unsigned-split.signed.apk "$DDB_EXTERNAL_TEST_RECEIPT_DIR/"
+    cp -- "${members[@]}" "$DDB_EXTERNAL_TEST_RECEIPT_DIR/"
     chmod 400 "$DDB_EXTERNAL_TEST_RECEIPT_DIR/"*.apk
     printf '%s\n' "$cert" > "$DDB_EXTERNAL_TEST_RECEIPT_DIR/cert.sha256"
     printf '%s\n' "$before" > "$DDB_EXTERNAL_TEST_RECEIPT_DIR/SHA256SUMS"
 fi
 args=("$sdk" "$platform" "$converter" "$reader" "$renderer" dev.ddb.external "$cert")
-mode=(--installed-native libexternal_entry.so "$stage/runtime" "$qemu" "$cross" "$llvm" "$lld" "$bionic")
-bash "$launch" "${mode[@]}" "${args[@]}" out unsigned.signed.apk unsigned-split.signed.apk
-python3 - <<'PY'
+mode=("$mode_flag" libexternal_entry.so "$stage/runtime" "$qemu" "$cross" "$llvm" "$lld" "$bionic")
+if [[ $ndk == true ]]; then mode=(--ndk-scalar-v1 "$stage/ndk" 16777216 "${mode[@]}"); fi
+bash "$launch" "${mode[@]}" "${args[@]}" out "${members[@]}" 2>launch.stderr || { cat launch.stderr >&2; exit 1; }
+cat launch.stderr >&2
+python3 - "$normal" "$general" "$ndk" <<'PY'
 from pathlib import Path
-assert Path("out/frame.ppm").read_bytes() == b"P6\n32 24\n255\n" + bytes((16,32,48))*32*24
-assert Path("out/classes.txt").read_text().splitlines() == ["dev/ddb/external/NativeActivity$1.class", "dev/ddb/external/NativeActivity.class"]
+import sys
+rgb = (134,35,48) if sys.argv[3] == "true" else (16,32,48)
+assert Path("out/frame.ppm").read_bytes() == b"P6\n32 24\n255\n" + bytes(rgb)*32*24
+expected = ["dev/ddb/external/NativeActivity$1.class", "dev/ddb/external/NativeActivity.class"]
+if sys.argv[1] == "true":
+    expected += ["dev/ddb/external/NativeActivity$2.class", "dev/ddb/external/NativeApplication.class"]
+if sys.argv[2] == "true":
+    expected = ["dev/ddb/external/" + x + ".class" for x in
+        ("GeneralActivity", "GeneralActivity$1", "NativeApplication", "NativeState", "NativeRead")]
+assert Path("out/classes.txt").read_text().splitlines() == sorted(expected)
 PY
-if bash "$launch" "${args[@]}" refused unsigned.signed.apk unsigned-split.signed.apk 2>refused.err; then exit 1; fi
+if bash "$launch" "${args[@]}" refused "${members[@]}" 2>refused.err; then exit 1; fi
 grep -q 'native admission required' refused.err
-[[ ! -e refused && "$before" == "$(sha256sum unsigned.signed.apk unsigned-split.signed.apk)" ]]
+[[ ! -e refused && "$before" == "$(sha256sum "${members[@]}")" ]]
+if [[ $normal == true && $general != true && $ndk != true ]]; then
+    # Same immutable native module and DEX, different newly signed manifest.
+    for load_mode in invalid skip; do
+        sed "s/android:value=\"external_entry\"/android:value=\"$load_mode\"/" "$app_source/AndroidManifest.xml" > "$load_mode.xml"
+        "$sdk/aapt2" link -I "$platform" --manifest "$load_mode.xml" -o "$load_mode.apk"
+        python3 -I - "$load_mode.apk" <<'PY2'
+from zipfile import ZipFile
+import sys
+with ZipFile(sys.argv[1], "a") as archive:
+    archive.write("dex/classes.dex", "classes.dex")
+    archive.write("libexternal_entry.so", "lib/arm64-v8a/libexternal_entry.so")
+PY2
+        "${signer[@]}" sign --ks test.p12 --ks-pass pass:fixture --min-sdk-version 24 --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --out "$load_mode.signed.apk" "$load_mode.apk"
+        if bash "$launch" "${mode[@]}" "${args[@]}" "$load_mode-out" "$load_mode.signed.apk" unsigned-split.signed.apk > "$load_mode.stdout" 2> "$load_mode.stderr"; then exit 1; fi
+        [[ ! -e "$load_mode-out" ]]
+        if [[ $load_mode == invalid ]]; then
+            grep -Fq 'library not present in the admitted native entry: invalid' "$load_mode.stderr"
+        else
+            grep -Fq 'admitted application did not complete normal native library loading' "$load_mode.stderr"
+        fi
+    done
+    echo 'Verified ordinary Application System.loadLibrary, Activity initializer native call, duplicate idempotence and invalid/missing load refusal.'
+fi
+if [[ $general == true ]]; then
+    mkdir extra-classes extra-dex
+    javac -source 8 -target 8 -Xlint:all,-options -Werror -cp "$platform" -d extra-classes "$app_source/Unregistered.java"
+    cp input.jar extra.jar
+    jar uf extra.jar -C extra-classes .
+    java -cp "$sdk/lib/d8.jar" com.android.tools.r8.D8 --lib "$platform" --min-api 28 --output extra-dex extra.jar
+    "$sdk/aapt2" link -I "$platform" --manifest "$app_source/AndroidManifest.xml" -o incomplete.apk
+    python3 -I - <<'PY2'
+from zipfile import ZipFile
+with ZipFile("incomplete.apk", "a") as archive:
+    archive.write("extra-dex/classes.dex", "classes.dex")
+    archive.write("libexternal_entry.so", "lib/arm64-v8a/libexternal_entry.so")
+PY2
+    "${signer[@]}" sign --ks test.p12 --ks-pass pass:fixture --min-sdk-version 24 --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --out incomplete.signed.apk incomplete.apk
+    if bash "$launch" "${mode[@]}" "${args[@]}" incomplete-out incomplete.signed.apk unsigned-split.signed.apk 2>incomplete.err; then exit 1; fi
+    grep -Fq 'multi-class guest JNI_OnLoad registration not accepted' incomplete.err
+    [[ ! -e incomplete-out ]]
+    echo 'Verified signed DEX native declaration absent from actual JNI_OnLoad registration aborts before frame.'
+fi
+if [[ $ndk == true ]]; then
+    grep -Fq '[DDB android log 4] DDB-external-ndk: native helper and configuration accepted' launch.stderr
+    if bash "$launch" "${mode[@]}" "${args[@]}" missing-helper unsigned.signed.apk unsigned-split.signed.apk 2>missing-helper.err; then exit 1; fi
+    grep -Fq 'unsupported or missing installed native dependency: libexternal_color.so' missing-helper.err
+    [[ ! -e missing-helper ]]
+    if bash "$launch" "${mode[@]:3}" "${args[@]}" missing-registry "${members[@]}" 2>missing-registry.err; then exit 1; fi
+    grep -Eq 'unsupported or missing installed native dependency: lib(android|log)\.so' missing-registry.err
+    [[ ! -e missing-registry ]]
+    tiny_mode=("${mode[@]}")
+    tiny_mode[2]=128
+    if bash "$launch" "${tiny_mode[@]}" "${args[@]}" tiny-budget "${members[@]}" 2>tiny-budget.err; then exit 1; fi
+    grep -Fq 'invalid, shadowing, duplicate or oversized installed native module' tiny-budget.err
+    [[ ! -e tiny-budget ]]
+    echo 'Verified signed helper split, actual constructor, log output and AConfiguration, missing helper/registry and native budget refusals.'
+fi
 echo 'Verified independent developer-signed ARM64 APK through external launcher; actual native scalar results derive frame from signed split asset; managed-only refusal and originals unchanged.'

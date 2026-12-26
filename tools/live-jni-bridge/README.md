@@ -100,3 +100,63 @@ compatibility. Guest GetVersion reports the version negotiated by this
 bounded guest interface. The active host/guest scalar transport is
 synchronous; it does not pretend unimplemented JNI operations work.
 A signed developer module must explicitly fit the stated ABI contract.
+
+### Normal Java native load for an admitted developer package
+
+In the opt-in installed scalar launch path, the original signed APK can
+use ordinary `System.loadLibrary("name")`. The trusted link step
+`relink-native-load.py` runs after the pinned DEX translator and exact
+class-inventory check. It changes only constant-pool Methodref owners of
+that exact signature in a new translated JAR; the original APK, DEX and
+translator are untouched. Existing class indices and bytecode and other
+System methods are unchanged. Method-handle references and alternative
+native load APIs are explicitly refused.
+
+The trusted InstalledLauncher configures NativeLoad with the admitted
+app classloader, manifest Activity and exact signed native basename before
+starting Application or Activity initialization. A load must come from
+the same app classloader on the admitted thread. An unadmitted name fails
+rather than searching the host. The admitted Activity Class is resolved
+without initialization and its declared static scalar methods are
+validated. The actual HotSpot RegisterNatives binds that Class directly
+(no GetStaticMethodID that could force its initialization) only after
+the isolated ARM64 worker receives the matching JNI declaration batch.
+The first successful load returns after JNI_OnLoad completion; repeated
+loads of the same entry are idempotent. Recursive/failed loads are
+rejected. The direct mode still enforces all scalar launch bounds and
+does not implement arbitrary Android classloaders, native signatures,
+global references, native Java callbacks or loading multiple entries.
+
+### Multi-class primitive installed declaration plan
+
+The `--installed-general` supervisor mode extends the normal library-load
+path to multiple native-declaring classes owned by the same admitted
+classloader. The trusted signed DEX preflight supplies a canonical inventory
+(owner, name, descriptor, static/instance); the Java bridge resolves each
+class without initialization and verifies all reflected declarations exactly
+match the inventory. Up to 32 classes and 128 methods are accepted. Each
+method has its own typed trampoline ID, so matching descriptors in different
+classes or overloaded names do not conflate registered entrypoints. The
+bounded descriptor set has zero or one int, long, or boolean argument and a
+void, int, long or boolean return.
+
+The isolated real ARM64 JNI_OnLoad can find admitted owner classes and
+register multiple batches across them. Unknown classes, unsupported
+signatures, duplicate or incomplete registrations fail the whole load.
+Only after the guest has successfully registered the complete plan does
+HotSpot RegisterNatives bind each actual class, retained as a checked global
+reference and revoked when the live session finishes. Static call receivers
+must match that actual jclass; each instance call must have a live object of
+the exact declaring class (subclasses are not yet supported). Instance
+GetObjectClass is a call-scoped guest token grounded in the actual host
+receiver class, not a JVM pointer; it expires when the call returns.
+The protocol supports at most 256 native calls, checks primitive ranges
+and boolean values, and transfers the real ARM64 result. No native asset
+or graphics success is faked by this scalar profile.
+
+The supported guest JNI slots are intentionally limited: GetEnv,
+GetVersion, startup-only FindClass and RegisterNatives, scoped local
+reference deletion, and current instance GetObjectClass. Arbitrary
+objects, arrays, strings, global references from the app, dynamic method
+lookup, thread attachment and other callback signatures are unsupported.
+A signed app requiring them is outside this explicit bounded profile.

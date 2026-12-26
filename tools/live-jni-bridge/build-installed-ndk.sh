@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Build only the NDK services actually supported by the installed scalar session.
+set -euo pipefail
+umask 077
+[[ $# == 4 ]] || { echo 'Usage: build-installed-ndk.sh RUSTC LLD BIONIC_ROOT NEW_OUT_DIR' >&2; exit 1; }
+rustc=$(realpath -- "$1")
+lld=$(realpath -- "$2")
+bionic=$(realpath -- "$3")
+out=$(realpath -m -- "$4")
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+repo=$(cd -- "$here/../.." && pwd)
+source "$repo/tools/translation-probe/fixture-support.sh"
+source "$repo/tools/bionic-probe/runtime-support.sh"
+verify_bionic_fixture "$bionic"
+check_sha256 "$rustc" f8d033fd72e878ec60493788c8bffec2e6c154dcab6f0cb4c145af8ada26a7ed
+check_sha256 "$lld" 9d9f97540c7be749f7da3871135645d3bae254c60d49828c281ed43ccb229636
+stdlib=$(unshare -Urn -- "$rustc" --print target-libdir --target aarch64-linux-android)
+check_sha256 "$stdlib/libcore-6f8b00eca5564f3a.rlib" a1ede75c46a413b0aab47407ba31c9d130370009f65cd3733737ad43bcfd6955
+mkdir -m 700 "$out"
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+guest=(--edition=2021 --target=aarch64-linux-android --crate-type lib --emit=obj -D warnings
+       -C panic=abort -C relocation-model=pic -C opt-level=2)
+shared=(-flavor gnu -m aarch64linux -shared --no-undefined -z noexecstack)
+unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_installed_log "$here/src/installed_liblog.rs" -o "$scratch/log.o"
+unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_installed_config "$repo/compat/configuration/src/lib.rs" -o "$scratch/config.o"
+unshare -Urn -- "$lld" "${shared[@]}" --version-script="$repo/tools/liblog-probe/src/exports.map" \
+    --soname liblog.so -o "$out/liblog.so" "$scratch/log.o" "$bionic/lib64/bionic/libc.so"
+# Only AConfiguration has real supported scalar-session semantics. Do not
+# expose window, EGL, asset or audio APIs before their actual transport exists.
+unshare -Urn -- "$lld" "${shared[@]}" --version-script="$repo/tools/configuration-probe/src/exports.map" \
+    --soname libandroid.so -o "$out/libandroid.so" "$scratch/config.o"
+for module in liblog.so libandroid.so; do
+    readelf -h "$out/$module" | grep -E 'Machine:.*AArch64' >/dev/null
+    readelf -d "$out/$module" | grep -F "Library soname: [$module]" >/dev/null
+done
+(cd "$out"; sha256sum -- libandroid.so liblog.so > ndk-scalar-v1.sha256)
+chmod 400 "$out/"{libandroid.so,liblog.so,ndk-scalar-v1.sha256}
+echo 'DDB installed scalar NDK registry built: liblog (bounded stderr), libandroid (AConfiguration only)'

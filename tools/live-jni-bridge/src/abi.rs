@@ -31,9 +31,12 @@ pub struct Native {
     pub get_version: Option<unsafe extern "system" fn(*mut Env) -> i32>,
     pub slot5: Handle,
     pub find_class: Option<Find>,
-    pub slots7_22: [Handle; 16],
+    pub slots7_20: [Handle; 14],
+    pub new_global_ref: Option<unsafe extern "system" fn(*mut Env, Handle) -> Handle>,
+    pub delete_global_ref: Option<unsafe extern "system" fn(*mut Env, Handle)>,
     pub delete_local_ref: Option<unsafe extern "system" fn(*mut Env, Handle)>,
-    pub slots24_30: [Handle; 7],
+    pub is_same_object: Option<unsafe extern "system" fn(*mut Env, Handle, Handle) -> u8>,
+    pub slots25_30: [Handle; 6],
     pub get_object_class: Option<unsafe extern "system" fn(*mut Env, Handle) -> Handle>,
     pub is_instance_of: Option<unsafe extern "system" fn(*mut Env, Handle, Handle) -> u8>,
     pub get_method_id: Option<Method>,
@@ -47,7 +50,10 @@ pub struct Native {
     pub get_string_utf_length: Option<unsafe extern "system" fn(*mut Env, Handle) -> i32>,
     pub get_string_utf_chars: Option<unsafe extern "system" fn(*mut Env, Handle, *mut u8) -> *const c_char>,
     pub release_string_utf_chars: Option<unsafe extern "system" fn(*mut Env, Handle, *const c_char)>,
-    pub slots171_214: [Handle; 44],
+    pub get_array_length: Option<unsafe extern "system" fn(*mut Env, Handle) -> i32>,
+    pub slot172: Handle,
+    pub get_object_array_element: Option<unsafe extern "system" fn(*mut Env, Handle, i32) -> Handle>,
+    pub slots174_214: [Handle; 41],
     pub register_natives: Option<unsafe extern "system" fn(*mut Env, Handle, *const NativeMethod, i32) -> i32>,
     pub unregister_natives: Option<unsafe extern "system" fn(*mut Env, Handle) -> i32>,
     pub slots217_227: [Handle; 11],
@@ -70,6 +76,11 @@ const _: () = {
     const SLOT: usize = size_of::<Handle>();
     assert!(offset_of!(Native, get_version) == 4 * SLOT);
     assert!(offset_of!(Native, find_class) == 6 * SLOT);
+    assert!(offset_of!(Native, new_global_ref) == 21 * SLOT);
+    assert!(offset_of!(Native, delete_global_ref) == 22 * SLOT);
+    assert!(offset_of!(Native, is_same_object) == 24 * SLOT);
+    assert!(offset_of!(Native, get_array_length) == 171 * SLOT);
+    assert!(offset_of!(Native, get_object_array_element) == 173 * SLOT);
     assert!(offset_of!(Native, delete_local_ref) == 23 * SLOT);
     assert!(offset_of!(Native, get_object_class) == 31 * SLOT);
     assert!(offset_of!(Native, is_instance_of) == 32 * SLOT);
@@ -132,3 +143,5 @@ pub type NoArgIntFn = unsafe extern "system" fn(*mut Env, Handle) -> i32;
 pub type IntFn = unsafe extern "system" fn(*mut Env, Handle, i32) -> i32;
 pub type NoArgVoidFn = unsafe extern "system" fn(*mut Env, Handle);
 pub const MAX_RECORDS: usize = DESCRIPTORS.len();
+
+pub mod general;

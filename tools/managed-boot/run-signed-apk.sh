@@ -5,11 +5,36 @@ umask 077
 ulimit -c 0
 export LC_ALL=C
 native=false
+normal_load=false
+general=false
+ndk=false
+dependency_mode=single
+ndk_args=()
 entry=
 abi=
-if [[ ${1:-} == --installed-native ]]; then
+if [[ ${1:-} == --ndk-scalar-v1 ]]; then
+    [[ $# -ge 4 ]]
+    ndk=true
+    ndk_dir=$(realpath -- "$2")
+    registry_manifest="$ndk_dir/ndk-scalar-v1.sha256"
+    [[ -f "$registry_manifest" && ! -L "$registry_manifest" && $(stat -c %s -- "$registry_manifest") -le 256 ]]
+    [[ $(wc -l < "$registry_manifest") == 2 &&
+        $(grep -Ec '^[a-f0-9]{64}  libandroid\.so$' "$registry_manifest") == 1 &&
+        $(grep -Ec '^[a-f0-9]{64}  liblog\.so$' "$registry_manifest") == 1 ]]
+    for registry_library in libandroid.so liblog.so; do
+        [[ -f "$ndk_dir/$registry_library" && ! -L "$ndk_dir/$registry_library" ]]
+    done
+    [[ "$3" =~ ^[1-9][0-9]{0,8}$ ]]
+    ndk_args=(--ndk-scalar-v1 "--native-budget=$3")
+    dependency_mode=dependencies
+    shift 3
+fi
+if [[ ${1:-} == --installed-native || ${1:-} == --installed-native-load || ${1:-} == --installed-general ]]; then
+    if [[ $1 == --installed-native-load || $1 == --installed-general ]]; then normal_load=true; fi
+    if [[ $1 == --installed-general ]]; then general=true; fi
     [[ $# -ge 17 ]] || { echo 'Missing explicit installed-native parameters' >&2; exit 1; }
     native=true
+    dependency_mode=dependencies
     entry=$2
     [[ "$entry" =~ ^lib[A-Za-z0-9_]{1,96}\.so$ ]]
     runtime_tools=$(realpath -- "$3")
@@ -18,8 +43,9 @@ if [[ ${1:-} == --installed-native ]]; then
     shift 8
     abi=arm64-v8a
 fi
+if [[ $ndk == true && $native != true ]]; then echo "NDK profile requires explicit installed-native mode" >&2; exit 1; fi
 if [[ $# -lt 9 || $# -gt 16 ]]; then
-    echo "Usage: $0 [--installed-native ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
+    echo "Usage: $0 [--ndk-scalar-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET] [--installed-native|--installed-native-load|--installed-general ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
     exit 1
 fi
 sdk=$(realpath -- "$1")
@@ -69,11 +95,15 @@ for apk in "$@"; do
 done
 base=${paths[0]}
 if [[ $native == true ]]; then
-    unshare -Urn -- python3 -I "$here/inspect-managed-input.py" apk-native "$stage/classes.txt" "$entry" "$stage/boot-in/native-owner.txt" "${paths[@]}"
+    if [[ $general == true ]]; then
+        unshare -Urn -- python3 -I "$here/inspect-managed-input.py" apk-general "$stage/classes.txt" "$entry" "$stage/boot-in/native-declarations.txt" "$dependency_mode" "${paths[@]}"
+    else
+        unshare -Urn -- python3 -I "$here/inspect-managed-input.py" apk-native "$stage/classes.txt" "$entry" "$stage/boot-in/native-owner.txt" "$dependency_mode" "${paths[@]}"
+    fi
 else
     unshare -Urn -- python3 -I "$here/inspect-managed-input.py" apk "$stage/classes.txt" "${paths[@]}"
 fi
-# Assets-only splits: refuse split resources rather than silently ignoring them.
+# Non-code splits: refuse split resources rather than silently ignoring them.
 for split in "${paths[@]:1}"; do
     unshare -Urn -- "$sdk/aapt2" dump resources "$split" > "$stage/split-resources"
     if grep -Eq '^[[:space:]]*(resource|type) ' "$stage/split-resources"; then
@@ -91,7 +121,12 @@ cp "$base" "$stage/convert-in/base.apk"
 bash "$bridge/jvm-child.sh" "$java_home" "$stage/convert-in" "$stage/convert-out" \
     -jar /input/converter.jar /input/base.apk /out/guest.jar --classpath /input/compat.jar --threads 1 >&2
 unshare -Urn -- python3 -I "$here/inspect-managed-input.py" jar "$stage/classes.txt" "$stage/convert-out/guest.jar"
-cp "$stage/convert-out/guest.jar" "$stage/boot-in/"
+if [[ $normal_load == true ]]; then
+    unshare -Urn -- python3 -I "$here/relink-native-load.py" "$stage/convert-out/guest.jar" "$stage/boot-in/guest.jar" >&2
+    unshare -Urn -- python3 -I "$here/inspect-managed-input.py" jar "$stage/classes.txt" "$stage/boot-in/guest.jar"
+else
+    cp "$stage/convert-out/guest.jar" "$stage/boot-in/"
+fi
 host_java -m jdk.compiler/com.sun.tools.javac.Main -Xlint:all -Werror -cp "$sdk/lib/apksigner.jar" \
     -d "$stage/broker" "$here/../nested-apk-proof/src/"{VerifyNestedApk,InstallIdentity,SignedAssetService,StageInstalledNative}.java
 unshare -Urn -- python3 -I - "$stage/snapshot" "${members[@]}" <<'PY'
@@ -111,15 +146,34 @@ jvm_args=("$bridge/jvm-child.sh" "$java_home" "$stage/boot-in" "$stage/boot-out"
     -Xverify:all -Dddb.dataRoot=/out/data -cp /input/compat.jar ddb.runtime.InstalledLauncher "$pkg")
 if [[ $native == true ]]; then
     mkdir -m 700 "$stage/guest-in"
-    host_java -cp "$stage/broker:$sdk/lib/apksigner.jar" StageInstalledNative \
-        "$reader" "$stage/snapshot/selected.apkm" "$pkg" "$cert" "$entry" "$stage/guest-in" "${members[@]}"
+    host_java -cp "$stage/broker:$sdk/lib/apksigner.jar" StageInstalledNative "${ndk_args[@]}" \
+        "$reader" "$stage/snapshot/selected.apkm" "$pkg" "$cert" "$entry" "$stage/guest-in" "${members[@]}" > "$stage/native-admission.txt"
+    cat "$stage/native-admission.txt" >&2
+    # Only exact runtime dependencies reported by trusted signed-graph admission
+    # come from the explicitly selected, separately built runtime registry.
+    while IFS= read -r dependency; do
+        [[ $ndk == true && ( "$dependency" == liblog.so || "$dependency" == libandroid.so ) ]]
+        digest=$(awk -v dep="$dependency" '$2 == dep {print $1}' "$registry_manifest")
+        [[ "$digest" =~ ^[a-f0-9]{64}$ && ! -e "$stage/guest-in/$dependency" && ! -L "$stage/guest-in/$dependency" ]]
+        cp -- "$ndk_dir/$dependency" "$stage/guest-in/$dependency"
+        pin "$stage/guest-in/$dependency" "$digest"
+    done < <(sed -n 's/^DDB runtime dependency: //p' "$stage/native-admission.txt")
     if [[ "$entry" != libddb_admitted_module.so ]]; then
         mv -T -- "$stage/guest-in/$entry" "$stage/guest-in/libddb_admitted_module.so"
     fi
     cp "$runtime_tools/libddb_live_jni.so" "$stage/boot-in/"
     cp "$runtime_tools/bionic_jni_harness" "$stage/guest-in/"
     # Only the exact signed staged module is mounted under the conventional entry name.
-    supervisor=("$runtime_tools/supervisor" --asset-pipes --installed-native "${jvm_args[@]}" --installed-native
+    transport=--installed-native
+    if [[ $general == true ]]; then
+        transport=--installed-general
+        jvm_args+=(--installed-general "$entry")
+    elif [[ $normal_load == true ]]; then
+        jvm_args+=(--installed-native-load "$entry")
+    else
+        jvm_args+=(--installed-native)
+    fi
+    supervisor=("$runtime_tools/supervisor" --asset-pipes "$transport" "${jvm_args[@]}"
         -- "$bridge/guest-child.sh" "${guest_args[@]}" "$stage/guest-in" "$bionic")
 else
     # Close the unused native peer; only Java inherits its channels.

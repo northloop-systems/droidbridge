@@ -64,3 +64,54 @@ developer ARM64 module with three registered scalar methods, signs the
 base and assets-only split in a separate build step, then invokes the
 same launcher. The actual ARM64 state/argument/result/void side effect
 and signed split asset determine the expected exact 32×24 Canvas pixels.
+
+For a developer APK that uses normal Android `System.loadLibrary("name")`
+rather than the explicit prebound scalar fixture contract, use the same
+arguments with `--installed-native-load` instead of `--installed-native`.
+Only exact direct translated method references are relinked to the admitted
+loader; the source signed APK, bytecode bodies, and DEX-to-class inventory
+remain unchanged. The library name must match the admitted entry basename;
+there is no host library search. Registration uses the actual class without
+initializing it before Application startup; repeat loads of the admitted
+library are idempotent, and a missing/invalid load does not publish a frame.
+
+The external-native acceptance run with `--normal-load` constructs an ordinary
+Android Application that loads from onCreate, an Activity that makes an actual
+ARM64 JNI call in its static initializer, and a repeated load. Separate signed
+manifest controls exercise invalid and missing loads without changing DEX
+or native module bytes.
+
+The explicit `--installed-general` profile adds multiple actual declaring
+classes, independent static and instance methods and primitive JNI signatures:
+zero or one int/long/boolean argument and void/int/long/boolean return. The
+signed DEX method inventory includes every owner, name, descriptor and
+staticness. The JVM verifies those declarations against actual app classes
+without initializing them; ARM64 JNI_OnLoad has to register **all** admitted
+methods before Java receives acknowledgment. Unknown descriptors and
+incomplete registration are refused. Ordinary Application loadLibrary and
+Activity initialization are preserved, even when the launcher Activity owns no
+native methods. Actual typed calls use registered pointers and the real
+instance receiver class; this is not a generic JNI object/reference runtime.
+
+Native launch profiles can stage a bounded, signed, reachable ARM64 dependency
+graph. Use the optional `--ndk-scalar-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET`
+prefix before the native profile to enable the separately built
+libandroid (AConfiguration-only) and liblog (bounded stderr) registry.
+Build the registry with:
+
+```sh
+bash tools/live-jni-bridge/build-installed-ndk.sh RUSTC LLD BIONIC TRUSTED_NDK_DIR
+```
+
+The selected signed native graph must resolve every dependency without
+unselected modules or runtime-name shadowing. Only registry libraries
+explicitly requested by graph admission are copied and their SHA-256
+receipts verified. Unknown Android libraries/symbols, absent helper splits or
+exceeded native byte budget fail closed. No broader Android or Unity
+compatibility claim is made.
+
+Run the existing independently built external-native acceptance with
+`--general` for actual non-Activity multi-owner instance JNI long/boolean
+semantics and missing registration refusal, or `--ndk` for a separately
+signed helper-library split, its real constructor, AConfiguration and
+Android log output participating in an exact asset-derived software frame.
