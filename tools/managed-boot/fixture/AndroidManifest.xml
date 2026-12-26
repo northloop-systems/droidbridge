@@ -1,0 +1,30 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.northloop.ddb.fixture"
+    android:versionCode="1"
+    android:versionCodeMajor="2"
+    android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
+    <application android:label="@string/boot_label"
+        android:name=".StartupWitness$FixtureApplication"
+        android:appComponentFactory=".StartupWitness$Factory">
+        <meta-data android:name="fixture.application" android:value="startup-app" />
+        <provider android:name=".StartupWitness$LateProvider" android:exported="false"
+            android:initOrder="10" android:authorities="org.northloop.ddb.fixture.late" />
+        <provider android:name=".StartupWitness$EarlyProvider" android:exported="false"
+            android:initOrder="100" android:authorities="org.northloop.ddb.fixture.early">
+            <meta-data android:name="fixture.marker" android:value="@string/startup_marker" />
+            <meta-data android:name="fixture.resource_id" android:resource="@string/startup_marker" />
+            <meta-data android:name="fixture.startup_ok" android:value="@bool/startup_enabled" />
+            <meta-data android:name="fixture.number" android:value="29" />
+        </provider>
+        <provider android:name=".StartupWitness$DisabledProvider" android:enabled="false"
+            android:exported="false" android:initOrder="1000" android:authorities="org.northloop.ddb.fixture.disabled" />
+        <activity android:name=".BootActivity" android:exported="true">
+            <meta-data android:name="fixture.activity" android:value="startup-activity" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

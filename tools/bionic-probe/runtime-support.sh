@@ -1,0 +1,39 @@
+# Shared Android library fixture only. This script does not download or install an APEX.
+verify_bionic_fixture() {
+    local root="$1"
+    check_sha256 "$root/bin/linker64" dc36b5feed26752e8f0758cff8d6dcdd63b1434c03d6692b58ba5c09399b1d16
+    check_sha256 "$root/lib64/bionic/libc.so" 9f1f93bbd186af5c40a93f6ca4425bfdce82b7f3b9c730e59bb5c7fa598593cf
+    check_sha256 "$root/lib64/bionic/libdl.so" 7e215e0e68372d779492438d1a8e0e53e63154812d506af830e6c3dbcaeb0607
+    check_sha256 "$root/crtbegin_dynamic.o" ee648dc6df589fcd340ca31bface017523496b7dd06bc374f9326d495bb5e328
+    check_sha256 "$root/crtend_android.o" 2f89520a87eda055c7f2d5c0596c7709f2db21dfd31f12ab4fd1aecb4d1cb77f
+}
+
+link_bionic_fixture() {
+    local root="$1" out="$2"
+    shift 2
+    unshare -Urn -- "$lld" -flavor gnu -m aarch64linux -pie --no-undefined --hash-style=gnu -z noexecstack \
+        --dynamic-linker /system/bin/linker64 -e _start --defsym=main=ddb_fixture_main \
+        --undefined=ddb_fixture_main -rpath '$ORIGIN' -o "$out" "$root/crtbegin_dynamic.o" "$@" \
+        "$root/lib64/bionic/libc.so" "$root/lib64/bionic/libdl.so" "$root/crtend_android.o"
+}
+
+sandboxed_bionic() {
+    local fixture="$1" executable="$2" root="$3"
+    case "$executable" in bionic_jni_harness|bionic_services_harness) ;; *) return 1 ;; esac
+    # Android Scudo reserves 8.25 GiB of virtual address space at startup. Keep a
+    # separate 256 MiB data limit, CPU/wall bounds, and no core or network access.
+    unshare -Urn -- timeout --kill-after=2s 15s \
+        prlimit --as=10737418240 --data=268435456 --cpu=10 --nofile=128 --core=0 -- \
+        bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --new-session \
+        --die-with-parent --clearenv --setenv HOME /tmp --setenv LANG C \
+        --setenv ANDROID_ROOT /system --setenv ANDROID_DATA /data \
+        --setenv LD_LIBRARY_PATH /apex/com.android.runtime/lib64/bionic \
+        --ro-bind "$qemu" /qemu-aarch64 \
+        --ro-bind "$root/bin/linker64" /apex/com.android.runtime/bin/linker64 \
+        --ro-bind "$root/lib64/bionic/libc.so" /apex/com.android.runtime/lib64/bionic/libc.so \
+        --ro-bind "$root/lib64/bionic/libdl.so" /apex/com.android.runtime/lib64/bionic/libdl.so \
+        --symlink /apex/com.android.runtime/bin/linker64 /system/bin/linker64 \
+        --ro-bind "$fixture" /fixture --dir /data --proc /proc --dev /dev \
+        --size 16777216 --tmpfs /tmp --chdir /fixture \
+        /qemu-aarch64 -L / -s 1048576 "/fixture/$executable"
+}

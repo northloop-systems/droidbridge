@@ -1,0 +1,142 @@
+package ddb.runtime;
+
+import android.app.Activity;
+import android.app.AppComponentFactory;
+import android.app.Application;
+import android.content.ComponentName;
+import android.content.ContentProvider;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.content.res.AssetManager;
+import android.content.res.Resources;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import ddb.assets.AssetBackend;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+
+/** Owns one admitted package's main thread, asset lifetime and startup transactions. */
+final class ManagedProcess {
+    private ManagedProcess() { }
+
+    @FunctionalInterface
+    interface ActivityRun {
+        String run(Activity activity);
+    }
+
+    static String run(StartupProfile profile, ClassLoader loader, AssetBackend backend, ActivityRun entry)
+            throws ReflectiveOperationException {
+        try (AssetManager assets = new AssetManager(backend)) {
+            Objects.requireNonNull(entry, "activity runner");
+            Looper.RuntimeMain main = Looper.prepareMainLooperForRuntime();
+            Handler queue = new Handler(Looper.getMainLooper());
+            Outcome result = new Outcome();
+            try {
+                enqueue(queue, () -> {
+                    final Activity activity;
+                    try {
+                        activity = start(profile, loader, assets);
+                    } catch (ReflectiveOperationException failure) {
+                        throw new StartupFailure(failure);
+                    }
+                    // Startup can post work to the already-published main
+                    // Looper; callbacks queued before Activity delivery run
+                    // before the Activity's first lifecycle transaction.
+                    enqueue(queue, () -> {
+                        result.frame = Objects.requireNonNull(entry.run(activity), "activity result");
+                        enqueue(queue, () -> {
+                            result.completed = true;
+                            main.quit();
+                        });
+                    });
+                });
+                Looper.loop();
+            } catch (StartupFailure failure) {
+                throw (ReflectiveOperationException) failure.getCause();
+            } finally {
+                main.quit();
+            }
+            if (!result.completed) throw new IllegalStateException("managed Activity did not finish");
+            return result.frame;
+        }
+    }
+
+    private static void enqueue(Handler handler, Runnable work) {
+        if (!handler.post(work)) throw new IllegalStateException("managed main queue refused a transaction");
+    }
+
+    private static final class Outcome {
+        String frame;
+        boolean completed;
+    }
+
+    private static final class StartupFailure extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        StartupFailure(ReflectiveOperationException failure) { super(failure); }
+    }
+
+    private static Activity start(StartupProfile profile, ClassLoader loader, AssetManager assets) throws ReflectiveOperationException {
+        Objects.requireNonNull(profile);
+        Objects.requireNonNull(loader);
+        ProcessContext context = new ProcessContext(profile, loader, Objects.requireNonNull(assets));
+        AppComponentFactory factory = AppComponentFactory.ddbInstantiate(loader, profile.factoryName, AppComponentFactory.class);
+        ClassLoader selected = factory.instantiateClassLoader(loader, context.getApplicationInfo());
+        if (selected != loader) throw new UnsupportedOperationException("alternate Android app classloader");
+        Application application = factory.instantiateApplication(loader, profile.applicationName);
+        if (application == null) throw new IllegalStateException("application factory returned no Application");
+        context.application = application;
+        application.ddbAttach(context);
+
+        // Android creates local ContentProviders after attaching Application but
+        // before its onCreate. A provider that cannot initialize is not skipped.
+        for (StartupProfile.Provider declaration : profile.providers) {
+            ContentProvider instance = factory.instantiateProvider(loader, declaration.name);
+            if (instance == null) throw new IllegalStateException("provider factory returned no local provider");
+            instance.attachInfo(context, context.packages.providerInfo(declaration, true));
+            if (!instance.ddbCreated() || instance.getContext() != context) {
+                throw new IllegalStateException("required local provider did not initialize: " + declaration.name);
+            }
+            context.liveProviders.put(declaration.name, instance);
+        }
+        application.onCreate();
+
+        Intent intent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(new ComponentName(profile.packageName, profile.activityName));
+        Activity activity = factory.instantiateActivity(loader, profile.activityName, intent);
+        if (activity == null) throw new IllegalStateException("activity factory returned no Activity");
+        activity.ddbAttach(context, application, intent);
+        return activity;
+    }
+
+    private static final class ProcessContext extends Context {
+        final StartupProfile profile;
+        final ClassLoader loader;
+        final AssetManager assets;
+        final LocalPackageManager packages;
+        final Map<String, ContentProvider> liveProviders = new LinkedHashMap<>();
+        Application application;
+
+        ProcessContext(StartupProfile profile, ClassLoader loader, AssetManager assets) {
+            this.profile = profile;
+            this.loader = loader;
+            this.assets = assets;
+            this.packages = new LocalPackageManager(profile);
+        }
+
+        @Override public Context getApplicationContext() {
+            if (application == null) throw new IllegalStateException("startup Application not yet attached");
+            return application;
+        }
+
+        @Override public String getPackageName() { return profile.packageName; }
+        @Override public ApplicationInfo getApplicationInfo() { return packages.appInfo(true); }
+        @Override public ClassLoader getClassLoader() { return loader; }
+        @Override public PackageManager getPackageManager() { return packages; }
+        @Override public Resources getResources() { return profile.packageResources; }
+        @Override public AssetManager getAssets() { return assets; }
+    }
+}

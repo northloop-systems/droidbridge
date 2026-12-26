@@ -15,6 +15,7 @@ cargo test --locked
 
 ./target/debug/droidbridge inspect /local/path/to/package.xapk
 ./target/debug/droidbridge plan /local/path/to/package.apkm
+./target/debug/droidbridge readiness /local/path/to/package.apkm
 ```
 
 - Supports a single APK or an APKM/APKS/XAPK archive containing APKs. It reads local files,
@@ -42,15 +43,24 @@ cargo test --locked
 
 ## Runtime direction
 
-DDB owns APK loading, Android APIs, lifecycle, rendering, audio, and sandbox
-integration. These services remain to be built. CPU translation is a separate,
-replaceable capability. Droiduin is prior art and a comparative reference, not
-a DDB runtime dependency.
+DDB owns package loading, Android API compatibility, Activity/input lifecycle,
+graphics, audio and runtime isolation. CPU translation and managed-code execution
+are replaceable. Droiduin is comparative prior art, not a DDB dependency.
 
-The [synthetic CPU translation proof](tools/translation-probe/) exercises a real
-AArch64 ELF call via QEMU Linux user-mode. It verified a JNI-shaped function call
-and its linked dependency. A separate [JNI callback fixture](tools/jni-probe/)
-verifies a non-null environment calls the Rust GetVersion slot. Neither test
-proves a Java VM, a host-to-guest trampoline, Bionic, or a running Android app. The first game milestone is still offline Among Us practice with
-all original splits after Android compatibility and resource isolation are
-verified. Do not commit game binaries, proprietary assets, or account data.
+The verified package-to-frame regression is one **authored, signed fixture**:
+the package's DEX is translated for HotSpot, its Activity drives DDB's Rust
+lifecycle/touch controller, and its JNI module runs under official Bionic
+through an isolated ARM64 worker. Actual EGL/GLES rendering, frame readback and
+native-window posting are verified headlessly. It can pause and ignore input,
+resume, replace its rendering surface while preserving the context, and
+destroy the session. See [the integrated fixture](tools/integrated-boot/) for
+reproduction. No released Android app is supported by this proof.
+
+`readiness` gives the observed ABI, deferred splits and production launch gates.
+It remains read-only and exits 2 while no app backend is admitted. Unlike
+`plan`, it never interprets a complete ABI classification as readiness.
+See [application runtime and first-game gates](docs/application-runtime.md).
+
+The first game milestone remains offline Among Us practice with original
+verified splits. No game files, proprietary assets or account data belong in
+the repository.

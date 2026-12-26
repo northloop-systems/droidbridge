@@ -1,0 +1,7 @@
+<resources>
+    <string name="boot_label">DDB authored boot fixture</string>
+    <string name="startup_app_alias">@string/startup_marker</string>
+    <bool name="startup_bool_alias">@bool/startup_enabled</bool>
+    <integer name="startup_number">-23</integer>
+    <color name="unsupported_color">#123456</color>
+</resources>

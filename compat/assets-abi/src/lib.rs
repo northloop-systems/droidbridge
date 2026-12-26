@@ -1,0 +1,299 @@
+#![no_std]
+
+//! Native process view of the same authenticated APK asset service as the host.
+//! A manager is bound by the runtime to one already-validated guest Java
+//! reference. Public handles remain opaque; no host pointers go over the wire.
+//! The initial transport is serialized: concurrent/reentrant calls fail closed.
+
+pub mod inherited_pipe;
+
+use core::{
+    cell::UnsafeCell,
+    ffi::{c_char, c_void},
+    ptr::null_mut,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+const MAX_OPEN: usize = 4;
+const MAX_PATH: usize = 1017;
+const MAX_READ: usize = 128 * 1024;
+const MANAGER_KIND: usize = 255;
+const MAX_GENERATION: usize = 0x0fff_ffff;
+const ABI: u32 = 1;
+
+type Open = unsafe extern "C" fn(*mut c_void, *const u8, usize, i32, *mut u64) -> u32;
+type Read = unsafe extern "C" fn(*mut c_void, u32, u64, *mut u8, usize) -> i32;
+type Close = unsafe extern "C" fn(*mut c_void, u32) -> i32;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AssetOps {
+    pub version: u32,
+    pub open: Option<Open>,
+    pub read: Option<Read>,
+    pub close: Option<Close>,
+}
+
+#[derive(Clone, Copy)]
+struct Endpoint {
+    context: *mut c_void,
+    open: Open,
+    read: Read,
+    close: Close,
+}
+
+#[derive(Clone, Copy)]
+struct Slot {
+    token: usize,
+    remote: u32,
+    length: u64,
+    position: u64,
+}
+
+impl Slot {
+    const EMPTY: Self = Self { token: 0, remote: 0, length: 0, position: 0 };
+}
+
+struct Scope {
+    active: usize,
+    java_asset: *mut c_void,
+    endpoint: Option<Endpoint>,
+    failing: bool,
+    generation: usize,
+    slots: [Slot; MAX_OPEN],
+}
+
+impl Scope {
+    const INIT: Self = Self {
+        active: 0,
+        java_asset: null_mut(),
+        endpoint: None,
+        failing: false,
+        generation: 0,
+        slots: [Slot::EMPTY; MAX_OPEN],
+    };
+
+    fn issue(&mut self, kind: usize) -> Option<usize> {
+        if self.generation == MAX_GENERATION { return None; }
+        self.generation += 1;
+        Some((self.generation << 8) | kind)
+    }
+
+    fn slot(&self, token: *mut c_void) -> Option<usize> {
+        let token = token as usize;
+        let index = (token & 255).checked_sub(1)?;
+        (self.active != 0 && token != 0
+            && self.slots.get(index).is_some_and(|slot| slot.token == token)).then_some(index)
+    }
+}
+
+struct Synchronized {
+    busy: AtomicBool,
+    scope: UnsafeCell<Scope>,
+}
+
+// The sole Scope reference exists inside with_scope while busy is held.
+unsafe impl Sync for Synchronized {}
+
+static SHARED: Synchronized = Synchronized { busy: AtomicBool::new(false), scope: UnsafeCell::new(Scope::INIT) };
+
+struct Guard;
+impl Drop for Guard {
+    fn drop(&mut self) { SHARED.busy.store(false, Ordering::Release); }
+}
+
+fn with_scope<T>(operate: impl FnOnce(&mut Scope) -> T) -> Option<T> {
+    SHARED.busy.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).ok()?;
+    let _guard = Guard;
+    Some(operate(unsafe { &mut *SHARED.scope.get() }))
+}
+
+unsafe fn relative<'a>(name: *const c_char) -> Option<&'a [u8]> {
+    if name.is_null() { return None; }
+    let byte = name.cast::<u8>();
+    // Android's public ABI requires a caller-provided valid NUL-terminated
+    // file name; we still stop at a fixed policy boundary.
+    let mut len = 0;
+    while len <= MAX_PATH && *byte.add(len) != 0 {
+        len += 1;
+    }
+    if len == 0 || len > MAX_PATH { return None; }
+    let raw = core::slice::from_raw_parts(byte, len);
+    let text = core::str::from_utf8(raw).ok()?;
+    if text.contains(['\\', ':']) || text.chars().any(char::is_control)
+        || text.split('/').count() > 32
+        || text.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+        return None;
+    }
+    Some(raw)
+}
+
+/// Internal VM entry. Keep the context, ops implementation and validated Java
+/// reference live until detach completes. The reference is an opaque guest
+/// JNI handle selected by the runtime, not a guessed object identity.
+#[no_mangle]
+pub unsafe extern "C" fn ddb_attach_asset_service(
+    guest_java_asset: *mut c_void,
+    context: *mut c_void,
+    ops: *const AssetOps,
+) -> *mut c_void {
+    let Some(ops) = ops.as_ref() else { return null_mut(); };
+    let (Some(open), Some(read), Some(close)) = (ops.open, ops.read, ops.close) else { return null_mut(); };
+    if ops.version != ABI || guest_java_asset.is_null() || context.is_null() { return null_mut(); }
+    with_scope(|scope| {
+        if scope.active != 0 { return null_mut(); }
+        let Some(token) = scope.issue(MANAGER_KIND) else { return null_mut(); };
+        scope.active = token;
+        scope.failing = false;
+        scope.java_asset = guest_java_asset;
+        scope.endpoint = Some(Endpoint { context, open, read, close });
+        token as *mut c_void
+    }).unwrap_or(null_mut())
+}
+
+enum Detach {
+    NotRevoked,
+    Revoked(bool),
+}
+
+unsafe fn detach_asset_service(manager: *mut c_void) -> Detach {
+    with_scope(|scope| {
+        let Some(endpoint) = scope.endpoint else { return Detach::NotRevoked; };
+        if manager as usize != scope.active { return Detach::NotRevoked; }
+        let mut success = !scope.failing;
+        for slot in &mut scope.slots {
+            if slot.token != 0 {
+                if (endpoint.close)(endpoint.context, slot.remote) != 0 { success = false; }
+                *slot = Slot::EMPTY;
+            }
+        }
+        scope.active = 0;
+        scope.java_asset = null_mut();
+        scope.endpoint = None;
+        scope.failing = false;
+        Detach::Revoked(success)
+    }).unwrap_or(Detach::NotRevoked)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ddb_detach_asset_service(manager: *mut c_void) -> i32 {
+    if matches!(detach_asset_service(manager), Detach::Revoked(true)) { 0 } else { -1 }
+}
+
+#[no_mangle]
+pub extern "C" fn AAssetManager_fromJava(env: *mut c_void, java_asset: *mut c_void) -> *mut c_void {
+    if env.is_null() || java_asset.is_null() { return null_mut(); }
+    with_scope(|scope| {
+        if scope.active != 0 && !scope.failing && scope.java_asset == java_asset {
+            scope.active as *mut c_void
+        } else {
+            null_mut()
+        }
+    }).unwrap_or(null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn AAssetManager_open(manager: *mut c_void, name: *const c_char, mode: i32) -> *mut c_void {
+    if !(0..=3).contains(&mode) { return null_mut(); }
+    let Some(name) = relative(name) else { return null_mut(); };
+    with_scope(|scope| {
+        if scope.active == 0 || manager as usize != scope.active || scope.failing { return null_mut(); }
+        let Some(endpoint) = scope.endpoint else { return null_mut(); };
+        let Some(i) = scope.slots.iter().position(|slot| slot.token == 0) else { return null_mut(); };
+        let Some(token) = scope.issue(i + 1) else { return null_mut(); };
+        let mut length = 0u64;
+        let remote = (endpoint.open)(endpoint.context, name.as_ptr(), name.len(), mode, &mut length);
+        if remote == 0 { return null_mut(); }
+        if length > i64::MAX as u64 || scope.slots.iter().any(|slot| slot.remote == remote) {
+            scope.failing = true;
+            // A duplicated live backend handle is protocol corruption; don't
+            // close it early because that could invalidate its original owner.
+            return null_mut();
+        }
+        scope.slots[i] = Slot { token, remote, length, position: 0 };
+        token as *mut c_void
+    }).unwrap_or(null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn AAsset_read(asset: *mut c_void, output: *mut c_void, count: usize) -> i32 {
+    if count != 0 && output.is_null() { return -1; }
+    with_scope(|scope| {
+        let Some(i) = scope.slot(asset) else { return -1; };
+        let Some(endpoint) = scope.endpoint else { return -1; };
+        if scope.failing { return -1; }
+        let slot = &mut scope.slots[i];
+        let amount = count.min(MAX_READ).min((slot.length - slot.position) as usize);
+        if amount == 0 { return 0; }
+        let got = (endpoint.read)(endpoint.context, slot.remote, slot.position, output.cast(), amount);
+        if got <= 0 || got as usize > amount {
+            scope.failing = true;
+            return -1;
+        }
+        slot.position += got as u64;
+        got
+    }).unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn AAsset_seek64(asset: *mut c_void, offset: i64, whence: i32) -> i64 {
+    with_scope(|scope| {
+        let Some(i) = scope.slot(asset) else { return -1; };
+        let slot = &mut scope.slots[i];
+        if scope.failing { return -1; }
+        let origin = match whence { 0 => 0, 1 => slot.position, 2 => slot.length, _ => return -1 };
+        let Some(next) = origin.checked_add_signed(offset) else { return -1; };
+        if next > slot.length { return -1; }
+        slot.position = next;
+        next as i64
+    }).unwrap_or(-1)
+}
+
+// DDB exposes the ARM64/64-bit Android NDK off_t ABI.
+#[no_mangle]
+pub extern "C" fn AAsset_seek(asset: *mut c_void, offset: i64, whence: i32) -> i64 {
+    AAsset_seek64(asset, offset, whence)
+}
+
+#[no_mangle]
+pub extern "C" fn AAsset_getLength64(asset: *mut c_void) -> i64 {
+    with_scope(|scope| scope.slot(asset).map_or(-1, |i| scope.slots[i].length as i64)).unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn AAsset_getLength(asset: *mut c_void) -> i64 { AAsset_getLength64(asset) }
+
+#[no_mangle]
+pub extern "C" fn AAsset_getRemainingLength64(asset: *mut c_void) -> i64 {
+    with_scope(|scope| scope.slot(asset).map_or(-1, |i| {
+        let slot = &scope.slots[i];
+        (slot.length - slot.position) as i64
+    })).unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn AAsset_getRemainingLength(asset: *mut c_void) -> i64 { AAsset_getRemainingLength64(asset) }
+
+#[no_mangle]
+pub unsafe extern "C" fn AAsset_close(asset: *mut c_void) {
+    let _ = with_scope(|scope| {
+        let Some(i) = scope.slot(asset) else { return; };
+        let Some(endpoint) = scope.endpoint else { return; };
+        let slot = core::mem::replace(&mut scope.slots[i], Slot::EMPTY);
+        if (endpoint.close)(endpoint.context, slot.remote) != 0 { scope.failing = true; }
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn AAsset_getBuffer(_: *mut c_void) -> *const c_void { core::ptr::null() }
+
+#[no_mangle]
+pub extern "C" fn AAsset_isAllocated(_: *mut c_void) -> i32 { 0 }
+
+#[no_mangle]
+pub extern "C" fn AAsset_openFileDescriptor64(_: *mut c_void, _: *mut i64, _: *mut i64) -> i32 { -1 }
+
+#[no_mangle]
+pub extern "C" fn AAsset_openFileDescriptor(asset: *mut c_void, start: *mut i64, length: *mut i64) -> i32 {
+    AAsset_openFileDescriptor64(asset, start, length)
+}
