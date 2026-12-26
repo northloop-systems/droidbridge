@@ -36,6 +36,7 @@ public abstract class ViewGroup extends View implements ViewParent {
     public void addView(View child, LayoutParams params) {
         Window.checkMutation();
         validate(child);
+        child.preflight(getWidth(), getHeight(), java.util.Objects.requireNonNull(params));
         child.setLayoutParams(params);
         children.add(child);
         child.parent = this;
@@ -62,6 +63,10 @@ public abstract class ViewGroup extends View implements ViewParent {
     public void removeAllViews() {
         Window.checkMutation();
         while (!children.isEmpty()) removeView(children.get(children.size() - 1));
+    }
+
+    @Override void validateLayout(int w, int h) {
+        for (View child : children) child.preflight(w, h);
     }
 
     @Override void update() {

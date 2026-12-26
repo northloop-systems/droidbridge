@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.res.Configuration;
 import android.view.Surface;
 import android.view.SurfaceView;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.FrameLayout;
 import ddb.assets.AssetBackend;
@@ -35,6 +36,22 @@ public final class WindowBoot {
         SurfaceView first = new SurfaceView(activity);
         root.addView(first);
         Surface old = first.getHolder().getSurface();
+        // The runtime's committed snapshot must not alias a mutable caller
+        // LayoutParams, including on a subsequent recursive resize.
+        ViewGroup.LayoutParams supplied = new ViewGroup.LayoutParams(-1, -1);
+        first.setLayoutParams(supplied);
+        supplied.width = 129;
+        window.ddbResize(30, 32);
+        if (first.getWidth() != 30 || first.getHeight() != 32 || old != first.getHolder().getSurface())
+            throw new AssertionError("caller mutation leaked into recursive resize");
+        try {
+            window.ddbResize(129, 12);
+            throw new AssertionError("oversize display accepted");
+        } catch (IllegalArgumentException expected) { }
+        if (root.getWidth() != 30 || first.getWidth() != 30
+            || activity.getResources().getDisplayMetrics().widthPixels != 30 || !old.isValid())
+            throw new AssertionError("rejected display mutated state");
+        window.ddbResize(24, 32);
         for (int i = 1; i < 16; i++) root.addView(new SurfaceView(activity));
         SurfaceView extra = new SurfaceView(activity);
         try {

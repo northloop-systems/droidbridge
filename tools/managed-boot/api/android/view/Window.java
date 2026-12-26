@@ -28,6 +28,7 @@ public final class Window {
         checkMutation();
         if (decor.getChildCount() == 1 && decor.getChildAt(0) == view) return;
         decor.validate(view);
+        view.preflight(decor.getWidth(), decor.getHeight());
         decor.removeAllViews();
         decor.addView(view);
     }
@@ -41,6 +42,9 @@ public final class Window {
 
     public void ddbResize(int width, int height) {
         checkMutation();
+        if (width < 1 || height < 1 || width > 128 || height > 128)
+            throw new IllegalArgumentException("display bounds");
+        decor.preflight(width, height);
         decor.getContext().getResources().ddbResize(width, height);
         if (decor.isAttachedToWindow()) decor.resize(width, height);
     }

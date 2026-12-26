@@ -10,6 +10,7 @@ public class SurfaceView extends View {
 
     public SurfaceView(Context owner) { super(owner); }
     public SurfaceHolder getHolder() { return holder; }
+    @Override void validateLayout(int w, int h) { holder.validateSize(w, h); }
     @Override void update() { holder.refresh(); }
     @Override void disconnect() { holder.destroy(); }
 
@@ -49,12 +50,19 @@ public class SurfaceView extends View {
 
         public void setSizeFromLayout() {
             Window.checkMutation();
+            if (getWidth() != 0 && getHeight() != 0) checkSize(getWidth(), getHeight());
             fixedWidth = fixedHeight = 0;
             refresh();
         }
 
         private void checkSize(int w, int h) {
             if (w < 1 || h < 1 || w > 128 || h > 128) throw new IllegalArgumentException("surface bounds");
+        }
+
+        void validateSize(int w, int h) {
+            int candidateWidth = fixedWidth == 0 ? w : fixedWidth;
+            int candidateHeight = fixedHeight == 0 ? h : fixedHeight;
+            if (candidateWidth != 0 && candidateHeight != 0) checkSize(candidateWidth, candidateHeight);
         }
 
         void refresh() {

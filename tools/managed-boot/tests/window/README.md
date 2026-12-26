@@ -20,7 +20,16 @@ the JVM. A generation is process-local and never recycled. Identity stays
 stable across geometry changes. The callback supplies RGBA_8888 and dimensions
 in pixels (1..128 per axis). A fixed buffer size does not change display size.
 The display uses mdpi, natural rotation and a 1:1 pixel/dp ratio. FrameLayout
-fills available space for both negative layout sizes. The legacy Canvas command
+fills available space for both supported negative layout sizes (MATCH_PARENT
+and WRAP_CONTENT). Explicit View dimensions are bounded to 0..128; zero
+creates no layout-sized Surface. LayoutParams width and height are copied
+on submission and retrieval in this bounded compatibility model, so the
+caller must submit edited parameters again. The full prospective subtree
+is checked before replacing sizes or display metrics. An invalid dimension
+leaves the committed values, Surface identity/frame, and callbacks unchanged.
+The signed contract covers a direct SurfaceView rejection, ancestor layout
+rejection, mutable input/retrieval alias isolation, and recursive window
+resize. The legacy Canvas command
 stream remains a separate fixed 32 by 24 fixture.
 
 JNI must retain the actual Surface reference, validate liveness and bind a

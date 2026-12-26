@@ -9,6 +9,7 @@ import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
 
 @SuppressWarnings("deprecation")
@@ -81,6 +82,28 @@ public final class WindowActivity extends Activity implements SurfaceHolder.Call
                 holder.setFixedSize(129, 1);
                 throw new AssertionError("oversize accepted");
             } catch (IllegalArgumentException expected) { }
+            // Rejected layout changes must leave the prior View dimensions,
+            // committed layout values, surface generation and callbacks intact.
+            String before = events;
+            ViewGroup.LayoutParams rejected = view.getLayoutParams();
+            rejected.width = 129;
+            rejected.height = 12;
+            try {
+                view.setLayoutParams(rejected);
+                throw new AssertionError("oversize view accepted");
+            } catch (IllegalArgumentException expected) { }
+            check(view.getWidth() == 32 && view.getHeight() == 24
+                && view.getLayoutParams().width == -1 && view.getLayoutParams().height == -1
+                && holder.getSurface() == current && current.isValid()
+                && holder.getSurfaceFrame().width() == 32 && holder.getSurfaceFrame().height() == 24
+                && events.equals(before));
+            try {
+                root.setLayoutParams(new ViewGroup.LayoutParams(16, 129));
+                throw new AssertionError("oversize parent accepted");
+            } catch (IllegalArgumentException expected) { }
+            check(root.getWidth() == 32 && root.getHeight() == 24
+                && view.getWidth() == 32 && view.getHeight() == 24
+                && holder.getSurface() == current && events.equals(before));
             holder.setFixedSize(16, 12);
             holder.setFixedSize(16, 12);
             holder.setSizeFromLayout();
