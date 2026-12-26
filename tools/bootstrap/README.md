@@ -62,7 +62,20 @@ before extraction. Only listed inputs enter the staging directory.
 
 Everything persistent goes under the ignored `target/bootstrap/` directory.
 The script serializes runs, reuses `downloads/` and Cargo's local cache,
-and rebuilds `install/` from verified inputs on each run. A successful run
+and rebuilds `install/` from verified inputs on each run. Existing cache paths
+must be real, owned directories/files, not symlinks or group/other writable.
+In particular, if an existing owned Cargo `target/` directory is group-writable,
+bootstrap refuses it rather than altering its permissions; if desired, the
+owner can remove group/other write permission explicitly (e.g. `chmod go-w target`).
+The cache lock is opened without truncation and existing download bytes are
+never trusted without the locked digest. Run the lightweight cache refusal
+tests without downloading any toolchain:
+
+```sh
+bash tools/bootstrap/tests/cache-safety.sh
+```
+
+ A successful run
 prints a new `result-*/` directory containing signed fixture APK, receipts,
 frames, audio and native readbacks. The test creates a fresh signing key,
 so signed APK bytes vary. The frame and audio checks are deterministic.
