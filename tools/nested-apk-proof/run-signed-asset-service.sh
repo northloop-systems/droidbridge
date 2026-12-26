@@ -24,7 +24,12 @@ compile_java -cp "$signer" -d "$stage/classes" \
     "$root"/runtime/android-package-assets/src/android/content/res/AssetManager.java
 rustc --crate-name ddb_asset_abi --crate-type rlib --edition 2021 -D warnings \
     "$root/compat/assets-abi/src/lib.rs" -o "$stage/libddb_asset_abi.rlib"
+case "${DDB_ASSET_INSTALLED_SCOPES:-0}" in
+    0) witness=native_pipe_witness.rs ;;
+    1) witness=native_scoped_witness.rs ;;
+    *) echo 'invalid native asset witness mode' >&2; exit 1 ;;
+esac
 rustc --edition 2021 -D warnings --extern ddb_asset_abi="$stage/libddb_asset_abi.rlib" \
-    "$here/tests/native_pipe_witness.rs" -o "$stage/native-witness"
+    "$here/tests/$witness" -o "$stage/native-witness"
 unshare -Urn -- python3 -I "$here/tests/signed_asset_service.py" \
     "$stage" "$reader" "$sdk/aapt2" "$signer" "$platform" "$stage/native-witness" "${DDB_ASSET_STREAM_CHARACTERIZE_ONLY:-0}"

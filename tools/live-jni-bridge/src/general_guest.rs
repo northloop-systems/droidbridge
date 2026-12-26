@@ -4,6 +4,8 @@ use super::{abi, Env, Handle, Native, NativeMethod, Vm, Invoke, OnLoadFn, emit, 
 use abi::general::{self as g, Plan, MAX_CLASSES, MAX_METHODS, MAX_CALLS};
 use core::{ffi::c_char, ptr::{self, null_mut}};
 
+mod arrays;
+
 #[repr(C)]
 struct State {
     prefix: Env,
@@ -26,6 +28,7 @@ struct State {
     utf8: [u8; g::MAX_UTF8 + 1],
     chars_borrowed: bool,
     utf_borrowed: bool,
+    arrays: arrays::Arrays,
     ready: bool,
     failed: bool,
 }
@@ -106,10 +109,19 @@ unsafe fn identity(state: &mut State, reference: Handle) -> Option<(u8, usize)> 
     if state.class_live && reference == ptr::addr_of_mut!(state.local_class_tokens[state.call]).cast() {
         return Some((2, method.owner));
     }
+    if state.arrays.live && reference == ptr::addr_of_mut!(state.arrays.output_token[state.call]).cast() {
+        return Some((1, 2));
+    }
+    if state.arrays.class_live && reference == ptr::addr_of_mut!(state.arrays.output_class_token[state.call]).cast() {
+        return Some((2, g::NO_OWNER + if state.arrays.output_kind == g::REF_BYTE_ARRAY { 2 } else { 3 }));
+    }
     if state.argument_class_live && reference == ptr::addr_of_mut!(state.argument_class_tokens[state.call]).cast() {
         return Some((2, match state.packet.kind {
             g::REF_STRING => g::NO_OWNER,
             g::REF_SURFACE => g::NO_OWNER + 1,
+            g::REF_BYTE_ARRAY => g::NO_OWNER + 2,
+            g::REF_INT_ARRAY => g::NO_OWNER + 3,
+            g::REF_ASSET => g::NO_OWNER + 4,
             _ => state.packet.owner,
         }));
     }
@@ -132,6 +144,11 @@ unsafe extern "system" fn object_class(env: *mut Env, object: Handle) -> Handle 
         state.class_live = true;
         return ptr::addr_of_mut!(state.local_class_tokens[state.call]).cast();
     }
+    if state.arrays.live && !state.arrays.class_live
+        && object == ptr::addr_of_mut!(state.arrays.output_token[state.call]).cast() {
+        state.arrays.class_live = true;
+        return ptr::addr_of_mut!(state.arrays.output_class_token[state.call]).cast();
+    }
     if state.argument_live && !state.argument_class_live
         && object == ptr::addr_of_mut!(state.argument_tokens[state.call]).cast() {
         state.argument_class_live = true;
@@ -152,6 +169,12 @@ unsafe extern "system" fn delete_local(env: *mut Env, reference: Handle) {
     if state.active_method.is_some() {
         if state.class_live && reference == ptr::addr_of_mut!(state.local_class_tokens[state.call]).cast() {
             state.class_live = false; return;
+        }
+        if state.arrays.class_live && reference == ptr::addr_of_mut!(state.arrays.output_class_token[state.call]).cast() {
+            state.arrays.class_live = false; return;
+        }
+        if state.arrays.live && reference == ptr::addr_of_mut!(state.arrays.output_token[state.call]).cast() {
+            state.arrays.live = false; return;
         }
         if state.argument_class_live && reference == ptr::addr_of_mut!(state.argument_class_tokens[state.call]).cast() {
             state.argument_class_live = false; return;
@@ -267,7 +290,7 @@ unsafe fn call(function: Handle, env: *mut Env, receiver: Handle, signature: usi
             18 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i32, i32)>(function)(env, receiver, value as i32, b as i32),
             19 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i64, i64)>(function)(env, receiver, value, b),
             20 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i64, i64, u8)>(function)(env, receiver, value, b, c as u8),
-            22 => return Some(i64::from(core::mem::transmute::<Handle,
+            22 | 29 => return Some(i64::from(core::mem::transmute::<Handle,
                 unsafe extern "system" fn(*mut Env, Handle, Handle) -> i32>(function)(env, receiver, reference))),
             _ => return None,
         }
@@ -309,13 +332,41 @@ unsafe fn surface_scope() -> Option<SurfaceScope> {
     Some(SurfaceScope { begin: core::mem::transmute(begin), end: core::mem::transmute(end) })
 }
 
-fn calls(env: *mut Env, scope: Option<&SurfaceScope>) -> Option<()> {
+struct AssetScope {
+    begin: unsafe extern "C" fn(Handle, Handle) -> i32,
+    end: unsafe extern "C" fn(Handle, Handle) -> i32,
+    finish: unsafe extern "C" fn() -> i32,
+}
+
+/// Start only the explicitly inherited authenticated native broker peer.
+/// No manager is bound to the app before a checked Java argument arrives.
+unsafe fn asset_scope() -> Option<AssetScope> {
+    let module = dlopen(b"/fixture/libandroid.so\0".as_ptr(), 2);
+    if module.is_null() { return None; }
+    let start = dlsym(module, b"ddb_installed_asset_session_start\0".as_ptr());
+    let begin = dlsym(module, b"ddb_installed_asset_scope_begin\0".as_ptr());
+    let end = dlsym(module, b"ddb_installed_asset_scope_end\0".as_ptr());
+    let finish = dlsym(module, b"ddb_installed_asset_session_end\0".as_ptr());
+    if [start, begin, end, finish].iter().any(|p| p.is_null()) { return None; }
+    let start: unsafe extern "C" fn() -> i32 = core::mem::transmute(start);
+    if start() != 0 { return None; }
+    Some(AssetScope { begin: core::mem::transmute(begin), end: core::mem::transmute(end), finish: core::mem::transmute(finish) })
+}
+
+fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope>) -> Option<()> {
     let mut call_index = 0;
+    let mut asset_calls = 0;
     loop {
         let mut buf = [0u8; 160];
         let len = read_name(&mut buf)?;
         let line = &buf[..len];
-        if line == b"END" { return (call_index > 0 && emit(b"GENERAL_END\n")).then_some(()); }
+        if line == b"END" {
+            if let Some(assets) = assets {
+                if asset_calls == 0 || unsafe { (assets.finish)() } != 0 { return None; }
+                if !emit(b"ASSET_END_ACK\n") { return None; }
+            }
+            return (call_index > 0 && emit(b"GENERAL_END\n")).then_some(());
+        }
         if call_index == MAX_CALLS { return None; }
         let mut fields = line.split(|&b| b == b' ');
         if fields.next()? != b"C" { return None; }
@@ -329,15 +380,37 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>) -> Option<()> {
                 || (packet.alias && (method.is_static || packet.owner != method.owner)) { return None; }
             state.packet = packet;
             if packet.kind == g::REF_STRING { string_payload(state)?; }
+            if matches!(packet.kind, g::REF_BYTE_ARRAY | g::REF_INT_ARRAY) { arrays::read_input(state)?; }
             state.call = call_index;
             state.active_method = Some(id);
             state.receiver_live = true;
-            state.argument_live = matches!(packet.kind, g::REF_STRING | g::REF_OBJECT | g::REF_SURFACE);
+            state.argument_live = matches!(packet.kind, g::REF_STRING | g::REF_OBJECT | g::REF_SURFACE | g::REF_BYTE_ARRAY | g::REF_INT_ARRAY | g::REF_ASSET);
             let receiver = ptr::addr_of_mut!(state.receiver_tokens[call_index]).cast();
             let reference = if state.argument_live { ptr::addr_of_mut!(state.argument_tokens[call_index]).cast() }
                 else { null_mut() };
             (state.native[id], receiver, method.signature, reference)
         };
+        if g::array_signature(signature).is_some() {
+            let result = unsafe {
+                match signature {
+                    23 | 24 => {
+                        core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, Handle)>(function)(env, receiver, reference);
+                        null_mut()
+                    },
+                    25 | 26 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle) -> Handle>(function)(env, receiver),
+                    27 | 28 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, Handle) -> Handle>(function)(env, receiver, reference),
+                    _ => return None,
+                }
+            };
+            // Receipt validates the actual returned local token before expiry.
+            unsafe { arrays::receipt(&mut *env.cast::<State>(), result, signature)?; }
+            let state = unsafe { &mut *env.cast::<State>() };
+            state.active_method = None; state.receiver_live = false; state.argument_live = false;
+            state.class_live = false; state.argument_class_live = false;
+            state.arrays.reset();
+            call_index += 1;
+            continue;
+        }
         let result = if packet.kind == g::REF_SURFACE {
             let scope = scope?;
             let [generation, width, height] = packet.args;
@@ -347,6 +420,13 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>) -> Option<()> {
             let result = unsafe { call(function, env, receiver, signature, packet, reference) };
             // End is mandatory even if the typed call reports a failure.
             if unsafe { (scope.end)(env.cast(), reference) } != 0 { return None; }
+            result?
+        } else if packet.kind == g::REF_ASSET {
+            let assets = assets?;
+            if unsafe { (assets.begin)(env.cast(), reference) } != 0 { return None; }
+            let result = unsafe { call(function, env, receiver, signature, packet, reference) };
+            if unsafe { (assets.end)(env.cast(), reference) } != 0 { return None; }
+            asset_calls += 1;
             result?
         } else {
             unsafe { call(function, env, receiver, signature, packet, reference)? }
@@ -370,12 +450,18 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>) -> Option<()> {
     }
 }
 
-pub(super) fn run(surface_mode: bool) -> i32 {
+pub(super) fn run(surface_mode: bool, asset_mode: bool) -> i32 {
     let Some(plan) = Plan::read(read_name) else { return 20; };
-    if plan.methods[..plan.method_count].iter().any(|method| method.signature == 22) != surface_mode { return 20; }
+    if plan.methods[..plan.method_count].iter().any(|method| method.signature == 22) != surface_mode
+        || plan.methods[..plan.method_count].iter().any(|method| method.signature == 29) != asset_mode
+        || surface_mode && asset_mode { return 20; }
     let scope = if surface_mode {
         let Some(scope) = (unsafe { surface_scope() }) else { return 26; };
         Some(scope)
+    } else { None };
+    let assets = if asset_mode {
+        let Some(assets) = (unsafe { asset_scope() }) else { return 27; };
+        Some(assets)
     } else { None };
     let functions = Native {
         reserved: [null_mut(); 4], get_version: Some(get_version), slot5: null_mut(),
@@ -384,9 +470,13 @@ pub(super) fn run(surface_mode: bool) -> i32 {
         slots25_30: [null_mut(); 6], get_object_class: Some(object_class), is_instance_of: None,
         get_method_id: None, slots34_35: [null_mut(); 2], call_object_method_a: None,
         slots37_50: [null_mut(); 14], call_int_method_a: None, slots52_53: [null_mut(); 2], call_long_method_a: None, slots55_112: [null_mut(); 58],
-        get_static_method_id: None, slots114_163: [null_mut(); 50], get_string_length: Some(string_length), get_string_chars: Some(string_chars), release_string_chars: Some(release_chars), slot167: null_mut(),
+        get_static_method_id: None, slots114_118: [null_mut(); 5], call_static_boolean_method_a: None, slots120_163: [null_mut(); 44], get_string_length: Some(string_length), get_string_chars: Some(string_chars), release_string_chars: Some(release_chars), slot167: null_mut(),
         get_string_utf_length: Some(string_utf_length), get_string_utf_chars: Some(string_utf_chars), release_string_utf_chars: Some(release_utf_chars),
-        get_array_length: None, slot172: null_mut(), get_object_array_element: None, slots174_214: [null_mut(); 41],
+        get_array_length: Some(arrays::length), slot172: null_mut(), get_object_array_element: None,
+        slots174_175: [null_mut(); 2], new_byte_array: Some(arrays::new_byte), slots177_178: [null_mut(); 2], new_int_array: Some(arrays::new_int),
+        slots180_199: [null_mut(); 20], get_byte_array_region: Some(arrays::get_byte_region), slots201_202: [null_mut(); 2],
+        get_int_array_region: Some(arrays::get_int_region), slots204_207: [null_mut(); 4], set_byte_array_region: Some(arrays::set_byte_region),
+        slots209_210: [null_mut(); 2], set_int_array_region: Some(arrays::set_int_region), slots212_214: [null_mut(); 3],
         register_natives: Some(register), unregister_natives: None, slots217_227: [null_mut(); 11],
         exception_check: None,
     };
@@ -395,7 +485,7 @@ pub(super) fn run(surface_mode: bool) -> i32 {
         argument_tokens: [0; MAX_CALLS], argument_class_tokens: [0; MAX_CALLS],
         local_class_tokens: [0; MAX_CALLS], active_method: None, call: 0, class_live: false,
         argument_class_live: false, receiver_live: false, argument_live: false, packet: g::Call::primitives([0; 3]),
-        utf16: [0; g::MAX_UTF16], utf8: [0; g::MAX_UTF8 + 1], chars_borrowed: false, utf_borrowed: false,
+        utf16: [0; g::MAX_UTF16], utf8: [0; g::MAX_UTF8 + 1], chars_borrowed: false, utf_borrowed: false, arrays: arrays::Arrays::new(),
         ready: false, failed: false };
     let env = ptr::addr_of_mut!(state.prefix);
     let invoke = Invoke { unused: [null_mut(); 6], get_env: Some(get_env) };
@@ -414,5 +504,5 @@ pub(super) fn run(surface_mode: bool) -> i32 {
     state.startup_live.fill(false);
     let mut ack = [0u8; 16];
     if !emit(b"GENERAL_READY\n") || read_name(&mut ack) != Some(5) || &ack[..5] != b"START" { return 24; }
-    if calls(env, scope.as_ref()).is_some() { 0 } else { 25 }
+    if calls(env, scope.as_ref(), assets.as_ref()).is_some() { 0 } else { 25 }
 }

@@ -12,7 +12,7 @@ public final class InstalledLauncher {
     private InstalledLauncher() { }
 
     public static void main(String[] args) throws Exception {
-        boolean general = args.length == 3 && ("--installed-general".equals(args[1]) || "--installed-general-surface".equals(args[1]));
+        boolean general = args.length == 3 && ("--installed-general".equals(args[1]) || "--installed-general-surface".equals(args[1]) || "--installed-general-assets".equals(args[1]));
         boolean normalLoad = general || (args.length == 3 && "--installed-native-load".equals(args[1]));
         boolean nativeMode = normalLoad || (args.length == 2 && "--installed-native".equals(args[1]));
         if (args.length != 1 && !nativeMode) throw new IllegalArgumentException("expected admitted package");

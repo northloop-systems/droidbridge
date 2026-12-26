@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Explicit installed Surface renderer registry. No audio/native assets activated.
+# Explicit installed Surface renderer registry. Native assets require a separate admitted JNI scope; no audio.
 set -euo pipefail
 umask 077
 [[ $# == 4 ]] || { echo 'Usage: build-installed-surface.sh RUSTC LLD BIONIC_ROOT NEW_OUT_DIR' >&2; exit 1; }
@@ -29,6 +29,9 @@ for component in native-window configuration; do
         "$repo/compat/$component/src/lib.rs" -o "$scratch/$component.o"
 done
 unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_installed_surface "$here/src/installed_surface.rs" -o "$scratch/surface.o"
+unshare -Urn -- "$rustc" --edition=2021 --target=aarch64-linux-android --crate-type staticlib \
+    --cfg installed_asset_lib -D warnings -C panic=abort -C relocation-model=pic -C opt-level=2 \
+    --crate-name ddb_installed_assets "$repo/compat/assets-abi/src/lib.rs" -o "$scratch/assets.a"
 # Keep legacy proof factory/readback internals hidden. Only the exact Android
 # API and the scoped private worker/EGL bridge symbols are available.
 python3 -I - "$repo" "$scratch/android.map" <<'PY'
@@ -41,11 +44,15 @@ for component in ("configuration", "native-window"):
         if not name.startswith("ddb_"): symbols.append(name)
 symbols.extend(("ANativeWindow_fromSurface","ddb_surface_scope_begin","ddb_surface_scope_end",
                 "ddb_surface_egl_acquire","ddb_surface_egl_release","ddb_surface_egl_post"))
-assert len(symbols) == len(set(symbols)) == 24
+assets = (repo/"tools/live-jni-bridge/src/installed_assets.exports").read_text().splitlines()
+assert len(assets) == 22 and all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) for name in assets)
+symbols.extend(assets)
+assert len(symbols) == len(set(symbols)) == 46
 out.write_text("{\n  global:\n" + "".join("    "+s+";\n" for s in sorted(symbols)) + "  local: *;\n};\n")
 PY
 unshare -Urn -- "$lld" "${shared[@]}" --version-script="$scratch/android.map" --soname libandroid.so \
-    -o "$out/libandroid.so" "$scratch/native-window.o" "$scratch/configuration.o" "$scratch/surface.o" "$bionic/lib64/bionic/libc.so"
+    -o "$out/libandroid.so" "$scratch/native-window.o" "$scratch/configuration.o" "$scratch/surface.o" \
+    --whole-archive "$scratch/assets.a" --no-whole-archive "$bionic/lib64/bionic/libc.so"
 gles="$repo/tools/gles-probe"
 unshare -Urn -- "$rustc" "${guest[@]}" --cfg installed_surface --crate-name ddb_egl_guest "$gles/src/egl_guest.rs" -o "$scratch/egl.o"
 unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_gles_guest "$gles/src/gles_guest.rs" -o "$scratch/gles.o"

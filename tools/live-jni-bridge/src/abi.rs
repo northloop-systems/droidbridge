@@ -48,7 +48,9 @@ pub struct Native {
     pub call_long_method_a: Option<unsafe extern "system" fn(*mut Env, Handle, Handle, *const c_void) -> i64>,
     pub slots55_112: [Handle; 58],
     pub get_static_method_id: Option<Method>,
-    pub slots114_163: [Handle; 50],
+    pub slots114_118: [Handle; 5],
+    pub call_static_boolean_method_a: Option<unsafe extern "system" fn(*mut Env, Handle, Handle, *const c_void) -> u8>,
+    pub slots120_163: [Handle; 44],
     pub get_string_length: Option<unsafe extern "system" fn(*mut Env, Handle) -> i32>,
     pub get_string_chars: Option<unsafe extern "system" fn(*mut Env, Handle, *mut u8) -> *const u16>,
     pub release_string_chars: Option<unsafe extern "system" fn(*mut Env, Handle, *const u16)>,
@@ -59,7 +61,19 @@ pub struct Native {
     pub get_array_length: Option<unsafe extern "system" fn(*mut Env, Handle) -> i32>,
     pub slot172: Handle,
     pub get_object_array_element: Option<unsafe extern "system" fn(*mut Env, Handle, i32) -> Handle>,
-    pub slots174_214: [Handle; 41],
+    pub slots174_175: [Handle; 2],
+    pub new_byte_array: Option<unsafe extern "system" fn(*mut Env, i32) -> Handle>,
+    pub slots177_178: [Handle; 2],
+    pub new_int_array: Option<unsafe extern "system" fn(*mut Env, i32) -> Handle>,
+    pub slots180_199: [Handle; 20],
+    pub get_byte_array_region: Option<unsafe extern "system" fn(*mut Env, Handle, i32, i32, *mut i8)>,
+    pub slots201_202: [Handle; 2],
+    pub get_int_array_region: Option<unsafe extern "system" fn(*mut Env, Handle, i32, i32, *mut i32)>,
+    pub slots204_207: [Handle; 4],
+    pub set_byte_array_region: Option<unsafe extern "system" fn(*mut Env, Handle, i32, i32, *const i8)>,
+    pub slots209_210: [Handle; 2],
+    pub set_int_array_region: Option<unsafe extern "system" fn(*mut Env, Handle, i32, i32, *const i32)>,
+    pub slots212_214: [Handle; 3],
     pub register_natives: Option<unsafe extern "system" fn(*mut Env, Handle, *const NativeMethod, i32) -> i32>,
     pub unregister_natives: Option<unsafe extern "system" fn(*mut Env, Handle) -> i32>,
     pub slots217_227: [Handle; 11],
@@ -87,6 +101,12 @@ const _: () = {
     assert!(offset_of!(Native, is_same_object) == 24 * SLOT);
     assert!(offset_of!(Native, get_array_length) == 171 * SLOT);
     assert!(offset_of!(Native, get_object_array_element) == 173 * SLOT);
+    assert!(offset_of!(Native, new_byte_array) == 176 * SLOT);
+    assert!(offset_of!(Native, new_int_array) == 179 * SLOT);
+    assert!(offset_of!(Native, get_byte_array_region) == 200 * SLOT);
+    assert!(offset_of!(Native, get_int_array_region) == 203 * SLOT);
+    assert!(offset_of!(Native, set_byte_array_region) == 208 * SLOT);
+    assert!(offset_of!(Native, set_int_array_region) == 211 * SLOT);
     assert!(offset_of!(Native, delete_local_ref) == 23 * SLOT);
     assert!(offset_of!(Native, get_object_class) == 31 * SLOT);
     assert!(offset_of!(Native, is_instance_of) == 32 * SLOT);
@@ -95,6 +115,7 @@ const _: () = {
     assert!(offset_of!(Native, call_int_method_a) == 51 * SLOT);
     assert!(offset_of!(Native, call_long_method_a) == 54 * SLOT);
     assert!(offset_of!(Native, get_static_method_id) == 113 * SLOT);
+    assert!(offset_of!(Native, call_static_boolean_method_a) == 119 * SLOT);
     assert!(offset_of!(Native, get_string_length) == 164 * SLOT);
     assert!(offset_of!(Native, get_string_chars) == 165 * SLOT);
     assert!(offset_of!(Native, release_string_chars) == 166 * SLOT);

@@ -5,11 +5,13 @@ normal=false
 general=false
 ndk=false
 payload=false
+arrays=false
 case "${1:-}" in
     --normal-load) normal=true; shift ;;
     --general) normal=true; general=true; shift ;;
     --ndk) normal=true; ndk=true; shift ;;
     --payload) normal=true; general=true; payload=true; shift ;;
+    --arrays) normal=true; general=true; arrays=true; shift ;;
 esac
 sdk=$(realpath "$1")
 platform=$(realpath "$2")
@@ -34,7 +36,12 @@ if [[ $normal == true ]]; then
     app_java=("$app_source/NativeActivity.java" "$app_source/NativeApplication.java")
     mode_flag=--installed-native-load
 fi
-if [[ $payload == true ]]; then
+if [[ $arrays == true ]]; then
+    app_source="$here/../external-arrays"
+    app_java=("$app_source/ArrayActivity.java" "$app_source/ArrayBridge.java" "$here/../normal-load/NativeApplication.java")
+    native_source="$app_source/native.rs"
+    mode_flag=--installed-general
+elif [[ $payload == true ]]; then
     app_source="$here/../external-payload"
     app_java=("$app_source/PayloadActivity.java" "$app_source/NativePayload.java" "$here/../normal-load/NativeApplication.java")
     native_source="$app_source/native.rs"
@@ -113,7 +120,7 @@ mode=("$mode_flag" libexternal_entry.so "$stage/runtime" "$qemu" "$cross" "$llvm
 if [[ $ndk == true ]]; then mode=(--ndk-scalar-v1 "$stage/ndk" 16777216 "${mode[@]}"); fi
 bash "$launch" "${mode[@]}" "${args[@]}" out "${members[@]}" 2>launch.stderr || { cat launch.stderr >&2; exit 1; }
 cat launch.stderr >&2
-python3 - "$normal" "$general" "$ndk" "$payload" <<'PY'
+python3 - "$normal" "$general" "$ndk" "$payload" "$arrays" <<'PY'
 from pathlib import Path
 import sys
 rgb = (134,35,48) if sys.argv[3] == "true" else (16,32,48)
@@ -127,6 +134,9 @@ if sys.argv[2] == "true":
 if sys.argv[4] == "true":
     expected = ["dev/ddb/external/" + x + ".class" for x in
         ("PayloadActivity", "PayloadActivity$1", "NativeApplication", "NativePayload")]
+if sys.argv[5] == "true":
+    expected = ["dev/ddb/external/" + x + ".class" for x in
+        ("ArrayActivity", "ArrayActivity$1", "NativeApplication", "ArrayBridge")]
 assert Path("out/classes.txt").read_text().splitlines() == sorted(expected)
 PY
 if bash "$launch" "${args[@]}" refused "${members[@]}" 2>refused.err; then exit 1; fi
@@ -155,7 +165,7 @@ PY2
     done
     echo 'Verified ordinary Application System.loadLibrary, Activity initializer native call, duplicate idempotence and invalid/missing load refusal.'
 fi
-if [[ $general == true && $payload != true ]]; then
+if [[ $general == true && $payload != true && $arrays != true ]]; then
     mkdir extra-classes extra-dex
     javac -source 8 -target 8 -Xlint:all,-options -Werror -cp "$platform" -d extra-classes "$app_source/Unregistered.java"
     cp input.jar extra.jar
@@ -195,6 +205,31 @@ PY2
         fi
     done
     echo 'Verified bounded real UTF16/MUTF8 JNI pointers, nullable strings, exact admitted object alias/different receiver, signed multiargument primitive extremes and unadmitted object/oversized String refusal.'
+fi
+if [[ $arrays == true ]]; then
+    for rejected in too-many-bytes too-many-ints region wrong-return; do
+        sed "s/android:value=\"normal\"/android:value=\"$rejected\"/" "$app_source/AndroidManifest.xml" > "$rejected.xml"
+        "$sdk/aapt2" link -I "$platform" --manifest "$rejected.xml" -o "$rejected.apk"
+        python3 -I - "$rejected.apk" <<'PY2'
+from zipfile import ZipFile
+import sys
+with ZipFile(sys.argv[1], "a") as archive:
+    archive.write("dex/classes.dex", "classes.dex")
+    archive.write("libexternal_entry.so", "lib/arm64-v8a/libexternal_entry.so")
+PY2
+        "${signer[@]}" sign --ks test.p12 --ks-pass pass:fixture --min-sdk-version 24 --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --out "$rejected.signed.apk" "$rejected.apk"
+        if bash "$launch" "${mode[@]}" "${args[@]}" "$rejected-out" "$rejected.signed.apk" unsigned-split.signed.apk 2>"$rejected.err"; then exit 1; fi
+        [[ ! -e "$rejected-out" ]]
+        # A rejection must come from native bridge admission, not a managed
+        # AssertionError after silently accepting the unsupported operation.
+        ! grep -Eq 'oversized byte array accepted|oversized int array accepted|out-of-range region accepted|wrong JNI array return accepted' "$rejected.err"
+        case "$rejected" in
+            too-many-bytes|too-many-ints) grep -Fq 'DDB unsupported JNI array argument: type, length, or region exceeds admitted bounds' "$rejected.err" ;;
+            region) grep -Fq 'DDB JNI array region refused: bounds or type' "$rejected.err" ;;
+            wrong-return) grep -Eq 'DDB JNI array return refused: (stale or wrong local array reference|wrong array type)' "$rejected.err" ;;
+        esac
+    done
+    echo 'Verified actual JNI byte/int array mutation and writeback, new/alias/null real reference returns, bounded input and invalid region/return refusal.'
 fi
 if [[ $ndk == true ]]; then
     grep -Fq '[DDB android log 4] DDB-external-ndk: native helper and configuration accepted' launch.stderr

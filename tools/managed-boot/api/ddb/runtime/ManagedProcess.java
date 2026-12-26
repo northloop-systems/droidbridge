@@ -26,6 +26,14 @@ import java.util.Objects;
 
 /** Owns one admitted package's main thread, asset lifetime and startup transactions. */
 final class ManagedProcess {
+    private static final ThreadLocal<AssetManager> CURRENT_ASSETS = new ThreadLocal<>();
+
+    // JNI calls this exact trusted type on the managed owner thread. Same
+    // Java class or a caller-supplied AssetBackend alone is not admission.
+    static boolean ddbIsCurrentAssetManager(AssetManager candidate) {
+        return candidate != null && candidate == CURRENT_ASSETS.get() && candidate.ddbIsOpen();
+    }
+
     private ManagedProcess() { }
 
     @FunctionalInterface
@@ -35,12 +43,14 @@ final class ManagedProcess {
 
     static String run(StartupProfile profile, ClassLoader loader, AssetBackend backend, ActivityRun entry)
             throws ReflectiveOperationException {
+        if (CURRENT_ASSETS.get() != null) throw new IllegalStateException("managed assets already owned");
         try (AssetManager assets = new AssetManager(backend);
              AppStorage storage = new AppStorage(profile.packageName)) {
             Objects.requireNonNull(entry, "activity runner");
             Looper.RuntimeMain main = Looper.prepareMainLooperForRuntime();
             Handler queue = new Handler(Looper.getMainLooper());
             Outcome result = new Outcome();
+            CURRENT_ASSETS.set(assets);
             try {
                 enqueue(queue, () -> {
                     final Activity activity;
@@ -64,6 +74,7 @@ final class ManagedProcess {
             } catch (StartupFailure failure) {
                 throw (ReflectiveOperationException) failure.getCause();
             } finally {
+                CURRENT_ASSETS.remove();
                 main.quit();
             }
             if (!result.completed) throw new IllegalStateException("managed Activity did not finish");

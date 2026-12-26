@@ -26,14 +26,30 @@ unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_installed_log "$here/src
 unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_installed_config "$repo/compat/configuration/src/lib.rs" -o "$scratch/config.o"
 unshare -Urn -- "$lld" "${shared[@]}" --version-script="$repo/tools/liblog-probe/src/exports.map" \
     --soname liblog.so -o "$out/liblog.so" "$scratch/log.o" "$bionic/lib64/bionic/libc.so"
-# Only AConfiguration has real supported scalar-session semantics. Do not
-# expose window, EGL, asset or audio APIs before their actual transport exists.
-unshare -Urn -- "$lld" "${shared[@]}" --version-script="$repo/tools/configuration-probe/src/exports.map" \
-    --soname libandroid.so -o "$out/libandroid.so" "$scratch/config.o"
+# AAsset symbols use the installed general worker's independently inherited
+# authenticated pipe and exact validated Java reference. Without that scope,
+# conversion returns NULL; older scalar calls cannot fabricate a manager.
+unshare -Urn -- "$rustc" --edition=2021 --target=aarch64-linux-android --crate-type staticlib \
+    --cfg installed_asset_lib -D warnings -C panic=abort -C relocation-model=pic -C opt-level=2 \
+    --crate-name ddb_installed_assets "$repo/compat/assets-abi/src/lib.rs" -o "$scratch/assets.a"
+python3 -I - "$repo" "$scratch/android.map" <<'PY2'
+from pathlib import Path
+import re, sys
+repo, out = map(Path, sys.argv[1:])
+configuration = re.findall(r"^\s+([A-Za-z][A-Za-z0-9_]*);$", (repo/"tools/configuration-probe/src/exports.map").read_text(), re.M)
+assets = (repo/"tools/live-jni-bridge/src/installed_assets.exports").read_text().splitlines()
+symbols = configuration + assets
+assert len(assets) == 22 and len(symbols) == len(set(symbols)) == 32
+assert all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) for name in symbols)
+out.write_text("{\n  global:\n" + "".join("    "+name+";\n" for name in sorted(symbols)) + "  local: *;\n};\n")
+PY2
+unshare -Urn -- "$lld" "${shared[@]}" --version-script="$scratch/android.map" \
+    --soname libandroid.so -o "$out/libandroid.so" "$scratch/config.o" \
+    --whole-archive "$scratch/assets.a" --no-whole-archive "$bionic/lib64/bionic/libc.so"
 for module in liblog.so libandroid.so; do
     readelf -h "$out/$module" | grep -E 'Machine:.*AArch64' >/dev/null
     readelf -d "$out/$module" | grep -F "Library soname: [$module]" >/dev/null
 done
 (cd "$out"; sha256sum -- libandroid.so liblog.so > ndk-scalar-v1.sha256)
 chmod 400 "$out/"{libandroid.so,liblog.so,ndk-scalar-v1.sha256}
-echo 'DDB installed scalar NDK registry built: liblog (bounded stderr), libandroid (AConfiguration only)'
+echo 'DDB installed scalar NDK registry built: liblog (bounded stderr), libandroid (AConfiguration and scoped installed AAsset)'

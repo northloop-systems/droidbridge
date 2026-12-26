@@ -4,13 +4,14 @@ pub const MAX_CLASSES: usize = 32;
 pub const MAX_METHODS: usize = 128;
 pub const MAX_CALLS: usize = 256;
 pub const MAX_PLAN_BYTES: usize = 32768;
-pub const SIGNATURES: [&[u8]; 23] = [
+pub const SIGNATURES: [&[u8]; 30] = [
     b"()V\0", b"()I\0", b"()J\0", b"()Z\0",
     b"(I)V\0", b"(I)I\0", b"(I)J\0", b"(I)Z\0",
     b"(J)V\0", b"(J)I\0", b"(J)J\0", b"(J)Z\0",
     b"(Z)V\0", b"(Z)I\0", b"(Z)J\0", b"(Z)Z\0",
     b"(Ljava/lang/String;)V\0", b"(ILjava/lang/String;J)V\0",
     b"(II)V\0", b"(JJ)V\0", b"(JJZ)V\0", b"(Ljava/lang/Object;)V\0", b"(Landroid/view/Surface;)I\0",
+    b"([B)V\0", b"([I)V\0", b"()[B\0", b"()[I\0", b"([B)[B\0", b"([I)[I\0", b"(Landroid/content/res/AssetManager;)I\0",
 ];
 
 #[derive(Clone, Copy)]
@@ -57,7 +58,7 @@ pub fn input_valid(signature: usize, value: i64) -> bool {
     }
 }
 pub fn result_valid(signature: usize, value: i64) -> bool {
-    if signature == 22 { return i32::try_from(value).is_ok(); }
+    if matches!(signature, 22 | 29) { return i32::try_from(value).is_ok(); }
     if signature >= 16 { return signature < SIGNATURES.len() && value == 0; }
     match signature % 4 {
         0 => value == 0,
@@ -76,6 +77,11 @@ pub const REF_NULL: usize = 1;
 pub const REF_STRING: usize = 2;
 pub const REF_OBJECT: usize = 3;
 pub const REF_SURFACE: usize = 4;
+pub const REF_BYTE_ARRAY: usize = 5;
+pub const REF_INT_ARRAY: usize = 6;
+pub const REF_ASSET: usize = 7;
+pub const MAX_ARRAY_VALUES: usize = 4096;
+pub const MAX_ARRAY_HEX: usize = 8192;
 pub const NO_OWNER: usize = MAX_CLASSES;
 
 #[derive(Clone, Copy)]
@@ -126,8 +132,81 @@ impl Call {
             22 => self.kind == REF_SURFACE && self.owner == NO_OWNER && !self.alias
                 && self.utf16 == 0 && self.utf8 == 0 && (1..=i32::MAX as i64).contains(&a)
                 && (1..=128).contains(&b) && (1..=128).contains(&c),
+            23 | 24 | 27 | 28 => {
+                let (input, _) = array_signature(signature).unwrap_or((0, 0));
+                (nullable && a == 0 && b == 0 && c == 0) ||
+                    (self.kind == input && self.owner == NO_OWNER && !self.alias
+                     && self.utf16 == 0 && self.utf8 == 0 && b == 0 && c == 0
+                     && usize::try_from(a).ok().and_then(|n| array_hex_len(input, n)).is_some())
+            },
+            25 | 26 => no_ref && a == 0 && b == 0 && c == 0,
+            29 => self.kind == REF_ASSET && self.owner == NO_OWNER && !self.alias
+                && self.utf16 == 0 && self.utf8 == 0 && a == 0 && b == 0 && c == 0,
             _ => false,
         }
+    }
+}
+
+/// Zero denotes no input/output array in this bounded JNI profile.
+pub fn array_signature(signature: usize) -> Option<(usize, usize)> {
+    Some(match signature {
+        23 => (REF_BYTE_ARRAY, 0), 24 => (REF_INT_ARRAY, 0),
+        25 => (0, REF_BYTE_ARRAY), 26 => (0, REF_INT_ARRAY),
+        27 => (REF_BYTE_ARRAY, REF_BYTE_ARRAY), 28 => (REF_INT_ARRAY, REF_INT_ARRAY),
+        _ => return None,
+    })
+}
+
+pub fn array_hex_len(kind: usize, length: usize) -> Option<usize> {
+    match kind {
+        REF_BYTE_ARRAY if length <= MAX_ARRAY_VALUES => Some(length * 2),
+        REF_INT_ARRAY if length <= MAX_ARRAY_VALUES / 4 => Some(length * 8),
+        _ => None,
+    }
+}
+
+pub const ARRAY_VOID: usize = 0;
+pub const ARRAY_NULL: usize = 1;
+pub const ARRAY_INPUT: usize = 2;
+pub const ARRAY_NEW_BYTE: usize = 3;
+pub const ARRAY_NEW_INT: usize = 4;
+
+#[derive(Clone, Copy)]
+pub struct ArrayReceipt {
+    pub kind: usize,
+    pub result_len: usize,
+    pub input_len: usize,
+}
+
+impl ArrayReceipt {
+    pub fn parse<'a>(mut fields: impl Iterator<Item=&'a [u8]>) -> Option<Self> {
+        let result = Self { kind: index(fields.next()?)?, result_len: index(fields.next()?)?, input_len: index(fields.next()?)? };
+        fields.next().is_none().then_some(result)
+    }
+    pub fn valid(self, signature: usize, packet: Call) -> bool {
+        let Some((input, output)) = array_signature(signature) else { return false; };
+        let length = if packet.kind == input && input != 0 { packet.args[0] as usize } else { 0 };
+        if self.input_len != length { return false; }
+        match self.kind {
+            ARRAY_VOID => output == 0 && self.result_len == 0,
+            ARRAY_NULL => output != 0 && self.result_len == 0,
+            ARRAY_INPUT => output != 0 && packet.kind == input && input == output && self.result_len == length,
+            ARRAY_NEW_BYTE => output == REF_BYTE_ARRAY && array_hex_len(output, self.result_len).is_some(),
+            ARRAY_NEW_INT => output == REF_INT_ARRAY && array_hex_len(output, self.result_len).is_some(),
+            _ => false,
+        }
+    }
+}
+
+pub fn array_value(kind: usize, bytes: &[u8]) -> Option<i32> {
+    match kind {
+        REF_BYTE_ARRAY => Some(i32::from(hex_byte(bytes)? as i8)),
+        REF_INT_ARRAY if bytes.len() == 8 => {
+            let mut raw = [0u8; 4];
+            for (i, pair) in bytes.chunks_exact(2).enumerate() { raw[i] = hex_byte(pair)?; }
+            Some(i32::from_be_bytes(raw))
+        }
+        _ => None,
     }
 }
 
