@@ -1,6 +1,7 @@
 """Bounded acquisition and no-clobber publication for the developer launcher."""
 import ctypes
 import os
+import re
 import shutil
 import stat
 import sys
@@ -27,14 +28,48 @@ def snapshot(source, destination):
                 out.write(chunk)
             os.fchmod(out.fileno(), 0o400)
 
-def publish(stage, destination):
+def surface_receipts(stage):
+    root = Path(stage)
+    raw = root / "native-frame"
+    # These files are private outputs owned by the trusted supervisor, never
+    # guest-controlled paths. Do not publish the managed Canvas as the frame.
+    geometry_file = raw / "surface.txt"
+    rgba_file = raw / "frame.rgba"
+    if (not geometry_file.is_file() or geometry_file.is_symlink() or geometry_file.stat().st_size > 64
+            or not rgba_file.is_file() or rgba_file.is_symlink() or rgba_file.stat().st_size > 128 * 128 * 4):
+        raise ValueError("missing or invalid native Surface receipt")
+    geometry = geometry_file.read_bytes()
+    match = re.fullmatch(rb"([1-9][0-9]{0,9}) ([1-9][0-9]{0,2}) ([1-9][0-9]{0,2})\n", geometry)
+    if not match:
+        raise ValueError("invalid native Surface geometry receipt")
+    generation, width, height = map(int, match.groups())
+    if not (generation <= 2147483647 and width <= 128 and height <= 128):
+        raise ValueError("native Surface geometry out of bounds")
+    rgba = rgba_file.read_bytes()
+    if len(rgba) != width * height * 4:
+        raise ValueError("native Surface pixel length disagrees with geometry")
+    rgb = bytes(channel for i in range(0, len(rgba), 4) for channel in rgba[i:i+3])
+    # Atomic publication writes the actual native frame and separate managed receipt.
+    (root / "frame.ppm").write_bytes(f"P6\n{width} {height}\n255\n".encode("ascii") + rgb)
+    return {
+        "frame.ppm": root / "frame.ppm",
+        "frame.rgba": rgba_file,
+        "surface.txt": geometry_file,
+        "canvas.commands": root / "frame.commands",
+        "classes.txt": root / "classes.txt",
+    }
+
+def publish(stage, destination, surface=False):
     target = Path(destination).absolute()
     # Only the newly owned sibling is ever removed. Rename atomically without
     # clobbering an existing output (even an empty directory or symlink).
     temporary = Path(tempfile.mkdtemp(prefix=".ddb-publish-", dir=target.parent))
     try:
-        for name in ("frame.ppm", "frame.commands", "classes.txt"):
-            with (temporary / name).open("xb") as out, (Path(stage) / name).open("rb") as src:
+        receipts = surface_receipts(stage) if surface else {
+            name: Path(stage) / name for name in ("frame.ppm", "frame.commands", "classes.txt")
+        }
+        for name, receipt in receipts.items():
+            with (temporary / name).open("xb") as out, receipt.open("rb") as src:
                 shutil.copyfileobj(src, out)
                 os.fchmod(out.fileno(), 0o600)
         rename = ctypes.CDLL(None, use_errno=True).renameat2
@@ -54,6 +89,8 @@ if __name__ == "__main__":
             snapshot(*args)
         elif operation == "publish":
             publish(*args)
+        elif operation == "publish-surface":
+            publish(*args, surface=True)
         else:
             raise ValueError("unknown launch file operation")
     except (OSError, ValueError) as error:

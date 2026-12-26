@@ -44,9 +44,15 @@ pub struct Native {
     pub call_object_method_a: Option<unsafe extern "system" fn(*mut Env, Handle, Handle, *const c_void) -> Handle>,
     pub slots37_50: [Handle; 14],
     pub call_int_method_a: Option<unsafe extern "system" fn(*mut Env, Handle, Handle, *const c_void) -> i32>,
-    pub slots52_112: [Handle; 61],
+    pub slots52_53: [Handle; 2],
+    pub call_long_method_a: Option<unsafe extern "system" fn(*mut Env, Handle, Handle, *const c_void) -> i64>,
+    pub slots55_112: [Handle; 58],
     pub get_static_method_id: Option<Method>,
-    pub slots114_167: [Handle; 54],
+    pub slots114_163: [Handle; 50],
+    pub get_string_length: Option<unsafe extern "system" fn(*mut Env, Handle) -> i32>,
+    pub get_string_chars: Option<unsafe extern "system" fn(*mut Env, Handle, *mut u8) -> *const u16>,
+    pub release_string_chars: Option<unsafe extern "system" fn(*mut Env, Handle, *const u16)>,
+    pub slot167: Handle,
     pub get_string_utf_length: Option<unsafe extern "system" fn(*mut Env, Handle) -> i32>,
     pub get_string_utf_chars: Option<unsafe extern "system" fn(*mut Env, Handle, *mut u8) -> *const c_char>,
     pub release_string_utf_chars: Option<unsafe extern "system" fn(*mut Env, Handle, *const c_char)>,
@@ -87,7 +93,11 @@ const _: () = {
     assert!(offset_of!(Native, call_object_method_a) == 36 * SLOT);
     assert!(offset_of!(Native, get_method_id) == 33 * SLOT);
     assert!(offset_of!(Native, call_int_method_a) == 51 * SLOT);
+    assert!(offset_of!(Native, call_long_method_a) == 54 * SLOT);
     assert!(offset_of!(Native, get_static_method_id) == 113 * SLOT);
+    assert!(offset_of!(Native, get_string_length) == 164 * SLOT);
+    assert!(offset_of!(Native, get_string_chars) == 165 * SLOT);
+    assert!(offset_of!(Native, release_string_chars) == 166 * SLOT);
     assert!(offset_of!(Native, get_string_utf_length) == 168 * SLOT);
     assert!(offset_of!(Native, get_string_utf_chars) == 169 * SLOT);
     assert!(offset_of!(Native, release_string_utf_chars) == 170 * SLOT);

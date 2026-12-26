@@ -328,3 +328,19 @@ pub unsafe extern "C" fn ddb_window_copy_posted(window: Window, dest: *mut u8, c
         bytes as i32
     })
 }
+
+/// Trusted runtime-only owner release. Unlike the public ABI this refuses
+/// to retire a locked surface or a surface with an outstanding caller/EGL
+/// reference. A failed scope is terminated rather than reusing its storage.
+#[no_mangle]
+pub extern "C" fn ddb_window_release_owner(window: Window) -> i32 {
+    with_state(|state| {
+        if !state.valid(window) || state.refs != 1 || state.locked {
+            return BUSY;
+        }
+        state.refs = 0;
+        state.posted = Geometry::EMPTY;
+        state.sequence = 0;
+        0
+    })
+}

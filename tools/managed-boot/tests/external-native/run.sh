@@ -4,10 +4,12 @@ umask 077
 normal=false
 general=false
 ndk=false
+payload=false
 case "${1:-}" in
     --normal-load) normal=true; shift ;;
     --general) normal=true; general=true; shift ;;
     --ndk) normal=true; ndk=true; shift ;;
+    --payload) normal=true; general=true; payload=true; shift ;;
 esac
 sdk=$(realpath "$1")
 platform=$(realpath "$2")
@@ -32,7 +34,12 @@ if [[ $normal == true ]]; then
     app_java=("$app_source/NativeActivity.java" "$app_source/NativeApplication.java")
     mode_flag=--installed-native-load
 fi
-if [[ $general == true ]]; then
+if [[ $payload == true ]]; then
+    app_source="$here/../external-payload"
+    app_java=("$app_source/PayloadActivity.java" "$app_source/NativePayload.java" "$here/../normal-load/NativeApplication.java")
+    native_source="$app_source/native.rs"
+    mode_flag=--installed-general
+elif [[ $general == true ]]; then
     app_source="$here/../external-general"
     app_java=("$app_source/GeneralActivity.java" "$app_source/NativeState.java" "$app_source/NativeRead.java" "$here/../normal-load/NativeApplication.java")
     native_source="$app_source/native.rs"
@@ -106,7 +113,7 @@ mode=("$mode_flag" libexternal_entry.so "$stage/runtime" "$qemu" "$cross" "$llvm
 if [[ $ndk == true ]]; then mode=(--ndk-scalar-v1 "$stage/ndk" 16777216 "${mode[@]}"); fi
 bash "$launch" "${mode[@]}" "${args[@]}" out "${members[@]}" 2>launch.stderr || { cat launch.stderr >&2; exit 1; }
 cat launch.stderr >&2
-python3 - "$normal" "$general" "$ndk" <<'PY'
+python3 - "$normal" "$general" "$ndk" "$payload" <<'PY'
 from pathlib import Path
 import sys
 rgb = (134,35,48) if sys.argv[3] == "true" else (16,32,48)
@@ -117,6 +124,9 @@ if sys.argv[1] == "true":
 if sys.argv[2] == "true":
     expected = ["dev/ddb/external/" + x + ".class" for x in
         ("GeneralActivity", "GeneralActivity$1", "NativeApplication", "NativeState", "NativeRead")]
+if sys.argv[4] == "true":
+    expected = ["dev/ddb/external/" + x + ".class" for x in
+        ("PayloadActivity", "PayloadActivity$1", "NativeApplication", "NativePayload")]
 assert Path("out/classes.txt").read_text().splitlines() == sorted(expected)
 PY
 if bash "$launch" "${args[@]}" refused "${members[@]}" 2>refused.err; then exit 1; fi
@@ -145,7 +155,7 @@ PY2
     done
     echo 'Verified ordinary Application System.loadLibrary, Activity initializer native call, duplicate idempotence and invalid/missing load refusal.'
 fi
-if [[ $general == true ]]; then
+if [[ $general == true && $payload != true ]]; then
     mkdir extra-classes extra-dex
     javac -source 8 -target 8 -Xlint:all,-options -Werror -cp "$platform" -d extra-classes "$app_source/Unregistered.java"
     cp input.jar extra.jar
@@ -163,6 +173,28 @@ PY2
     grep -Fq 'multi-class guest JNI_OnLoad registration not accepted' incomplete.err
     [[ ! -e incomplete-out ]]
     echo 'Verified signed DEX native declaration absent from actual JNI_OnLoad registration aborts before frame.'
+fi
+if [[ $payload == true ]]; then
+    for rejected in foreign oversize; do
+        sed "s/android:value=\"normal\"/android:value=\"$rejected\"/" "$app_source/AndroidManifest.xml" > "$rejected.xml"
+        "$sdk/aapt2" link -I "$platform" --manifest "$rejected.xml" -o "$rejected.apk"
+        python3 -I - "$rejected.apk" <<'PY2'
+from zipfile import ZipFile
+import sys
+with ZipFile(sys.argv[1], "a") as archive:
+    archive.write("dex/classes.dex", "classes.dex")
+    archive.write("libexternal_entry.so", "lib/arm64-v8a/libexternal_entry.so")
+PY2
+        "${signer[@]}" sign --ks test.p12 --ks-pass pass:fixture --min-sdk-version 24 --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --out "$rejected.signed.apk" "$rejected.apk"
+        if bash "$launch" "${mode[@]}" "${args[@]}" "$rejected-out" "$rejected.signed.apk" unsigned-split.signed.apk 2>"$rejected.err"; then exit 1; fi
+        [[ ! -e "$rejected-out" ]]
+        if [[ $rejected == foreign ]]; then
+            grep -Fq 'DDB unsupported JNI object argument: class is outside admitted declarations' "$rejected.err"
+        else
+            grep -Fq 'DDB unsupported JNI String argument: exceeds bounds or actual JNI conversion failed' "$rejected.err"
+        fi
+    done
+    echo 'Verified bounded real UTF16/MUTF8 JNI pointers, nullable strings, exact admitted object alias/different receiver, signed multiargument primitive extremes and unadmitted object/oversized String refusal.'
 fi
 if [[ $ndk == true ]]; then
     grep -Fq '[DDB android log 4] DDB-external-ndk: native helper and configuration accepted' launch.stderr

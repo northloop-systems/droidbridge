@@ -2,6 +2,8 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 static CURRENT: AtomicU32 = AtomicU32::new(0);
+#[cfg(installed_surface)]
+mod installed_window;
 #[no_mangle]
 pub extern "C" fn ddb_current() -> u32 {
     CURRENT.load(Ordering::Relaxed)
@@ -67,9 +69,15 @@ pub unsafe extern "C" fn eglChooseConfig(
     count: i32,
     found: *mut i32,
 ) -> u32 {
-    if display != DISPLAY || output.is_null() || found.is_null() || count != 1 || !attrs.is_null() {
+    if display != DISPLAY || output.is_null() || found.is_null() || count != 1 {
         return 0;
     }
+    #[cfg(not(installed_surface))]
+    if !attrs.is_null() { return 0; }
+    #[cfg(installed_surface)]
+    if !attrs.is_null() && (attrs.read() != 0x3033 || attrs.add(1).read() != 4
+        || attrs.add(2).read() != 0x3040 || attrs.add(3).read() != 0x40
+        || attrs.add(4).read() != 0x3038) { return 0; }
     if ddb_egl_wire(3, 0, 0, 0, 0) != 1 {
         return 0;
     }
@@ -78,6 +86,7 @@ pub unsafe extern "C" fn eglChooseConfig(
     1
 }
 
+#[cfg(not(installed_surface))]
 #[no_mangle]
 pub unsafe extern "C" fn eglCreatePbufferSurface(
     display: Token,
@@ -129,6 +138,7 @@ pub extern "C" fn eglMakeCurrent(display: Token, draw: Token, read: Token, conte
     }
 }
 
+#[cfg(not(installed_surface))]
 #[no_mangle]
 pub extern "C" fn eglSwapBuffers(display: Token, surface: Token) -> u32 {
     if display == DISPLAY && surface == SURFACE {
@@ -138,6 +148,7 @@ pub extern "C" fn eglSwapBuffers(display: Token, surface: Token) -> u32 {
     }
 }
 
+#[cfg(not(installed_surface))]
 #[no_mangle]
 pub extern "C" fn eglTerminate(display: Token) -> u32 {
     if display == DISPLAY {
@@ -149,6 +160,7 @@ pub extern "C" fn eglTerminate(display: Token) -> u32 {
 }
 
 // DDB's compatibility surface operations, separate from the public EGL ABI.
+#[cfg(not(installed_surface))]
 #[no_mangle]
 pub extern "C" fn ddb_surface_resize(width: u32, height: u32) -> u32 {
     ddb_egl_wire(13, width, height, 0, 0)

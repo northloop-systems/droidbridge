@@ -25,6 +25,12 @@ public final class WindowBoot {
         ManagedProcess.run(profile, WindowBoot.class.getClassLoader(), empty, WindowBoot::exercise);
     }
 
+    private static void assertGeometry(Surface surface, int width, int height) {
+        long expected = ((long) surface.getGenerationId() << 16) | ((long) width << 8) | height;
+        if (!surface.isValid() || surface.ddbGeometrySnapshot() != expected)
+            throw new AssertionError("live Surface geometry snapshot");
+    }
+
     private static String exercise(Activity activity) {
         Window window = activity.getWindow();
         FrameLayout root = new FrameLayout(activity);
@@ -36,6 +42,7 @@ public final class WindowBoot {
         SurfaceView first = new SurfaceView(activity);
         root.addView(first);
         Surface old = first.getHolder().getSurface();
+        assertGeometry(old, 24, 32);
         // The runtime's committed snapshot must not alias a mutable caller
         // LayoutParams, including on a subsequent recursive resize.
         ViewGroup.LayoutParams supplied = new ViewGroup.LayoutParams(-1, -1);
@@ -44,6 +51,7 @@ public final class WindowBoot {
         window.ddbResize(30, 32);
         if (first.getWidth() != 30 || first.getHeight() != 32 || old != first.getHolder().getSurface())
             throw new AssertionError("caller mutation leaked into recursive resize");
+        assertGeometry(old, 30, 32);
         try {
             window.ddbResize(129, 12);
             throw new AssertionError("oversize display accepted");
@@ -51,7 +59,9 @@ public final class WindowBoot {
         if (root.getWidth() != 30 || first.getWidth() != 30
             || activity.getResources().getDisplayMetrics().widthPixels != 30 || !old.isValid())
             throw new AssertionError("rejected display mutated state");
+        assertGeometry(old, 30, 32);
         window.ddbResize(24, 32);
+        assertGeometry(old, 24, 32);
         for (int i = 1; i < 16; i++) root.addView(new SurfaceView(activity));
         SurfaceView extra = new SurfaceView(activity);
         try {
@@ -62,8 +72,9 @@ public final class WindowBoot {
         }
         root.removeView(first);
         root.addView(first);
-        if (old.isValid() || old.getGenerationId() == first.getHolder().getSurface().getGenerationId())
+        if (old.isValid() || old.ddbGeometrySnapshot() != 0 || old.getGenerationId() == first.getHolder().getSurface().getGenerationId())
             throw new AssertionError("generation reuse");
+        assertGeometry(first.getHolder().getSurface(), 24, 32);
 
         boolean[] rejected = {false};
         Thread worker = new Thread(() -> {
@@ -83,7 +94,10 @@ public final class WindowBoot {
         window.setContentView(extra);
         if (first.getHolder().getSurface().isValid() || !extra.getHolder().getSurface().isValid())
             throw new AssertionError("content replacement");
+        Surface replacement = extra.getHolder().getSurface();
+        assertGeometry(replacement, 24, 32);
         window.ddbHide();
+        if (replacement.ddbGeometrySnapshot() != 0) throw new AssertionError("hidden surface remains live");
         window.ddbResize(32, 24);
         return activity.ddbDriveInteraction();
     }

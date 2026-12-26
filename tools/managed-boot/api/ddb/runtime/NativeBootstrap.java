@@ -48,7 +48,7 @@ final class NativeBootstrap {
             String[] fields = line.split("\t", -1);
             if (fields.length != 4 || !fields[0].matches("[A-Za-z_$][A-Za-z0-9_$]*(/[A-Za-z_$][A-Za-z0-9_$]*)+")
                     || fields[0].length() > 240 || !fields[1].matches("[A-Za-z_$][A-Za-z0-9_$]{0,63}")
-                    || !fields[2].matches("\\([IJZ]?\\)[VIJZ]") || !fields[3].matches("[SI]")) {
+                    || !supportedDescriptor(fields[2]) || !fields[3].matches("[SI]")) {
                 throw new IllegalArgumentException("unsupported native declaration inventory entry");
             }
             names.add(fields[0]);
@@ -67,9 +67,11 @@ final class NativeBootstrap {
                 int flags = method.getModifiers();
                 if (!Modifier.isNative(flags)) continue;
                 Class<?>[] args = method.getParameterTypes();
-                if (args.length > 1) throw new IllegalArgumentException("unsupported JNI argument list");
-                String signature = "(" + (args.length == 0 ? "" : primitive(args[0], false))
-                        + ")" + primitive(method.getReturnType(), true);
+                if (args.length > 3) throw new IllegalArgumentException("unsupported JNI argument list");
+                StringBuilder descriptor = new StringBuilder("(");
+                for (Class<?> arg : args) descriptor.append(typeDescriptor(arg, false));
+                String signature = descriptor.append(')').append(typeDescriptor(method.getReturnType(), true)).toString();
+                if (!supportedDescriptor(signature)) throw new IllegalArgumentException("unsupported JNI signature: " + signature);
                 actual.add(owner + "\t" + method.getName() + "\t" + signature + "\t"
                         + (Modifier.isStatic(flags) ? "S" : "I"));
             }
@@ -87,11 +89,25 @@ final class NativeBootstrap {
             throw new IllegalStateException("admitted multi-class native registration failed");
     }
 
-    private static String primitive(Class<?> type, boolean allowVoid) {
+    private static boolean supportedDescriptor(String signature) {
+        if (signature.matches("\\([IJZ]?\\)[VIJZ]")) return true;
+        switch (signature) {
+            case "(Ljava/lang/String;)V": case "(ILjava/lang/String;J)V":
+            case "(II)V": case "(JJ)V": case "(JJZ)V": case "(Ljava/lang/Object;)V":
+            case "(Landroid/view/Surface;)I":
+                return true;
+            default: return false;
+        }
+    }
+
+    private static String typeDescriptor(Class<?> type, boolean result) {
         if (type == int.class) return "I";
         if (type == long.class) return "J";
         if (type == boolean.class) return "Z";
-        if (allowVoid && type == void.class) return "V";
+        if (result && type == void.class) return "V";
+        if (!result && type == String.class) return "Ljava/lang/String;";
+        if (!result && type == Object.class) return "Ljava/lang/Object;";
+        if (!result && type == android.view.Surface.class) return "Landroid/view/Surface;";
         throw new IllegalArgumentException("unsupported JNI primitive type: " + type.getName());
     }
 

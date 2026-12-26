@@ -77,9 +77,11 @@ public class SurfaceView extends View {
             if (active && !surface.isValid()) destroy();
             if (active && width == w && height == h) return;
             if (!active) {
-                surface = Surface.acquire();
+                surface = Surface.acquire(w, h);
                 creating = true;
                 active = true;
+            } else {
+                surface.resize(w, h);
             }
             width = w;
             height = h;

@@ -1,0 +1,98 @@
+//! Explicit installed-Surface EGL adapter. A real managed receipt backs the
+//! guest ANativeWindow; the host uses Mesa offscreen EGL to render it.
+use super::{ddb_egl_wire, read, write, Token, DISPLAY, CONFIG, SURFACE, CURRENT};
+use core::{ptr, sync::atomic::{AtomicU32, AtomicUsize, Ordering}};
+
+extern "C" {
+    fn ddb_surface_egl_acquire(window: Token, out: *mut u32) -> i32;
+    fn ddb_surface_egl_release(window: Token);
+    fn ddb_surface_egl_post(window: Token, pixels: *mut u8, length: usize) -> i32;
+}
+
+static WINDOW: AtomicUsize = AtomicUsize::new(0);
+static GENERATION: AtomicU32 = AtomicU32::new(0);
+static WIDTH: AtomicU32 = AtomicU32::new(0);
+static HEIGHT: AtomicU32 = AtomicU32::new(0);
+static PRESENTED: AtomicU32 = AtomicU32::new(0);
+
+unsafe fn transfer(mut data: *mut u8, mut length: usize, send: bool) -> bool {
+    while length != 0 {
+        let n = if send { write(1, data, length) } else { read(0, data, length) };
+        if n <= 0 || n as usize > length { return false; }
+        data = data.add(n as usize);
+        length -= n as usize;
+    }
+    true
+}
+
+/// # Safety
+/// attrs, if not null, must point to a valid EGL attribute list.
+#[no_mangle]
+pub unsafe extern "C" fn eglCreateWindowSurface(
+    display: Token, config: Token, window: Token, attrs: *const i32,
+) -> Token {
+    if display != DISPLAY || config != CONFIG || window.is_null()
+        || (!attrs.is_null() && attrs.read() != 0x3038)
+        || WINDOW.load(Ordering::Relaxed) != 0 {
+        return ptr::null_mut();
+    }
+    let mut geometry = [0u32; 3];
+    if ddb_surface_egl_acquire(window, geometry.as_mut_ptr()) != 0 { return ptr::null_mut(); }
+    let [generation, width, height] = geometry;
+    if generation == 0 || !(1..=128).contains(&width) || !(1..=128).contains(&height)
+        || ddb_egl_wire(4, width, height, generation, 0) != 1 {
+        ddb_surface_egl_release(window);
+        return ptr::null_mut();
+    }
+    WINDOW.store(window.addr(), Ordering::Relaxed);
+    GENERATION.store(generation, Ordering::Relaxed);
+    WIDTH.store(width, Ordering::Relaxed);
+    HEIGHT.store(height, Ordering::Relaxed);
+    PRESENTED.store(0, Ordering::Relaxed);
+    SURFACE
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn eglSwapBuffers(display: Token, surface: Token) -> u32 {
+    let window = WINDOW.load(Ordering::Relaxed);
+    let generation = GENERATION.load(Ordering::Relaxed);
+    let width = WIDTH.load(Ordering::Relaxed);
+    let height = HEIGHT.load(Ordering::Relaxed);
+    if display != DISPLAY || surface != SURFACE || window == 0 || generation == 0
+        || CURRENT.load(Ordering::Relaxed) == 0 || PRESENTED.load(Ordering::Relaxed) != 0
+        || !(1..=128).contains(&width) || !(1..=128).contains(&height) {
+        return 0;
+    }
+    let length = (width * height * 4) as usize;
+    let mut pixels = [0u8; 128 * 128 * 4];
+    if ddb_egl_wire(10, 0, 0, 0, 0) != 1
+        || !transfer(pixels.as_mut_ptr(), length, false)
+        || ddb_surface_egl_post(ptr::without_provenance_mut(window), pixels.as_mut_ptr(), length) != 0 {
+        return 0;
+    }
+    let header = [14u32, generation, width, height, length as u32, 0];
+    let mut ack = 0u32;
+    if !transfer(header.as_ptr() as *mut u8, 24, true)
+        || !transfer(pixels.as_mut_ptr(), length, true)
+        || !transfer((&mut ack as *mut u32).cast(), 4, false) || ack != 1 {
+        return 0;
+    }
+    PRESENTED.store(1, Ordering::Relaxed);
+    1
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn eglTerminate(display: Token) -> u32 {
+    let window = WINDOW.swap(0, Ordering::Relaxed);
+    if display != DISPLAY || window == 0 {
+        if window != 0 { WINDOW.store(window, Ordering::Relaxed); }
+        return 0;
+    }
+    CURRENT.store(0, Ordering::Relaxed);
+    GENERATION.store(0, Ordering::Relaxed);
+    WIDTH.store(0, Ordering::Relaxed);
+    HEIGHT.store(0, Ordering::Relaxed);
+    let ok = ddb_egl_wire(11, 0, 0, 0, 0);
+    ddb_surface_egl_release(ptr::without_provenance_mut(window));
+    ok
+}

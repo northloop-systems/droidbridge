@@ -77,17 +77,19 @@ struct Graphics {
     context: Egl,
     pipeline: pipeline::Pipeline,
     size: (usize, usize),
+    managed_generation: Option<u32>,
 }
 
 impl Graphics {
-    fn new() -> Self {
+    fn new(size: (usize, usize), managed_generation: Option<u32>) -> Self {
         Self {
             display: ptr::null_mut(),
             config: ptr::null_mut(),
             surface: ptr::null_mut(),
             context: ptr::null_mut(),
             pipeline: Default::default(),
-            size: (WIDTH, HEIGHT),
+            size,
+            managed_generation,
         }
     }
 
@@ -160,8 +162,9 @@ impl Graphics {
                 )?;
             }
             4 => {
-                if args[0] != WIDTH as u32 || args[1] != HEIGHT as u32 {
-                    return Err("invalid authored pbuffer dimensions".into());
+                if args[0] != self.size.0 as u32 || args[1] != self.size.1 as u32
+                    || args[2] != self.managed_generation.unwrap_or(0) {
+                    return Err("invalid managed Surface generation or size".into());
                 }
                 let attrs = [0x3057, args[0] as Int, 0x3056, args[1] as Int, NONE];
                 self.surface = eglCreatePbufferSurface(self.display, self.config, attrs.as_ptr());
@@ -250,11 +253,24 @@ impl Drop for Graphics {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut in_stream = io::stdin().lock();
     let mut out = io::stdout().lock();
-    let mut gl = Graphics::new();
     let mut request = [0u8; 24];
     let mode: Vec<_> = std::env::args().skip(1).collect();
+    let (size, managed_generation) = match mode.as_slice() {
+        [mode, generation, width, height] if mode == "--installed-window" => {
+            let generation = generation.parse::<u32>()?;
+            let width = width.parse::<usize>()?;
+            let height = height.parse::<usize>()?;
+            if generation == 0 || !(1..=128).contains(&width) || !(1..=128).contains(&height) {
+                return Err("invalid trusted installed Surface parameters".into());
+            }
+            ((width, height), Some(generation))
+        }
+        _ => ((WIDTH, HEIGHT), None),
+    };
+    let mut gl = Graphics::new(size, managed_generation);
     let protocol: &[u32] = match mode.as_slice() {
         [] => &[1, 2, 3, 4, 5, 6, 10, 11],
+        [mode, _, _, _] if mode == "--installed-window" => &[1, 2, 3, 4, 5, 6, 10, 11],
         [arg] if arg == "--interaction" => &[
             1, 2, 3, 4, 5, 6,  // Create one context and initial surface.
             10, // Resume and first present.
@@ -287,6 +303,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("out-of-sequence graphics request".into());
         }
         let nargs = match expected {
+            4 if managed_generation.is_some() => 3,
             4 | 13 => 2,
             _ => 0,
         };

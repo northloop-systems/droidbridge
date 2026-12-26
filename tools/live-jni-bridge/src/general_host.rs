@@ -1,5 +1,5 @@
 //! Real HotSpot JNI binding of the admitted multi-class primitive plan.
-use super::{abi, Env, Handle, NativeMethod, BOOT_OWNER, INSTALLED_MODE, FINISHED, enter, jni_name, no_exception, read_line, request};
+use super::{abi, Env, Handle, NativeMethod, LocalRef, BOOT_OWNER, INSTALLED_MODE, FINISHED, enter, jni_name, no_exception, read_line, request};
 use abi::general::{self as g, Plan, MAX_CLASSES, MAX_PLAN_BYTES};
 use std::{cell::RefCell, io::{self, Write}, ptr, sync::atomic::Ordering, thread};
 
@@ -39,7 +39,64 @@ pub(super) unsafe fn release_if_present(env: *mut Env) -> Option<()> {
     })
 }
 
-unsafe fn invoke(env: *mut Env, receiver: Handle, id: usize, value: i64) -> i64 {
+/// Copy actual JNI-managed representations into a bounded owned transport
+/// buffer, releasing the JVM's borrowed pointers inside this native call.
+unsafe fn string_data(env: *mut Env, reference: Handle) -> Option<(Vec<u16>, Vec<u8>)> {
+    let table = abi::table(env)?;
+    let actual = table.get_object_class?(env, reference);
+    if actual.is_null() { return None; }
+    let actual = LocalRef { table, env, reference: actual };
+    let expected = table.find_class?(env, b"java/lang/String\0".as_ptr().cast());
+    if expected.is_null() { return None; }
+    let expected = LocalRef { table, env, reference: expected };
+    if !no_exception(table, env) || table.is_same_object?(env, actual.reference, expected.reference) == 0 {
+        return None;
+    }
+    let length = usize::try_from(table.get_string_length?(env, reference)).ok()?;
+    if length > g::MAX_UTF16 || !no_exception(table, env) { return None; }
+    let release = table.release_string_chars?;
+    let units = table.get_string_chars?(env, reference, ptr::null_mut());
+    if units.is_null() { return None; }
+    let utf16 = std::slice::from_raw_parts(units, length).to_vec();
+    release(env, reference, units);
+    if !no_exception(table, env) { return None; }
+    let length = usize::try_from(table.get_string_utf_length?(env, reference)).ok()?;
+    if length > g::MAX_UTF8 || !no_exception(table, env) { return None; }
+    let release = table.release_string_utf_chars?;
+    let bytes = table.get_string_utf_chars?(env, reference, ptr::null_mut());
+    if bytes.is_null() { return None; }
+    let utf8 = std::slice::from_raw_parts(bytes.cast::<u8>(), length).to_vec();
+    release(env, reference, bytes);
+    if utf8.contains(&0) || !no_exception(table, env) { return None; }
+    Some((utf16, utf8))
+}
+
+/// Read the actual final managed Surface object, not app-supplied size or
+/// generation integers. Geometry is a coherent one-shot runtime snapshot.
+unsafe fn surface_snapshot(env: *mut Env, reference: Handle) -> Option<[i64; 3]> {
+    if reference.is_null() { return None; }
+    let table = abi::table(env)?;
+    let actual = table.get_object_class?(env, reference);
+    if actual.is_null() { return None; }
+    let actual = LocalRef { table, env, reference: actual };
+    let expected = table.find_class?(env, b"android/view/Surface\0".as_ptr().cast());
+    if expected.is_null() { return None; }
+    let expected = LocalRef { table, env, reference: expected };
+    if !no_exception(table, env) || table.is_same_object?(env, actual.reference, expected.reference) == 0 {
+        return None;
+    }
+    let method = table.get_method_id?(env, expected.reference, b"ddbGeometrySnapshot\0".as_ptr().cast(), b"()J\0".as_ptr().cast());
+    if method.is_null() || !no_exception(table, env) { return None; }
+    let packed = table.call_long_method_a?(env, reference, method, ptr::null());
+    if !no_exception(table, env) || packed <= 0 { return None; }
+    let (generation, width, height) = (packed >> 16, (packed >> 8) & 255, packed & 255);
+    if !(1..=i32::MAX as i64).contains(&generation) || !(1..=128).contains(&width) || !(1..=128).contains(&height) {
+        return None;
+    }
+    Some([generation, width, height])
+}
+
+unsafe fn invoke(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3], reference: Option<Handle>) -> i64 {
     let outcome = enter(|| SESSION.with(|slot| {
         if BOOT_OWNER.get() != Some(&thread::current().id()) || FINISHED.load(Ordering::Acquire) || receiver.is_null() {
             return None;
@@ -51,7 +108,7 @@ unsafe fn invoke(env: *mut Env, receiver: Handle, id: usize, value: i64) -> i64 
         let class = session.classes[method.owner];
         let table = abi::table(env)?;
         let same = table.is_same_object?;
-        if !no_exception(table, env) || !g::input_valid(method.signature, value) { return None; }
+        if !no_exception(table, env) { return None; }
         // Static receiver must be the actual declaring jclass. Instance
         // receiver must be a live object of exactly that admitted class.
         // Subclass dispatch is deliberately not implemented in this profile.
@@ -65,65 +122,143 @@ unsafe fn invoke(env: *mut Env, receiver: Handle, id: usize, value: i64) -> i64 
             equal
         };
         if !matches || !no_exception(table, env) { return None; }
+        let mut packet = g::Call::primitives(args);
+        let mut string = None;
+        if let Some(reference) = reference {
+            match method.signature {
+                16 | 17 => if reference.is_null() { packet.kind = g::REF_NULL; } else {
+                    let Some(data) = string_data(env, reference) else {
+                        eprintln!("DDB unsupported JNI String argument: exceeds bounds or actual JNI conversion failed");
+                        return None;
+                    };
+                    packet.kind = g::REF_STRING;
+                    packet.utf16 = data.0.len();
+                    packet.utf8 = data.1.len();
+                    string = Some(data);
+                },
+                21 => if reference.is_null() { packet.kind = g::REF_NULL; } else {
+                    let actual = table.get_object_class?(env, reference);
+                    if actual.is_null() { return None; }
+                    let actual = LocalRef { table, env, reference: actual };
+                    if !no_exception(table, env) { return None; }
+                    let Some(owner) = (0..session.plan.class_count)
+                        .find(|&owner| same(env, actual.reference, session.classes[owner]) != 0) else {
+                        eprintln!("DDB unsupported JNI object argument: class is outside admitted declarations");
+                        return None;
+                    };
+                    packet.owner = owner;
+                    packet.kind = g::REF_OBJECT;
+                    packet.alias = !method.is_static && same(env, receiver, reference) != 0;
+                },
+                22 => {
+                    let Some(snapshot) = surface_snapshot(env, reference) else {
+                        eprintln!("DDB unsupported JNI Surface argument: invalid managed Surface identity or geometry");
+                        return None;
+                    };
+                    packet.kind = g::REF_SURFACE;
+                    packet.args = snapshot;
+                },
+                _ => return None,
+            }
+        }
+        if !packet.valid(method.signature, session.plan.class_count) || !no_exception(table, env) { return None; }
         let mut reader = io::stdin().lock();
         let mut writer = io::stdout().lock();
-        request(&mut writer, &format!("JVM_GENERAL_CALL {id} {value}")).ok()?;
+        let [a,b,c] = packet.args;
+        writeln!(writer, "JVM_GENERAL_CALL {id} {a} {b} {c} {} {} {} {} {}",
+            packet.kind, packet.owner, u8::from(packet.alias), packet.utf16, packet.utf8).ok()?;
+        if let Some((units, bytes)) = string {
+            for unit in units { write!(writer, "{unit:04x}").ok()?; }
+            writer.write_all(b"\n").ok()?;
+            for byte in bytes { write!(writer, "{byte:02x}").ok()?; }
+            writer.write_all(b"\n").ok()?;
+        }
+        writer.flush().ok()?;
         let response = read_line(&mut reader).ok()?;
         let result = response.strip_prefix("GENERAL_RETURN ")?.parse::<i64>().ok()?;
+        // A concurrent release/geometry change during the scoped native
+        // call invalidates any staged frame, even if the guest completed.
+        if packet.kind == g::REF_SURFACE && surface_snapshot(env, reference?) != Some(packet.args) {
+            eprintln!("DDB managed Surface changed or retired during native presentation");
+            return None;
+        }
         g::result_valid(method.signature, result).then_some(result)
     }));
-    outcome.flatten().unwrap_or_else(|| std::process::abort())
+    outcome.flatten().unwrap_or_else(|| {
+        eprintln!("DDB native call refused: scoped JNI argument, receiver, or guest execution failed");
+        std::process::abort()
+    })
 }
 
 // Descriptor-correct static/instance JNI trampolines. Each method has its
 // own const ID even when different classes declare the exact same signature.
 unsafe extern "system" fn call_nv<const ID: usize>(env: *mut Env, receiver: Handle) {
-    let _ = invoke(env, receiver, ID, 0);
+    let _ = invoke(env, receiver, ID, [0, 0, 0], None);
 }
 unsafe extern "system" fn call_ni<const ID: usize>(env: *mut Env, receiver: Handle) -> i32 {
-    invoke(env, receiver, ID, 0) as i32
+    invoke(env, receiver, ID, [0, 0, 0], None) as i32
 }
 unsafe extern "system" fn call_nj<const ID: usize>(env: *mut Env, receiver: Handle) -> i64 {
-    invoke(env, receiver, ID, 0)
+    invoke(env, receiver, ID, [0, 0, 0], None)
 }
 unsafe extern "system" fn call_nz<const ID: usize>(env: *mut Env, receiver: Handle) -> u8 {
-    invoke(env, receiver, ID, 0) as u8
+    invoke(env, receiver, ID, [0, 0, 0], None) as u8
 }
 unsafe extern "system" fn call_iv<const ID: usize>(env: *mut Env, receiver: Handle, value: i32) {
-    let _ = invoke(env, receiver, ID, i64::from(value));
+    let _ = invoke(env, receiver, ID, [i64::from(value), 0, 0], None);
 }
 unsafe extern "system" fn call_ii<const ID: usize>(env: *mut Env, receiver: Handle, value: i32) -> i32 {
-    invoke(env, receiver, ID, i64::from(value)) as i32
+    invoke(env, receiver, ID, [i64::from(value), 0, 0], None) as i32
 }
 unsafe extern "system" fn call_ij<const ID: usize>(env: *mut Env, receiver: Handle, value: i32) -> i64 {
-    invoke(env, receiver, ID, i64::from(value))
+    invoke(env, receiver, ID, [i64::from(value), 0, 0], None)
 }
 unsafe extern "system" fn call_iz<const ID: usize>(env: *mut Env, receiver: Handle, value: i32) -> u8 {
-    invoke(env, receiver, ID, i64::from(value)) as u8
+    invoke(env, receiver, ID, [i64::from(value), 0, 0], None) as u8
 }
 unsafe extern "system" fn call_jv<const ID: usize>(env: *mut Env, receiver: Handle, value: i64) {
-    let _ = invoke(env, receiver, ID, value);
+    let _ = invoke(env, receiver, ID, [value, 0, 0], None);
 }
 unsafe extern "system" fn call_ji<const ID: usize>(env: *mut Env, receiver: Handle, value: i64) -> i32 {
-    invoke(env, receiver, ID, value) as i32
+    invoke(env, receiver, ID, [value, 0, 0], None) as i32
 }
 unsafe extern "system" fn call_jj<const ID: usize>(env: *mut Env, receiver: Handle, value: i64) -> i64 {
-    invoke(env, receiver, ID, value)
+    invoke(env, receiver, ID, [value, 0, 0], None)
 }
 unsafe extern "system" fn call_jz<const ID: usize>(env: *mut Env, receiver: Handle, value: i64) -> u8 {
-    invoke(env, receiver, ID, value) as u8
+    invoke(env, receiver, ID, [value, 0, 0], None) as u8
 }
 unsafe extern "system" fn call_zv<const ID: usize>(env: *mut Env, receiver: Handle, value: u8) {
-    let _ = invoke(env, receiver, ID, i64::from(value));
+    let _ = invoke(env, receiver, ID, [i64::from(value), 0, 0], None);
 }
 unsafe extern "system" fn call_zi<const ID: usize>(env: *mut Env, receiver: Handle, value: u8) -> i32 {
-    invoke(env, receiver, ID, i64::from(value)) as i32
+    invoke(env, receiver, ID, [i64::from(value), 0, 0], None) as i32
 }
 unsafe extern "system" fn call_zj<const ID: usize>(env: *mut Env, receiver: Handle, value: u8) -> i64 {
-    invoke(env, receiver, ID, i64::from(value))
+    invoke(env, receiver, ID, [i64::from(value), 0, 0], None)
 }
 unsafe extern "system" fn call_zz<const ID: usize>(env: *mut Env, receiver: Handle, value: u8) -> u8 {
-    invoke(env, receiver, ID, i64::from(value)) as u8
+    invoke(env, receiver, ID, [i64::from(value), 0, 0], None) as u8
+}
+
+unsafe extern "system" fn call_string<const ID: usize>(env: *mut Env, receiver: Handle, string: Handle) {
+    let _ = invoke(env, receiver, ID, [0, 0, 0], Some(string));
+}
+unsafe extern "system" fn call_isj<const ID: usize>(env: *mut Env, receiver: Handle, a: i32, string: Handle, b: i64) {
+    let _ = invoke(env, receiver, ID, [i64::from(a), b, 0], Some(string));
+}
+unsafe extern "system" fn call_two_int<const ID: usize>(env: *mut Env, receiver: Handle, a: i32, b: i32) {
+    let _ = invoke(env, receiver, ID, [i64::from(a), i64::from(b), 0], None);
+}
+unsafe extern "system" fn call_two_long<const ID: usize>(env: *mut Env, receiver: Handle, a: i64, b: i64) {
+    let _ = invoke(env, receiver, ID, [a, b, 0], None);
+}
+unsafe extern "system" fn call_jjz<const ID: usize>(env: *mut Env, receiver: Handle, a: i64, b: i64, c: u8) {
+    let _ = invoke(env, receiver, ID, [a, b, i64::from(c)], None);
+}
+
+unsafe extern "system" fn call_surface<const ID: usize>(env: *mut Env, receiver: Handle, surface: Handle) -> i32 {
+    invoke(env, receiver, ID, [0, 0, 0], Some(surface)) as i32
 }
 
 fn trampoline(signature: usize, id: usize) -> Option<Handle> {
@@ -167,6 +302,12 @@ fn trampoline(signature: usize, id: usize) -> Option<Handle> {
         13 => slots!(call_zi),
         14 => slots!(call_zj),
         15 => slots!(call_zz),
+        16 | 21 => slots!(call_string), // jstring and jobject share the JNI handle ABI.
+        17 => slots!(call_isj),
+        18 => slots!(call_two_int),
+        19 => slots!(call_two_long),
+        20 => slots!(call_jjz),
+        22 => slots!(call_surface),
         _ => None,
     }
 }
