@@ -49,7 +49,8 @@ a DDB runtime dependency.
 
 The [synthetic CPU translation proof](tools/translation-probe/) exercises a real
 AArch64 ELF call via QEMU Linux user-mode. It verified a JNI-shaped function call
-and its linked dependency, not Java/JNI runtime behavior, Bionic, or a running
-Android app. The first game milestone is still offline Among Us practice with
+and its linked dependency. A separate [JNI callback fixture](tools/jni-probe/)
+verifies a non-null environment calls the Rust GetVersion slot. Neither test
+proves a Java VM, a host-to-guest trampoline, Bionic, or a running Android app. The first game milestone is still offline Among Us practice with
 all original splits after Android compatibility and resource isolation are
 verified. Do not commit game binaries, proprietary assets, or account data.

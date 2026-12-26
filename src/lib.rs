@@ -1,4 +1,5 @@
 mod archive;
+pub mod jni;
 pub mod translation;
 
 use std::{
