@@ -1,4 +1,5 @@
 mod archive;
+pub mod translation;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -8,11 +9,7 @@ use std::{
     path::Path,
 };
 
-use archive::{Archive, Entry, MAX_INNER_READ, MAX_PACKAGE_BYTES, MAX_PACKAGE_READ};
-
-pub const DROIDUIN_VERSION: &str = "0.4.2";
-pub const DROIDUIN_SOURCE: &str = "0864e706308514430bcc1f1e632c313cb1fef3bc";
-pub const ARM64_COMPONENT: &str = "0.4.9+digitalis.8d41ecf7";
+use archive::{Archive, Entry, MAX_INNER_READ, MAX_PACKAGE_READ};
 
 const MAX_INNER_APKS: usize = 48;
 const MAX_INNER_APK: u64 = 64 * 1024 * 1024;
@@ -72,12 +69,17 @@ pub struct Report {
     native_count: usize,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuntimeRequirement {
+    NativeX86_64,
+    Translate(translation::TranslationTarget),
+    ManagedAndroid,
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub enum Plan {
-    NativeX86_64,
-    Arm64Bridge,
-    ManagedOnly,
-    ReviewRequired(&'static str),
+    Candidate(RuntimeRequirement),
+    ReviewRequired(RuntimeRequirement),
     Refused(&'static str),
 }
 
@@ -226,45 +228,10 @@ pub fn inspect(path: &Path) -> io::Result<Report> {
     Ok(report)
 }
 
-fn required_component_file(root: &Path, relative: &str, abi: Abi, shared_only: bool) -> io::Result<()> {
-    let mut path = root.to_path_buf();
-    let mut parts = relative.split('/').peekable();
-    while let Some(part) = parts.next() {
-        path.push(part);
-        if parts.peek().is_some() && !std::fs::symlink_metadata(&path)?.is_dir() {
-            return Err(invalid("component parent is not a real directory"));
-        }
-    }
-    let mut file = open_regular(&path)?;
-    let len = file.metadata()?.len();
-    if !(64..=MAX_PACKAGE_BYTES).contains(&len) {
-        return Err(invalid("component file size outside supported bounds"));
-    }
-    let mut elf = [0; 64];
-    file.read_exact(&mut elf)?;
-    if !supported_elf(&elf, abi, shared_only) {
-        return Err(invalid(format!("invalid component ELF: {relative}")));
-    }
-    Ok(())
-}
-
-/// Checks the layout of a locally supplied, versioned Droiduin bridge component, not its
-/// identity, integrity, permissions, usability or install state. No host code is loaded.
-pub fn check_component_layout(root: &Path) -> io::Result<()> {
-    if root.file_name().and_then(|s| s.to_str()) != Some(ARM64_COMPONENT)
-        || !std::fs::symlink_metadata(root)?.is_dir()
-    {
-        return Err(invalid(format!("expected a real {ARM64_COMPONENT} component directory")));
-    }
-    required_component_file(root, "lib/libdroiduin_arm64_bridge.so", Abi::X86_64, true)?;
-    required_component_file(root, "lib/libberberis_arm64.so", Abi::X86_64, true)?;
-    required_component_file(root, "system/bin/arm64/linker64", Abi::Arm64, false)?;
-    Ok(())
-}
-
-/// A non-executing recommendation for the pinned x86_64 Linux adapter. A successful plan is
-/// not proof of native library dependency closure, safe origin, or APK/game compatibility.
-pub fn plan(report: &Report, component_layout_present: bool) -> Plan {
+/// Reports what an x86_64 Linux Android runtime would need for the observed
+/// native libraries. Reporting a requirement does not certify a runtime, dependency
+/// closure, APK origin, or app compatibility.
+pub fn plan(report: &Report) -> Plan {
     if report.skipped_required {
         return Plan::Refused("a base or recognized ABI split exceeds the inspection budget");
     }
@@ -273,7 +240,7 @@ pub fn plan(report: &Report, component_layout_present: bool) -> Plan {
     }
     if report.libraries.is_empty() {
         return if report.has_dex && report.deferred_apks.is_empty() {
-            Plan::ManagedOnly
+            Plan::Candidate(RuntimeRequirement::ManagedAndroid)
         } else {
             Plan::Refused("no supported native or fully inspected managed code was found")
         };
@@ -281,16 +248,16 @@ pub fn plan(report: &Report, component_layout_present: bool) -> Plan {
     let covers_all = |abi: Abi| {
         report.libraries.get(&abi).is_some_and(|set| report.libraries.values().all(|v| v.is_subset(set)))
     };
-    let complete = report.deferred_apks.is_empty();
-    if covers_all(Abi::X86_64) {
-        if complete { Plan::NativeX86_64 } else { Plan::ReviewRequired("native x86_64") }
+    let requirement = if covers_all(Abi::X86_64) {
+        RuntimeRequirement::NativeX86_64
     } else if covers_all(Abi::Arm64) {
-        if component_layout_present {
-            if complete { Plan::Arm64Bridge } else { Plan::ReviewRequired("ARM64 through Droiduin/Digitalis") }
-        } else {
-            Plan::Refused("ARM64 needs a locally supplied Droiduin bridge component")
-        }
+        RuntimeRequirement::Translate(translation::X86_64_TO_ARM64)
     } else {
-        Plan::Refused("no supported ABI covers the observed native library names")
+        return Plan::Refused("no supported ABI covers the observed native library names");
+    };
+    if report.deferred_apks.is_empty() {
+        Plan::Candidate(requirement)
+    } else {
+        Plan::ReviewRequired(requirement)
     }
 }
