@@ -12,10 +12,20 @@ struct State {
     class_tokens: [u8; MAX_CLASSES],
     startup_live: [bool; MAX_CLASSES],
     receiver_tokens: [u8; MAX_CALLS],
+    argument_tokens: [u8; MAX_CALLS],
+    argument_class_tokens: [u8; MAX_CALLS],
     local_class_tokens: [u8; MAX_CALLS],
     active_method: Option<usize>,
     call: usize,
     class_live: bool,
+    argument_class_live: bool,
+    receiver_live: bool,
+    argument_live: bool,
+    packet: g::Call,
+    utf16: [u16; g::MAX_UTF16],
+    utf8: [u8; g::MAX_UTF8 + 1],
+    chars_borrowed: bool,
+    utf_borrowed: bool,
     ready: bool,
     failed: bool,
 }
@@ -80,30 +90,155 @@ unsafe extern "system" fn register(
     else { state.failed = true; -1 }
 }
 
+/// Class identity is grounded by the host's exact class checks, never by
+/// an address from the JVM. Instance and argument local tokens are separate
+/// even when they denote the same real Java object.
+unsafe fn identity(state: &mut State, reference: Handle) -> Option<(u8, usize)> {
+    if reference.is_null() { return Some((0, 0)); }
+    if !state.ready { return class_owner(state, reference).map(|owner| (2, owner)); }
+    let method = state.plan.methods[state.active_method?];
+    if state.receiver_live && reference == ptr::addr_of_mut!(state.receiver_tokens[state.call]).cast() {
+        return Some(if method.is_static { (2, method.owner) } else { (1, 0) });
+    }
+    if state.argument_live && reference == ptr::addr_of_mut!(state.argument_tokens[state.call]).cast() {
+        return Some((1, if state.packet.alias { 0 } else { 1 }));
+    }
+    if state.class_live && reference == ptr::addr_of_mut!(state.local_class_tokens[state.call]).cast() {
+        return Some((2, method.owner));
+    }
+    if state.argument_class_live && reference == ptr::addr_of_mut!(state.argument_class_tokens[state.call]).cast() {
+        return Some((2, match state.packet.kind {
+            g::REF_STRING => g::NO_OWNER,
+            g::REF_SURFACE => g::NO_OWNER + 1,
+            _ => state.packet.owner,
+        }));
+    }
+    None
+}
+
+unsafe extern "system" fn same_object(env: *mut Env, a: Handle, b: Handle) -> u8 {
+    let state = &mut *env.cast::<State>();
+    match (identity(state, a), identity(state, b)) {
+        (Some(a), Some(b)) => u8::from(a == b),
+        _ => { state.failed = true; 0 },
+    }
+}
+
 unsafe extern "system" fn object_class(env: *mut Env, object: Handle) -> Handle {
     let state = &mut *env.cast::<State>();
     let Some(method) = state.active_method else { state.failed = true; return null_mut(); };
-    if state.plan.methods[method].is_static || state.class_live
-        || object != ptr::addr_of_mut!(state.receiver_tokens[state.call]).cast() {
-        state.failed = true;
-        return null_mut();
+    if !state.plan.methods[method].is_static && state.receiver_live && !state.class_live
+        && object == ptr::addr_of_mut!(state.receiver_tokens[state.call]).cast() {
+        state.class_live = true;
+        return ptr::addr_of_mut!(state.local_class_tokens[state.call]).cast();
     }
-    // The supervisor only dispatches once the real HotSpot receiver's exact
-    // class has been checked. This local token represents that class, not a
-    // native address of any JVM object.
-    state.class_live = true;
-    ptr::addr_of_mut!(state.local_class_tokens[state.call]).cast()
+    if state.argument_live && !state.argument_class_live
+        && object == ptr::addr_of_mut!(state.argument_tokens[state.call]).cast() {
+        state.argument_class_live = true;
+        return ptr::addr_of_mut!(state.argument_class_tokens[state.call]).cast();
+    }
+    state.failed = true;
+    null_mut()
 }
 
 unsafe extern "system" fn delete_local(env: *mut Env, reference: Handle) {
     let state = &mut *env.cast::<State>();
+    if reference.is_null() { return; }
     if !state.ready {
         if let Some(owner) = class_owner(state, reference) { state.startup_live[owner] = false; }
         else { state.failed = true; }
-    } else if state.active_method.is_some() && state.class_live
-        && reference == ptr::addr_of_mut!(state.local_class_tokens[state.call]).cast() {
-        state.class_live = false;
-    } else { state.failed = true; }
+        return;
+    }
+    if state.active_method.is_some() {
+        if state.class_live && reference == ptr::addr_of_mut!(state.local_class_tokens[state.call]).cast() {
+            state.class_live = false; return;
+        }
+        if state.argument_class_live && reference == ptr::addr_of_mut!(state.argument_class_tokens[state.call]).cast() {
+            state.argument_class_live = false; return;
+        }
+        if state.receiver_live && reference == ptr::addr_of_mut!(state.receiver_tokens[state.call]).cast() {
+            state.receiver_live = false; return;
+        }
+        if state.argument_live && reference == ptr::addr_of_mut!(state.argument_tokens[state.call]).cast()
+            && !state.chars_borrowed && !state.utf_borrowed {
+            state.argument_live = false; return;
+        }
+    }
+    state.failed = true;
+}
+
+unsafe fn string_valid(state: &mut State, string: Handle) -> bool {
+    if state.active_method.is_some() && state.packet.kind == g::REF_STRING && state.argument_live
+        && string == ptr::addr_of_mut!(state.argument_tokens[state.call]).cast() {
+        true
+    } else { state.failed = true; false }
+}
+
+unsafe extern "system" fn string_length(env: *mut Env, string: Handle) -> i32 {
+    let state = &mut *env.cast::<State>();
+    if string_valid(state, string) { state.packet.utf16 as i32 } else { -1 }
+}
+unsafe extern "system" fn string_utf_length(env: *mut Env, string: Handle) -> i32 {
+    let state = &mut *env.cast::<State>();
+    if string_valid(state, string) { state.packet.utf8 as i32 } else { -1 }
+}
+unsafe extern "system" fn string_chars(env: *mut Env, string: Handle, copy: *mut u8) -> *const u16 {
+    let state = &mut *env.cast::<State>();
+    if !string_valid(state, string) || state.chars_borrowed { state.failed = true; return ptr::null(); }
+    state.chars_borrowed = true;
+    if !copy.is_null() { copy.write(1); }
+    state.utf16.as_ptr()
+}
+unsafe extern "system" fn string_utf_chars(env: *mut Env, string: Handle, copy: *mut u8) -> *const c_char {
+    let state = &mut *env.cast::<State>();
+    if !string_valid(state, string) || state.utf_borrowed { state.failed = true; return ptr::null(); }
+    state.utf_borrowed = true;
+    if !copy.is_null() { copy.write(1); }
+    state.utf8.as_ptr().cast()
+}
+unsafe extern "system" fn release_chars(env: *mut Env, string: Handle, chars: *const u16) {
+    let state = &mut *env.cast::<State>();
+    if !string_valid(state, string) || !state.chars_borrowed || chars != state.utf16.as_ptr() {
+        state.failed = true; return;
+    }
+    state.chars_borrowed = false;
+}
+unsafe extern "system" fn release_utf_chars(env: *mut Env, string: Handle, chars: *const c_char) {
+    let state = &mut *env.cast::<State>();
+    if !string_valid(state, string) || !state.utf_borrowed || chars != state.utf8.as_ptr().cast() {
+        state.failed = true; return;
+    }
+    state.utf_borrowed = false;
+}
+
+fn string_payload(state: &mut State) -> Option<()> {
+    let mut hex = [0u8; g::MAX_HEX + 1];
+    let len = read_name(&mut hex)?;
+    if len != state.packet.utf16 * 4 { return None; }
+    for (i, pair) in hex[..len].chunks_exact(4).enumerate() {
+        state.utf16[i] = (u16::from(g::hex_byte(&pair[..2])?) << 8) | u16::from(g::hex_byte(&pair[2..])?);
+    }
+    let len = read_name(&mut hex)?;
+    if len != state.packet.utf8 * 2 { return None; }
+    for (i, pair) in hex[..len].chunks_exact(2).enumerate() {
+        state.utf8[i] = g::hex_byte(pair)?;
+    }
+    state.utf8[state.packet.utf8] = 0;
+    // Modified UTF-8 encodes UTF-16 code units individually (including
+    // NUL and surrogate halves). Compare both real JVM representations.
+    let mut pos = 0;
+    for &unit in &state.utf16[..state.packet.utf16] {
+        let mut bytes = [0u8; 3];
+        let n = match unit {
+            1..=0x7f => { bytes[0] = unit as u8; 1 },
+            0..=0x7ff => { bytes[0] = 0xc0 | (unit >> 6) as u8; bytes[1] = 0x80 | (unit & 63) as u8; 2 },
+            _ => { bytes[0] = 0xe0 | (unit >> 12) as u8; bytes[1] = 0x80 | ((unit >> 6) & 63) as u8;
+                bytes[2] = 0x80 | (unit & 63) as u8; 3 },
+        };
+        if pos + n > state.packet.utf8 || state.utf8[pos..pos+n] != bytes[..n] { return None; }
+        pos += n;
+    }
+    (pos == state.packet.utf8).then_some(())
 }
 
 fn write_result(value: i64) -> bool {
@@ -123,7 +258,21 @@ fn write_result(value: i64) -> bool {
 
 /// The type of every invocation is selected from the same validated
 /// descriptor as registration and comes from the actual ARM64 callback.
-unsafe fn call(function: Handle, env: *mut Env, receiver: Handle, signature: usize, value: i64) -> Option<i64> {
+unsafe fn call(function: Handle, env: *mut Env, receiver: Handle, signature: usize, packet: g::Call, reference: Handle) -> Option<i64> {
+    let [value, b, c] = packet.args;
+    if signature >= 16 {
+        match signature {
+            16 | 21 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, Handle)>(function)(env, receiver, reference),
+            17 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i32, Handle, i64)>(function)(env, receiver, value as i32, reference, b),
+            18 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i32, i32)>(function)(env, receiver, value as i32, b as i32),
+            19 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i64, i64)>(function)(env, receiver, value, b),
+            20 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i64, i64, u8)>(function)(env, receiver, value, b, c as u8),
+            22 => return Some(i64::from(core::mem::transmute::<Handle,
+                unsafe extern "system" fn(*mut Env, Handle, Handle) -> i32>(function)(env, receiver, reference))),
+            _ => return None,
+        }
+        return Some(0);
+    }
     macro_rules! dispatch {
         ($($types:ty),* ; $($args:expr),*) => {{
             match signature % 4 {
@@ -144,10 +293,26 @@ unsafe fn call(function: Handle, env: *mut Env, receiver: Handle, signature: usi
     })
 }
 
-fn calls(env: *mut Env) -> Option<()> {
+/// Trusted NDK shim capability scoped to the exact current Java Surface
+/// witness. The scope implementation owns the real guest-side backing.
+struct SurfaceScope {
+    begin: unsafe extern "C" fn(Handle, Handle, u32, i32, i32) -> i32,
+    end: unsafe extern "C" fn(Handle, Handle) -> i32,
+}
+
+unsafe fn surface_scope() -> Option<SurfaceScope> {
+    let module = dlopen(b"/fixture/libandroid.so\0".as_ptr(), 2);
+    if module.is_null() { return None; }
+    let begin = dlsym(module, b"ddb_surface_scope_begin\0".as_ptr());
+    let end = dlsym(module, b"ddb_surface_scope_end\0".as_ptr());
+    if begin.is_null() || end.is_null() { return None; }
+    Some(SurfaceScope { begin: core::mem::transmute(begin), end: core::mem::transmute(end) })
+}
+
+fn calls(env: *mut Env, scope: Option<&SurfaceScope>) -> Option<()> {
     let mut call_index = 0;
     loop {
-        let mut buf = [0u8; 80];
+        let mut buf = [0u8; 160];
         let len = read_name(&mut buf)?;
         let line = &buf[..len];
         if line == b"END" { return (call_index > 0 && emit(b"GENERAL_END\n")).then_some(()); }
@@ -155,50 +320,82 @@ fn calls(env: *mut Env) -> Option<()> {
         let mut fields = line.split(|&b| b == b' ');
         if fields.next()? != b"C" { return None; }
         let id = g::index(fields.next()?)?;
-        let input = g::integer(fields.next()?)?;
-        if fields.next().is_some() { return None; }
-        let (function, receiver, signature) = unsafe {
+        let packet = g::Call::parse(fields)?;
+        let (function, receiver, signature, reference) = unsafe {
             let state = &mut *env.cast::<State>();
             if id >= state.plan.method_count || state.native[id].is_null() || state.failed { return None; }
             let method = state.plan.methods[id];
-            if !g::input_valid(method.signature, input) { return None; }
+            if !packet.valid(method.signature, state.plan.class_count)
+                || (packet.alias && (method.is_static || packet.owner != method.owner)) { return None; }
+            state.packet = packet;
+            if packet.kind == g::REF_STRING { string_payload(state)?; }
             state.call = call_index;
             state.active_method = Some(id);
-            let receiver = if method.is_static { ptr::addr_of_mut!(state.class_tokens[method.owner]).cast() }
-                else { ptr::addr_of_mut!(state.receiver_tokens[call_index]).cast() };
-            (state.native[id], receiver, method.signature)
+            state.receiver_live = true;
+            state.argument_live = matches!(packet.kind, g::REF_STRING | g::REF_OBJECT | g::REF_SURFACE);
+            let receiver = ptr::addr_of_mut!(state.receiver_tokens[call_index]).cast();
+            let reference = if state.argument_live { ptr::addr_of_mut!(state.argument_tokens[call_index]).cast() }
+                else { null_mut() };
+            (state.native[id], receiver, method.signature, reference)
         };
-        let result = unsafe { call(function, env, receiver, signature, input)? };
+        let result = if packet.kind == g::REF_SURFACE {
+            let scope = scope?;
+            let [generation, width, height] = packet.args;
+            if unsafe { (scope.begin)(env.cast(), reference, generation as u32, width as i32, height as i32) } != 0 {
+                return None;
+            }
+            let result = unsafe { call(function, env, receiver, signature, packet, reference) };
+            // End is mandatory even if the typed call reports a failure.
+            if unsafe { (scope.end)(env.cast(), reference) } != 0 { return None; }
+            result?
+        } else {
+            unsafe { call(function, env, receiver, signature, packet, reference)? }
+        };
         unsafe {
             let state = &mut *env.cast::<State>();
             state.active_method = None;
             // Local guest class handles expire at every native return.
             state.class_live = false;
-            if state.failed || !g::result_valid(signature, result) { return None; }
+            state.argument_class_live = false;
+            state.receiver_live = false;
+            state.argument_live = false;
+            state.utf16.fill(0);
+            state.utf8.fill(0);
+            if state.failed || state.chars_borrowed || state.utf_borrowed || !g::result_valid(signature, result) {
+                return None;
+            }
         }
         if !write_result(result) { return None; }
         call_index += 1;
     }
 }
 
-pub(super) fn run() -> i32 {
+pub(super) fn run(surface_mode: bool) -> i32 {
     let Some(plan) = Plan::read(read_name) else { return 20; };
+    if plan.methods[..plan.method_count].iter().any(|method| method.signature == 22) != surface_mode { return 20; }
+    let scope = if surface_mode {
+        let Some(scope) = (unsafe { surface_scope() }) else { return 26; };
+        Some(scope)
+    } else { None };
     let functions = Native {
         reserved: [null_mut(); 4], get_version: Some(get_version), slot5: null_mut(),
         find_class: Some(find_class), slots7_20: [null_mut(); 14], new_global_ref: None,
-        delete_global_ref: None, delete_local_ref: Some(delete_local), is_same_object: None,
+        delete_global_ref: None, delete_local_ref: Some(delete_local), is_same_object: Some(same_object),
         slots25_30: [null_mut(); 6], get_object_class: Some(object_class), is_instance_of: None,
         get_method_id: None, slots34_35: [null_mut(); 2], call_object_method_a: None,
-        slots37_50: [null_mut(); 14], call_int_method_a: None, slots52_112: [null_mut(); 61],
-        get_static_method_id: None, slots114_167: [null_mut(); 54],
-        get_string_utf_length: None, get_string_utf_chars: None, release_string_utf_chars: None,
+        slots37_50: [null_mut(); 14], call_int_method_a: None, slots52_53: [null_mut(); 2], call_long_method_a: None, slots55_112: [null_mut(); 58],
+        get_static_method_id: None, slots114_163: [null_mut(); 50], get_string_length: Some(string_length), get_string_chars: Some(string_chars), release_string_chars: Some(release_chars), slot167: null_mut(),
+        get_string_utf_length: Some(string_utf_length), get_string_utf_chars: Some(string_utf_chars), release_string_utf_chars: Some(release_utf_chars),
         get_array_length: None, slot172: null_mut(), get_object_array_element: None, slots174_214: [null_mut(); 41],
         register_natives: Some(register), unregister_natives: None, slots217_227: [null_mut(); 11],
         exception_check: None,
     };
     let mut state = State { prefix: Env { slots: &functions }, plan, native: [null_mut(); MAX_METHODS],
         class_tokens: [0; MAX_CLASSES], startup_live: [false; MAX_CLASSES], receiver_tokens: [0; MAX_CALLS],
+        argument_tokens: [0; MAX_CALLS], argument_class_tokens: [0; MAX_CALLS],
         local_class_tokens: [0; MAX_CALLS], active_method: None, call: 0, class_live: false,
+        argument_class_live: false, receiver_live: false, argument_live: false, packet: g::Call::primitives([0; 3]),
+        utf16: [0; g::MAX_UTF16], utf8: [0; g::MAX_UTF8 + 1], chars_borrowed: false, utf_borrowed: false,
         ready: false, failed: false };
     let env = ptr::addr_of_mut!(state.prefix);
     let invoke = Invoke { unused: [null_mut(); 6], get_env: Some(get_env) };
@@ -217,5 +414,5 @@ pub(super) fn run() -> i32 {
     state.startup_live.fill(false);
     let mut ack = [0u8; 16];
     if !emit(b"GENERAL_READY\n") || read_name(&mut ack) != Some(5) || &ack[..5] != b"START" { return 24; }
-    if calls(env).is_some() { 0 } else { 25 }
+    if calls(env, scope.as_ref()).is_some() { 0 } else { 25 }
 }

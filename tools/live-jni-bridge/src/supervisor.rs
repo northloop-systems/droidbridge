@@ -11,6 +11,7 @@ mod asset_pipes;
 mod audio_transport;
 mod session_transport;
 mod general_supervisor;
+mod installed_graphics;
 mod graphics_transport;
 
 struct Peer(Child);
@@ -198,7 +199,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = &args[usize::from(with_assets)..];
     let installed = args.first().is_some_and(|arg| arg == "--installed-native");
     let general = args.first().is_some_and(|arg| arg == "--installed-general");
-    let args = &args[usize::from(installed || general)..];
+    let surface = args.first().is_some_and(|arg| arg == "--installed-general-surface");
+    let args = &args[usize::from(installed || general || surface)..];
     let endpoints = if with_assets {
         let (jvm, guest) = asset_pipes::take_inherited()?;
         (Some(jvm), Some(guest))
@@ -208,7 +210,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let separator = args.iter().position(|arg| arg == "--").ok_or("missing fixture command separator")?;
     let (java_args, right) = args.split_at(separator);
     let right = &right[1..];
-    if general { return general_supervisor::run(java_args, right, endpoints); }
+    if surface {
+        let marker = right.iter().position(|arg| arg == "--installed-graphics").ok_or("missing installed renderer")?;
+        let (guest, graphics) = right.split_at(marker);
+        if graphics.len() != 4 || guest.is_empty() { return Err("invalid installed renderer command".into()); }
+        let graphics = general_supervisor::SurfaceGraphics {
+            command: &graphics[1..3], output: Path::new(&graphics[3]),
+        };
+        return general_supervisor::run(java_args, guest, endpoints, Some(graphics));
+    }
+    if general { return general_supervisor::run(java_args, right, endpoints, None); }
     if installed { return installed_native(java_args, right, endpoints); }
     if let Some(mark) = right.iter().position(|arg| {
         arg == "--interaction-graphics" || arg == "--interaction-audio" || arg == "--interaction-audio-nack"

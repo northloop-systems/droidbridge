@@ -115,3 +115,61 @@ Run the existing independently built external-native acceptance with
 semantics and missing registration refusal, or `--ndk` for a separately
 signed helper-library split, its real constructor, AConfiguration and
 Android log output participating in an exact asset-derived software frame.
+
+The general profile additionally admits exact void method descriptors
+`(Ljava/lang/String;)V`, `(ILjava/lang/String;J)V`, `(II)V`, `(JJ)V`,
+`(JJZ)V`, and `(Ljava/lang/Object;)V`. Strings are nullable and bounded
+to 2048 UTF-16 code units / 6144 modified-UTF-8 bytes; the host obtains
+actual HotSpot JNI string data, and the guest exposes scoped JNI string
+handles, getters and matching releases. Object arguments are null or an
+actual instance of an exact admitted declaring class; aliases and
+GetObjectClass are grounded in actual JVM objects. Unsupported/oversized
+arguments terminate before frame publication. Arbitrary object methods,
+arrays, reference results, other JNI descriptors and classes are not
+implemented by this bounded profile.
+
+The independent developer acceptance `external-native/run.sh --payload`
+uses actual normal Application library loading and an independently
+compiled ARM64 module. Its exact signed DEX declares native string,
+multiargument and object methods on a non-Activity owner. Embedded NUL,
+UTF-16 surrogate pairs, modified-UTF-8 bytes, both pointer releases,
+nullable values, primitive extrema, object identity and signed asset data
+must all be accepted before its exact Canvas frame. Separate signed
+manifest variants exercise foreign object and oversized String rejection.
+
+## Actual installed native EGL window frame
+
+The explicit `--ndk-surface-v1` registry and
+`--installed-general-surface` launch profile together admit
+`(Landroid/view/Surface;)I` on a declared native owner. This profile uses
+ordinary Android Application loading and the actual managed Surface
+object created through SurfaceHolder, not fixture dimensions or a guest
+pointer. The trusted JVM reads one live generation/width/height snapshot
+before and after the native call. A retired/null/unattached Surface
+cannot become a native window. The worker issues a scoped ANativeWindow,
+and EGL window-surface calls target a bounded headless real Mesa renderer.
+The supervisor compares the actual Mesa readback with the posted native
+window bytes and retains one frame only after clean guest/JVM/asset service
+completion. This is first-frame developer compatibility, not a full
+interactive Unity/Android platform.
+
+```sh
+bash tools/live-jni-bridge/build-installed-surface.sh RUSTC LLD BIONIC TRUSTED_SURFACE_DIR
+bash tools/managed-boot/run-signed-apk.sh \
+    --ndk-surface-v1 TRUSTED_SURFACE_DIR NATIVE_BYTE_BUDGET \
+    --installed-general-surface ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC \
+    SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR DDB_NESTED_APK_READER DDB_MANAGED_FIXTURE \
+    EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLITS ...]
+```
+
+The new private output includes actual `frame.rgba`, the RGB conversion
+`frame.ppm`, and `surface.txt` (generation width height), plus a separately
+named `canvas.commands` managed lifecycle receipt and translated class
+inventory. The latter is never substituted for the displayed native frame.
+The independent `tools/managed-boot/tests/external-surface/run.sh` builds
+and signs the developer package separately, renders a 40×30 SurfaceHolder
+frame through real native EGL, checks source asset-derived pixels, verifies
+native-window token retirement and managed destruction, and rejects signed
+null/unattached/retired Surface variants. The existing signed Window
+lifecycle suite additionally checks live resize preserves generation, invalid
+layout rollback, replacement, and hide/destroy invalidation.

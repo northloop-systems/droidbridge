@@ -1,8 +1,8 @@
 //! Direct multi-class native session. The app controls its call order; no
 //! fixture class names, ticket sequence or fixed expected scalar result.
-use super::{asset_pipes::Endpoints, read, spawn};
+use super::{asset_pipes::Endpoints, read, spawn, installed_graphics::render_surface};
 use ddb_fixture_jni::general::{self as g, Plan, MAX_CALLS};
-use std::{ffi::OsString, io::{self, BufRead, BufReader, Read, Write}};
+use std::{ffi::OsString, fs, io::{self, BufRead, BufReader, Read, Write}, path::Path};
 
 fn line_into(reader: &mut impl BufRead, buf: &mut [u8]) -> Option<usize> {
     let mut bytes = Vec::new();
@@ -12,8 +12,8 @@ fn line_into(reader: &mut impl BufRead, buf: &mut [u8]) -> Option<usize> {
     Some(bytes.len())
 }
 
-fn send_plan(plan: &Plan, writer: &mut impl Write) -> io::Result<()> {
-    writeln!(writer, "4\n{} {}", plan.class_count, plan.method_count)?;
+fn send_plan(plan: &Plan, writer: &mut impl Write, surface_mode: bool) -> io::Result<()> {
+    writeln!(writer, "{}\n{} {}", if surface_mode { 5 } else { 4 }, plan.class_count, plan.method_count)?;
     for class in &plan.classes[..plan.class_count] {
         writer.write_all(class.bytes())?;
         writer.write_all(b"\n")?;
@@ -29,8 +29,14 @@ fn send_plan(plan: &Plan, writer: &mut impl Write) -> io::Result<()> {
     writer.flush()
 }
 
+pub(super) struct SurfaceGraphics<'a> {
+    pub command: &'a [OsString],
+    pub output: &'a Path,
+}
+
 pub(super) fn run(
     java_args: &[OsString], guest_args: &[OsString], endpoints: (Option<Endpoints>, Option<Endpoints>),
+    graphics: Option<SurfaceGraphics<'_>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (jvm_assets, unused_native_assets) = endpoints;
     if jvm_assets.is_none() { return Err("multi-class installed launch requires admitted Java asset service".into()); }
@@ -44,7 +50,13 @@ pub(super) fn run(
     let mut gw = guest.0.stdin.take().ok_or("guest input")?;
     read(&mut jr, "JVM_GENERAL\n")?;
     let plan = Plan::read(|buf| line_into(&mut jr, buf)).ok_or("invalid general JNI declaration plan")?;
-    send_plan(&plan, &mut gw)?;
+    if plan.methods[..plan.method_count].iter().any(|method| method.signature == 22) != graphics.is_some() {
+        return Err("managed Surface declaration requires explicit installed graphics mode".into());
+    }
+    if let Some(config) = graphics.as_ref() {
+        if config.output.exists() || config.output.is_symlink() { return Err("installed graphics output already exists".into()); }
+    }
+    send_plan(&plan, &mut gw, graphics.is_some())?;
     read(&mut gr, "GENERAL_READY\n").map_err(|_| io::Error::new(
         io::ErrorKind::InvalidData, "multi-class guest JNI_OnLoad registration not accepted",
     ))?;
@@ -53,12 +65,14 @@ pub(super) fn run(
     gw.write_all(b"START\n")?;
     jw.write_all(b"GENERAL_ACK\n")?;
     eprintln!("DDB installed native declaration set: {} classes / {} methods", plan.class_count, plan.method_count);
+    let mut presented: Option<([u32; 3], Vec<u8>)> = None;
     for count in 0..=MAX_CALLS {
-        let mut buf = [0u8; 80];
+        let mut buf = [0u8; 160];
         let length = line_into(&mut jr, &mut buf).ok_or("invalid general JNI call line")?;
         let line = &buf[..length];
         if line == b"JVM_DONE" {
             if count == 0 { return Err("no multi-class native call executed".into()); }
+            if graphics.is_some() && presented.is_none() { return Err("no native Surface frame completed".into()); }
             gw.write_all(b"END\n")?;
             read(&mut gr, "GENERAL_END\n")?;
             drop(gw);
@@ -73,6 +87,20 @@ pub(super) fn run(
             if frame.is_empty() || frame.len() > 4096 || !jvm.0.wait()?.success() {
                 return Err("multi-class JVM did not complete bounded managed frame".into());
             }
+            // A successful renderer/post receipt alone is insufficient:
+            // the guest scope must end, host rechecks Surface validity,
+            // JNI result returns to app, and managed lifecycle ends cleanly.
+            if let (Some(config), Some(([generation, width, height], pixels))) = (graphics.as_ref(), presented.take()) {
+                if pixels.len() != (width * height * 4) as usize {
+                    return Err("installed Surface frame byte count".into());
+                }
+                fs::create_dir(config.output)?;
+                let mut output = fs::OpenOptions::new().create_new(true).write(true).open(config.output.join("frame.rgba"))?;
+                output.write_all(&pixels)?;
+                let mut geometry = fs::OpenOptions::new().create_new(true).write(true).open(config.output.join("surface.txt"))?;
+                writeln!(geometry, "{generation} {width} {height}")?;
+                eprintln!("DDB actual installed native Surface frame retained after clean managed and ARM64 completion");
+            }
             eprintln!("DDB installed multi-class native session: {count} completed ARM64 calls; managed Canvas output");
             io::stdout().write_all(&frame)?;
             return Ok(());
@@ -81,10 +109,36 @@ pub(super) fn run(
         let mut fields = line.split(|&b| b == b' ');
         if fields.next() != Some(b"JVM_GENERAL_CALL") { return Err("invalid general JNI call".into()); }
         let id = fields.next().and_then(g::index).filter(|&i| i < plan.method_count).ok_or("unadmitted JNI method ID")?;
-        let value = fields.next().and_then(g::integer).ok_or("invalid JNI argument")?;
+        let packet = g::Call::parse(fields).ok_or("invalid JNI argument packet")?;
         let method = plan.methods[id];
-        if fields.next().is_some() || !g::input_valid(method.signature, value) { return Err("invalid JNI argument".into()); }
-        writeln!(gw, "C {id} {value}")?;
+        if !packet.valid(method.signature, plan.class_count)
+            || (packet.alias && (method.is_static || packet.owner != method.owner)) {
+            return Err("invalid JNI argument".into());
+        }
+        let [a,b,c] = packet.args;
+        writeln!(gw, "C {id} {a} {b} {c} {} {} {} {} {}",
+            packet.kind, packet.owner, u8::from(packet.alias), packet.utf16, packet.utf8)?;
+        if packet.kind == g::REF_STRING {
+            let mut hex = [0u8; g::MAX_HEX + 1];
+            for expected in [packet.utf16 * 4, packet.utf8 * 2] {
+                let len = line_into(&mut jr, &mut hex).ok_or("invalid bounded JNI String payload")?;
+                if len != expected || hex[..len].iter().any(|&byte| g::hex_value(byte).is_none()) {
+                    return Err("invalid bounded JNI String payload".into());
+                }
+                // Private same-session transport only; do not log contents.
+                gw.write_all(&hex[..len])?;
+                gw.write_all(b"\n")?;
+                hex[..len].fill(0);
+            }
+        }
+        if packet.kind == g::REF_SURFACE {
+            let config = graphics.as_ref().ok_or("Surface call outside installed graphics profile")?;
+            if presented.is_some() { return Err("installed graphics profile admits one scoped native frame".into()); }
+            let geometry = packet.args.map(|value| value as u32);
+            let [generation, width, height] = geometry;
+            let pixels = render_surface(&mut gr, &mut gw, config.command, generation, width, height)?;
+            presented = Some((geometry, pixels));
+        }
         let length = line_into(&mut gr, &mut buf).ok_or("invalid general JNI result line")?;
         let value = buf[..length].strip_prefix(b"GENERAL_RESULT ").and_then(g::integer)
             .filter(|&value| g::result_valid(method.signature, value)).ok_or("invalid general JNI result")?;

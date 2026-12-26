@@ -160,3 +160,57 @@ reference deletion, and current instance GetObjectClass. Arbitrary
 objects, arrays, strings, global references from the app, dynamic method
 lookup, thread attachment and other callback signatures are unsupported.
 A signed app requiring them is outside this explicit bounded profile.
+
+### Multi-argument and scoped reference arguments
+
+The installed multi-class profile also accepts `(II)V`, `(JJ)V`,
+`(JJZ)V`, `(Ljava/lang/String;)V`, `(ILjava/lang/String;J)V` and
+`(Ljava/lang/Object;)V`. These signatures retain correctly typed
+trampolines on both architectures; int/long and boolean values are
+validated before dispatch. Reference arguments may be null. A nonnull
+String is captured from the actual JVM using checked GetStringLength,
+GetStringChars, GetStringUTFLength and GetStringUTFChars; JVM borrows
+are released during that native call. It is privately transported only
+inside the isolated session (no contents logged), limited to 2048 UTF-16
+units and 6144 modified UTF-8 bytes, and both encodings are validated
+before the real ARM64 call. Guest GetStringChars/GetStringUTFChars
+provide bounded copies with isCopy=true and require matching release.
+The scoped argument token, local Class token and borrowed copies do not
+survive a method return. Unknown, stale or mismatched tokens and missing
+releases fail the session without publishing a frame.
+
+Object arguments are intentionally narrower than full JNI: null or an
+actual object whose exact JVM class appears in the admitted declaring
+class plan. The host checks the real receiver and argument classes
+and actual IsSameObject alias relationship. Guest receiver and argument
+local references remain distinct, but IsSameObject correctly identifies
+the same underlying object or class. The guest can obtain and delete
+local class tokens, not inspect arbitrary Java objects or return Java
+references. Foreign object classes, arrays, arbitrary JNI callbacks
+and retaining guest references across calls remain unsupported. This
+profile is not a general JVM object model.
+
+### Scoped managed Surface native presentation
+
+The explicit `--installed-general-surface` launch profile additionally
+admits `(Landroid/view/Surface;)I` and requires a trusted installed
+renderer command. The actual final Java Surface object must be nonnull
+and have a valid runtime-owned generation and geometry snapshot; the
+host reads that one coherent long through actual HotSpot JNI, not
+app-supplied width/height or native pointers. The guest receives a distinct
+call-scoped object token and the checked generation/dimensions only.
+The real installed Android shim creates/owns the native backing for
+that scope and refuses wrong or leaked ANativeWindow handles. Actual
+app EGL/GLES operations execute on the bounded Mesa renderer, and the
+native-window posted bytes must match its readback. The native scope
+must end successfully before the guest returns its actual integer result.
+The host rechecks the same managed Surface's snapshot before the method
+returns, so release or geometry change during presentation invalidates
+the staged frame. The supervisor publishes a staged `frame.rgba` and
+`surface.txt` receipt only after one complete native frame and both the
+JVM and isolated ARM64 worker finish cleanly. No frame is invented or
+published on invalid, retired, unrecognized, or changed Surfaces.
+
+This first profile supports one scoped native frame in a managed
+lifecycle, not persistent EGL handles across native calls, arbitrary
+Surface pointers, multiple frames or game-engine presentation.

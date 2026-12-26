@@ -32,6 +32,7 @@ public final class StageInstalledNative {
     private static final String ENTRY_ALIAS = "libddb_admitted_module.so";
     private static final Set<String> PLATFORM = Set.of("libc.so", "libdl.so");
     private static final Set<String> SCALAR_RUNTIME = Set.of("liblog.so", "libandroid.so");
+    private static final Set<String> SURFACE_RUNTIME = Set.of("liblog.so", "libandroid.so", "libEGL.so", "libGLESv3.so");
     // These names belong to the Android runtime, not app-owned dependency
     // shadow copies. Only an explicit, actually mounted runtime profile may
     // satisfy one; unsupported services remain loader errors.
@@ -252,32 +253,33 @@ public final class StageInstalledNative {
     }
 
     private static void graph(String name, Map<String, Module> modules, Set<String> active, Set<String> visited,
-                              boolean scalarRuntime, Set<String> runtimeNeeded) throws IOException {
+                              Set<String> runtimeProfile, Set<String> runtimeNeeded) throws IOException {
         if (visited.contains(name)) return;
         require(active.add(name), "cyclic installed native dependency");
         Module module = modules.get(name);
         for (String dep : module.elf().needed()) {
             if (PLATFORM.contains(dep)) continue;
-            if (scalarRuntime && SCALAR_RUNTIME.contains(dep)) {
+            if (runtimeProfile.contains(dep)) {
                 runtimeNeeded.add(dep);
                 continue;
             }
             require(modules.containsKey(dep), "unsupported or missing installed native dependency: " + dep);
             require(module.elf().origin(), "app-owned native dependency requires $ORIGIN runpath");
-            graph(dep, modules, active, visited, scalarRuntime, runtimeNeeded);
+            graph(dep, modules, active, visited, runtimeProfile, runtimeNeeded);
         }
         active.remove(name);
         visited.add(name);
     }
 
     public static void main(String[] args) throws Exception {
-        boolean scalarRuntime = false;
+        Set<String> runtimeProfile = Set.of();
         long budget = MAX_MODULE_TOTAL;
         boolean budgetSet = false;
         int first = 0;
         while (first < args.length && args[first].startsWith("--")) {
             String option = args[first++];
-            if (option.equals("--ndk-scalar-v1") && !scalarRuntime) scalarRuntime = true;
+            if (option.equals("--ndk-scalar-v1") && runtimeProfile.isEmpty()) runtimeProfile = SCALAR_RUNTIME;
+            else if (option.equals("--ndk-surface-v1") && runtimeProfile.isEmpty()) runtimeProfile = SURFACE_RUNTIME;
             else if (option.startsWith("--native-budget=") && !budgetSet) {
                 String number = option.substring("--native-budget=".length());
                 require(number.matches("[1-9][0-9]{0,8}"), "invalid installed native byte budget");
@@ -288,7 +290,7 @@ public final class StageInstalledNative {
         }
         args = java.util.Arrays.copyOfRange(args, first, args.length);
         require(args.length >= 7 && args.length <= 14,
-                "[--ndk-scalar-v1] [--native-budget=BYTES] reader bundle expected-package expected-cert-sha256 entry-basename private-stage exact-members required");
+                "[--ndk-scalar-v1|--ndk-surface-v1] [--native-budget=BYTES] reader bundle expected-package expected-cert-sha256 entry-basename private-stage exact-members required");
         Path bundle = Path.of(args[1]), out = Path.of(args[5]);
         require(args[3].matches("[0-9a-f]{64}") && basename(args[4]) && !RESERVED_RUNTIME.contains(args[4]),
                 "invalid expected signer or installed entry basename");
@@ -357,7 +359,7 @@ public final class StageInstalledNative {
             require(!modules.containsKey(ENTRY_ALIAS) || args[4].equals(ENTRY_ALIAS), "installed native dependency conflicts with entry alias");
             Set<String> visited = new HashSet<>();
             Set<String> runtimeNeeded = new TreeSet<>();
-            graph(args[4], modules, new HashSet<>(), visited, scalarRuntime, runtimeNeeded);
+            graph(args[4], modules, new HashSet<>(), visited, runtimeProfile, runtimeNeeded);
             require(visited.equals(modules.keySet()), "unselected native modules outside admitted dependency graph");
             List<Path> written = new ArrayList<>();
             try {

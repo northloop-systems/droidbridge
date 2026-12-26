@@ -4,11 +4,13 @@ pub const MAX_CLASSES: usize = 32;
 pub const MAX_METHODS: usize = 128;
 pub const MAX_CALLS: usize = 256;
 pub const MAX_PLAN_BYTES: usize = 32768;
-pub const SIGNATURES: [&[u8]; 16] = [
+pub const SIGNATURES: [&[u8]; 23] = [
     b"()V\0", b"()I\0", b"()J\0", b"()Z\0",
     b"(I)V\0", b"(I)I\0", b"(I)J\0", b"(I)Z\0",
     b"(J)V\0", b"(J)I\0", b"(J)J\0", b"(J)Z\0",
     b"(Z)V\0", b"(Z)I\0", b"(Z)J\0", b"(Z)Z\0",
+    b"(Ljava/lang/String;)V\0", b"(ILjava/lang/String;J)V\0",
+    b"(II)V\0", b"(JJ)V\0", b"(JJZ)V\0", b"(Ljava/lang/Object;)V\0", b"(Landroid/view/Surface;)I\0",
 ];
 
 #[derive(Clone, Copy)]
@@ -55,6 +57,8 @@ pub fn input_valid(signature: usize, value: i64) -> bool {
     }
 }
 pub fn result_valid(signature: usize, value: i64) -> bool {
+    if signature == 22 { return i32::try_from(value).is_ok(); }
+    if signature >= 16 { return signature < SIGNATURES.len() && value == 0; }
     match signature % 4 {
         0 => value == 0,
         1 => i32::try_from(value).is_ok(),
@@ -62,6 +66,77 @@ pub fn result_valid(signature: usize, value: i64) -> bool {
         3 => value == 0 || value == 1,
         _ => false,
     }
+}
+
+pub const MAX_UTF16: usize = 2048;
+pub const MAX_UTF8: usize = MAX_UTF16 * 3;
+pub const MAX_HEX: usize = MAX_UTF8 * 2;
+pub const REF_NONE: usize = 0;
+pub const REF_NULL: usize = 1;
+pub const REF_STRING: usize = 2;
+pub const REF_OBJECT: usize = 3;
+pub const REF_SURFACE: usize = 4;
+pub const NO_OWNER: usize = MAX_CLASSES;
+
+#[derive(Clone, Copy)]
+pub struct Call {
+    pub args: [i64; 3],
+    pub kind: usize,
+    pub owner: usize,
+    pub alias: bool,
+    pub utf16: usize,
+    pub utf8: usize,
+}
+
+impl Call {
+    pub const fn primitives(args: [i64; 3]) -> Self {
+        Self { args, kind: REF_NONE, owner: NO_OWNER, alias: false, utf16: 0, utf8: 0 }
+    }
+
+    pub fn parse<'a>(mut fields: impl Iterator<Item = &'a [u8]>) -> Option<Self> {
+        let args = [integer(fields.next()?)?, integer(fields.next()?)?, integer(fields.next()?)?];
+        let kind = index(fields.next()?)?;
+        let owner = index(fields.next()?)?;
+        let alias = match fields.next()? { b"0" => false, b"1" => true, _ => return None };
+        let utf16 = index(fields.next()?)?;
+        let utf8 = index(fields.next()?)?;
+        if fields.next().is_some() { return None; }
+        Some(Self { args, kind, owner, alias, utf16, utf8 })
+    }
+
+    pub fn valid(self, signature: usize, class_count: usize) -> bool {
+        let [a,b,c] = self.args;
+        let no_ref = self.kind == REF_NONE && self.owner == NO_OWNER && !self.alias
+            && self.utf16 == 0 && self.utf8 == 0;
+        let nullable = self.kind == REF_NULL && self.owner == NO_OWNER && !self.alias
+            && self.utf16 == 0 && self.utf8 == 0;
+        let string = nullable || (self.kind == REF_STRING && self.owner == NO_OWNER && !self.alias
+            && self.utf16 <= MAX_UTF16 && self.utf8 <= MAX_UTF8
+            && self.utf8 >= self.utf16 && self.utf8 <= self.utf16 * 3);
+        let object = nullable || (self.kind == REF_OBJECT && self.owner < class_count
+            && self.utf16 == 0 && self.utf8 == 0);
+        match signature {
+            0..=15 => no_ref && b == 0 && c == 0 && input_valid(signature, a),
+            16 => string && a == 0 && b == 0 && c == 0,
+            17 => string && i32::try_from(a).is_ok() && c == 0,
+            18 => no_ref && i32::try_from(a).is_ok() && i32::try_from(b).is_ok() && c == 0,
+            19 => no_ref && c == 0,
+            20 => no_ref && (c == 0 || c == 1),
+            21 => object && a == 0 && b == 0 && c == 0,
+            22 => self.kind == REF_SURFACE && self.owner == NO_OWNER && !self.alias
+                && self.utf16 == 0 && self.utf8 == 0 && (1..=i32::MAX as i64).contains(&a)
+                && (1..=128).contains(&b) && (1..=128).contains(&c),
+            _ => false,
+        }
+    }
+}
+
+pub fn hex_value(byte: u8) -> Option<u8> {
+    match byte { b'0'..=b'9' => Some(byte-b'0'), b'a'..=b'f' => Some(byte-b'a'+10), _ => None }
+}
+pub fn hex_byte(pair: &[u8]) -> Option<u8> {
+    if pair.len() != 2 { return None; }
+    Some(hex_value(pair[0])? << 4 | hex_value(pair[1])?)
 }
 
 impl Plan {
