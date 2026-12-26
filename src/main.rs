@@ -1,16 +1,21 @@
 use std::{ffi::OsString, io::Write, path::PathBuf, process::ExitCode};
 
-use droidbridge::{check_component_layout, inspect, plan, Plan, ARM64_COMPONENT, DROIDUIN_SOURCE, DROIDUIN_VERSION};
+use droidbridge::{inspect, plan, Plan, RuntimeRequirement};
 
-const USAGE: &str = "Usage: droidbridge inspect <APK bundle> | droidbridge plan <APK bundle> [--component <directory>]";
+const USAGE: &str = "Usage: droidbridge inspect <APK bundle> | droidbridge plan <APK bundle>";
+
+fn describe(requirement: RuntimeRequirement) -> &'static str {
+    match requirement {
+        RuntimeRequirement::NativeX86_64 => "native x86_64 instructions",
+        RuntimeRequirement::Translate(_) => "arm64-v8a to x86_64 CPU translation",
+        RuntimeRequirement::ManagedAndroid => "Android managed runtime",
+    }
+}
 
 fn run(args: Vec<OsString>, out: &mut impl Write) -> Result<bool, Box<dyn std::error::Error>> {
-    let (is_plan, path, component) = match args.as_slice() {
-        [cmd, path] if cmd == "inspect" => (false, PathBuf::from(path), None),
-        [cmd, path] if cmd == "plan" => (true, PathBuf::from(path), None),
-        [cmd, path, opt, dir] if cmd == "plan" && opt == "--component" => (
-            true, PathBuf::from(path), Some(PathBuf::from(dir))
-        ),
+    let (is_plan, path) = match args.as_slice() {
+        [cmd, path] if cmd == "inspect" => (false, PathBuf::from(path)),
+        [cmd, path] if cmd == "plan" => (true, PathBuf::from(path)),
         _ => return Err(USAGE.into()),
     };
     let report = inspect(&path)?;
@@ -32,20 +37,21 @@ fn run(args: Vec<OsString>, out: &mut impl Write) -> Result<bool, Box<dyn std::e
     if !is_plan {
         return Ok(true);
     }
-    writeln!(out, "Adapter target: Droiduin {DROIDUIN_VERSION} ({DROIDUIN_SOURCE}), Linux x86_64")?;
-    let local_bridge = if let Some(path) = component {
-        check_component_layout(&path)?;
-        writeln!(out, "Component layout present: {ARM64_COMPONENT} (not authenticated or executed)")?;
-        true
-    } else {
-        false
-    };
-    let choice = match plan(&report, local_bridge) {
-        Plan::NativeX86_64 => "native x86_64",
-        Plan::Arm64Bridge => "ARM64 through Droiduin/Digitalis",
-        Plan::ManagedOnly => "managed code through Droiduin",
-        Plan::ReviewRequired(kind) => {
-            writeln!(out, "Tentative ABI: {kind}; deferred APKs were not checked for native libraries.")?;
+    writeln!(out, "Target host: Linux x86_64")?;
+    match plan(&report) {
+        Plan::Candidate(requirement) => {
+            writeln!(out, "Required: {}", describe(requirement))?;
+            writeln!(
+                out,
+                "This classifies CPU requirements only. DDB cannot install or run Android apps yet.",
+            )?;
+            if matches!(requirement, RuntimeRequirement::Translate(_)) {
+                writeln!(out, "No Android application translation backend is available in DDB.")?;
+                return Ok(false);
+            }
+        }
+        Plan::ReviewRequired(requirement) => {
+            writeln!(out, "Tentative requirement: {}; deferred APKs were not inspected.", describe(requirement))?;
             writeln!(out, "Refused to issue a complete plan. Retain all original splits.")?;
             return Ok(false);
         }
@@ -53,9 +59,7 @@ fn run(args: Vec<OsString>, out: &mut impl Write) -> Result<bool, Box<dyn std::e
             writeln!(out, "Refused: {why}")?;
             return Ok(false);
         }
-    };
-    writeln!(out, "Planned, not launched: {choice}")?;
-    writeln!(out, "Android signatures, loader dependencies and runtime compatibility have not been verified.")?;
+    }
     Ok(true)
 }
 

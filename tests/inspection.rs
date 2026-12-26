@@ -6,7 +6,11 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use droidbridge::{check_component_layout, inspect, plan, Abi, Plan, ARM64_COMPONENT};
+use droidbridge::{
+    inspect, plan,
+    translation::{CpuBackend, QemuUserProof, TranslationTarget, Workload, X86_64_TO_ARM64},
+    Abi, Plan, RuntimeRequirement,
+};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 struct TempDir(PathBuf);
@@ -102,7 +106,7 @@ fn replace_bytes(mut bytes: Vec<u8>, from: &[u8], to: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn xapk_arm64_requires_bridge_and_does_not_execute_it() {
+fn xapk_arm64_reports_translation_requirement_without_a_launcher() {
     let dir = TempDir::new();
     let base = apk(&[("classes.dex", b"synthetic-dex-entry")]);
     let abi = apk(&[("lib/arm64-v8a/libfixture.so", &elf(2, 183))]);
@@ -116,28 +120,21 @@ fn xapk_arm64_requires_bridge_and_does_not_execute_it() {
     assert!(report.deferred_apks.is_empty());
     assert!(report.has_dex);
     assert_eq!(report.libraries[&Abi::Arm64].iter().collect::<Vec<_>>(), ["libfixture.so"]);
-    assert!(matches!(plan(&report, false), Plan::Refused(_)));
-    assert_eq!(plan(&report, true), Plan::Arm64Bridge);
-
+    assert_eq!(plan(&report), Plan::Candidate(RuntimeRequirement::Translate(X86_64_TO_ARM64)));
     let output = app(&[Path::new("plan"), &path]);
     assert_eq!(output.status.code(), Some(2));
-    assert!(String::from_utf8(output.stdout).unwrap().contains("ARM64 needs"));
-
-    let bridge = dir.0.join(ARM64_COMPONENT);
-    fs::create_dir_all(bridge.join("lib")).unwrap();
-    fs::create_dir_all(bridge.join("system/bin/arm64")).unwrap();
-    fs::write(bridge.join("lib/libdroiduin_arm64_bridge.so"), elf(2, 62)).unwrap();
-    fs::write(bridge.join("lib/libberberis_arm64.so"), elf(2, 62)).unwrap();
-    fs::write(bridge.join("system/bin/arm64/linker64"), elf(2, 183)).unwrap();
-    check_component_layout(&bridge).unwrap();
-    let output = app(&[Path::new("plan"), &path, Path::new("--component"), &bridge]);
-    assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("not authenticated or executed"));
-    assert!(stdout.contains("Planned, not launched: ARM64 through Droiduin/Digitalis"));
+    assert!(stdout.contains("Required: arm64-v8a to x86_64 CPU translation"));
+    assert!(stdout.contains("No Android application translation backend is available in DDB."));
+}
 
-    fs::write(bridge.join("system/bin/arm64/linker64"), elf(2, 62)).unwrap();
-    assert!(check_component_layout(&bridge).is_err());
+#[test]
+fn qemu_cpu_proof_cannot_claim_android_app_support() {
+    let backend = QemuUserProof;
+    assert!(backend.supports(X86_64_TO_ARM64, Workload::SyntheticLinuxElf));
+    assert!(!backend.supports(X86_64_TO_ARM64, Workload::AndroidApplication));
+    let wrong = TranslationTarget { host: Abi::Arm64, guest: Abi::X86_64 };
+    assert!(!backend.supports(wrong, Workload::SyntheticLinuxElf));
 }
 
 #[test]
@@ -147,30 +144,33 @@ fn native_plan_only_when_one_abi_covers_observed_libraries() {
         ("lib/x86_64/liba.so", &elf(2, 62)),
         ("lib/arm64-v8a/liba.so", &elf(2, 183)),
     ]));
-    assert_eq!(plan(&inspect(&full).unwrap(), false), Plan::NativeX86_64);
+    assert_eq!(plan(&inspect(&full).unwrap()), Plan::Candidate(RuntimeRequirement::NativeX86_64));
+    let output = app(&[Path::new("plan"), &full]);
+    assert!(output.status.success());
+    assert!(String::from_utf8(output.stdout).unwrap()
+        .contains("DDB cannot install or run Android apps yet."));
 
     let partial = dir.save("partial.apk", &apk(&[
         ("lib/x86_64/liba.so", &elf(2, 62)),
         ("lib/arm64-v8a/liba.so", &elf(2, 183)),
         ("lib/arm64-v8a/libb.so", &elf(2, 183)),
     ]));
-    assert_eq!(plan(&inspect(&partial).unwrap(), true), Plan::Arm64Bridge);
-    assert!(matches!(plan(&inspect(&partial).unwrap(), false), Plan::Refused(_)));
+    assert_eq!(plan(&inspect(&partial).unwrap()), Plan::Candidate(RuntimeRequirement::Translate(X86_64_TO_ARM64)));
 
     let incompatible = dir.save("incompatible.apk", &apk(&[
         ("lib/x86_64/liba.so", &elf(2, 62)),
         ("lib/arm64-v8a/libb.so", &elf(2, 183)),
     ]));
-    assert!(matches!(plan(&inspect(&incompatible).unwrap(), true), Plan::Refused(_)));
+    assert!(matches!(plan(&inspect(&incompatible).unwrap()), Plan::Refused(_)));
 }
 
 #[test]
 fn managed_only_needs_a_dex_member_and_unknown_abis_fail_closed() {
     let dir = TempDir::new();
     let managed = dir.save("managed.apk", &apk(&[("classes.dex", b"fixture")]));
-    assert_eq!(plan(&inspect(&managed).unwrap(), false), Plan::ManagedOnly);
+    assert_eq!(plan(&inspect(&managed).unwrap()), Plan::Candidate(RuntimeRequirement::ManagedAndroid));
     let empty = dir.save("empty.apk", &apk(&[]));
-    assert!(matches!(plan(&inspect(&empty).unwrap(), false), Plan::Refused(_)));
+    assert!(matches!(plan(&inspect(&empty).unwrap()), Plan::Refused(_)));
     let unknown = dir.save("unknown.apk", &apk(&[
         ("classes.dex", b"fixture"),
         ("lib/unknown/libfixture.so", &elf(2, 183)),
@@ -178,7 +178,7 @@ fn managed_only_needs_a_dex_member_and_unknown_abis_fail_closed() {
     ]));
     let report = inspect(&unknown).unwrap();
     assert!(report.unsupported_abis.contains("unknown"));
-    assert!(matches!(plan(&report, true), Plan::Refused(_)));
+    assert!(matches!(plan(&report), Plan::Refused(_)));
 }
 
 #[test]
@@ -242,7 +242,7 @@ fn declared_oversized_optional_split_remains_tentative_and_required_split_blocks
     let dir = TempDir::new();
     let base = apk(&[("lib/x86_64/libfixture.so", &elf(2, 62))]);
     for (name, expected) in [
-        ("UnityDataAssetPack.apk", Plan::ReviewRequired("native x86_64")),
+        ("UnityDataAssetPack.apk", Plan::ReviewRequired(RuntimeRequirement::NativeX86_64)),
         ("base-master.apk", Plan::Refused("a base or recognized ABI split exceeds the inspection budget")),
         ("split_config.arm64_v8a.apk", Plan::Refused("a base or recognized ABI split exceeds the inspection budget")),
     ] {
@@ -255,12 +255,12 @@ fn declared_oversized_optional_split_remains_tentative_and_required_split_blocks
         let path = dir.save("deferred.apkm", &zip);
         let report = inspect(&path).unwrap();
         assert_eq!(report.deferred_apks, [name]);
-        assert_eq!(plan(&report, false), expected);
+        assert_eq!(plan(&report), expected);
         if matches!(expected, Plan::ReviewRequired(_)) {
             let output = app(&[Path::new("plan"), &path]);
             assert_eq!(output.status.code(), Some(2));
             let stdout = String::from_utf8(output.stdout).unwrap();
-            assert!(stdout.contains("Tentative ABI: native x86_64"));
+            assert!(stdout.contains("Tentative requirement: native x86_64"));
             assert!(stdout.contains("Retain all original splits."));
         }
     }
@@ -344,7 +344,7 @@ fn zip_allows_an_apk_metadata_gap_before_the_central_directory() {
     let eocd_offset_field = zip.len() - 6;
     zip[eocd_offset_field..eocd_offset_field + 4]
         .copy_from_slice(&((central + opaque_gap.len()) as u32).to_le_bytes());
-    assert_eq!(plan(&inspect(&dir.save("gapped.apk", &zip)).unwrap(), false), Plan::ManagedOnly);
+    assert_eq!(plan(&inspect(&dir.save("gapped.apk", &zip)).unwrap()), Plan::Candidate(RuntimeRequirement::ManagedAndroid));
 }
 
 #[test]
@@ -407,7 +407,7 @@ fn classic_data_descriptors_are_checked_before_looking_at_members() {
         zip[end..end + 4].copy_from_slice(&(central as u32).to_le_bytes());
 
         let path = dir.save("descriptor.apk", &zip);
-        assert_eq!(plan(&inspect(&path).unwrap(), false), Plan::ManagedOnly);
+        assert_eq!(plan(&inspect(&path).unwrap()), Plan::Candidate(RuntimeRequirement::ManagedAndroid));
         zip[second + if signed { 4 } else { 0 }] ^= 1;
         require_error(&dir.save("bad-descriptor.apk", &zip), "invalid or ambiguous ZIP data descriptor");
     }
@@ -429,7 +429,7 @@ fn nested_apk_extensions_are_ascii_case_insensitive() {
     let bundle = archive(&[("base.apk", &base), ("feature.APK", &native)], CompressionMethod::Stored);
     let report = inspect(&dir.save("fixture.XAPK", &bundle)).unwrap();
     assert!(report.libraries.contains_key(&Abi::Arm64));
-    assert!(matches!(plan(&report, false), Plan::Refused(_)));
+    assert!(matches!(plan(&report), Plan::Candidate(RuntimeRequirement::Translate(_))));
     let dup = archive(&[("base.apk", &base), ("sub/BASE.APK", &native)], CompressionMethod::Stored);
     require_error(&dir.save("duplicate.XAPK", &dup), "duplicate bundle APK basename");
 }
