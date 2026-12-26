@@ -295,3 +295,38 @@ NewStringUTF respectively. The runtime checks both actual JNI
 representations of that new object before returning it to the Java
 caller. This does not provide arbitrary Java objects, global
 guest references, or additional JNI callbacks.
+
+### Actual JNI thread attachment and ownership
+
+The explicit `--installed-general-threads` profile admits the existing
+bounded primitive signatures only. The guest JavaVM GetEnv distinguishes
+the actual Bionic owner pthread from unattached native workers and reports
+JNI_EDETACHED for the latter. The owner JNIEnv must never be used from
+another thread; every supported owner JNI slot verifies the actual
+environment and thread identity before accessing scoped state. JNI
+AttachCurrentThread with default/null attachment arguments allows one
+native guest worker at a time during an active admitted primitive call.
+The app must join its workers before returning from that call. Admission
+and call closure use one atomic epoch-tagged lease: a claim captured
+in a closed or previous call cannot become active in a later call.
+A distinct per-attachment restricted guest JNIEnv is issued only after
+the host creates a real native thread, attaches it to the actual HotSpot
+JavaVM, and verifies actual GetEnv and JVM identity. Worker GetVersion
+uses that real attached environment's reported version and GetJavaVM
+returns the corresponding guest VM proxy, not a host pointer.
+
+The guest and host both require matching detach and clean completion.
+The host detaches on the same native thread, verifies GetEnv is detached,
+and joins it; leaked or wrong-thread owner environments refuse the
+whole native call and cannot publish a frame. At most 64 actual worker
+leases per installed session are supported; the app must complete at
+least one full attach/detach cycle in this profile. The host's owner
+JavaVM is independently obtained through the actual JNIEnv GetJavaVM
+and GetEnv before registration.
+
+This is a deliberately restricted JNI worker interface (GetVersion,
+GetJavaVM, invocation attachment APIs), not arbitrary Java callbacks on
+guest threads, worker-local Java objects, daemon attach, thread names or
+JavaVM attachment group arguments, or concurrent render/audio/asset
+profile execution. No arbitrary guest JNIEnv or host pointer is shared
+with another process.

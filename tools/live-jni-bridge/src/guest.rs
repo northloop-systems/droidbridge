@@ -7,6 +7,7 @@ extern "C" {
     fn read(fd: i32, buffer: *mut u8, count: usize) -> isize;
     fn write(fd: i32, buffer: *const u8, count: usize) -> isize;
     fn abort() -> !;
+    fn gettid() -> i32;
     fn dlopen(file: *const u8, mode: i32) -> Handle;
     fn dlsym(handle: Handle, symbol: *const u8) -> Handle;
 }
@@ -83,11 +84,15 @@ struct GuestEnv {
 struct GuestVm {
     prefix: Vm,
     env: *mut Env,
+    owner_tid: i32,
 }
 
 unsafe extern "system" fn get_env(vm: *mut Vm, env: *mut Handle, version: i32) -> i32 {
-    if env.is_null() || version != abi::VERSION { return -3; }
+    if env.is_null() { return -1; }
+    env.write(null_mut());
+    if version != abi::VERSION { return -3; }
     let state = &*vm.cast::<GuestVm>();
+    if state.owner_tid != gettid() { return -2; }
     env.write(state.env.cast());
     0
 }
@@ -242,7 +247,7 @@ mod general_guest;
 #[no_mangle]
 pub extern "C" fn ddb_fixture_main(_: i32, _: Handle, _: Handle) -> i32 {
     let mode = decimal();
-    if matches!(mode, Some(4) | Some(5) | Some(6) | Some(7)) { return general_guest::run(mode == Some(5), mode == Some(6), mode == Some(7)); }
+    if matches!(mode, Some(4) | Some(5) | Some(6) | Some(7) | Some(8) | Some(9)) { return general_guest::run(matches!(mode, Some(5)|Some(9)), matches!(mode, Some(6)|Some(9)), matches!(mode, Some(7)|Some(9)), mode == Some(8)); }
     #[cfg(authored_interaction)]
     const CALLS: usize = 10;
     #[cfg(not(authored_interaction))]
@@ -259,7 +264,7 @@ pub extern "C" fn ddb_fixture_main(_: i32, _: Handle, _: Handle) -> i32 {
         slots180_199: [null_mut(); 20], get_byte_array_region: None, slots201_202: [null_mut(); 2],
         get_int_array_region: None, slots204_207: [null_mut(); 4], set_byte_array_region: None,
         slots209_210: [null_mut(); 2], set_int_array_region: None, slots212_214: [null_mut(); 3],
-        register_natives: Some(register), unregister_natives: None, slots217_227: [null_mut(); 11],
+        register_natives: Some(register), unregister_natives: None, slots217_218: [null_mut(); 2], get_java_vm: None, slots220_227: [null_mut(); 8],
         exception_check: None,
     };
     let mut state = GuestEnv {
@@ -270,8 +275,9 @@ pub extern "C" fn ddb_fixture_main(_: i32, _: Handle, _: Handle) -> i32 {
         installed: false, class_live: false, ready: false, native: [null_mut(); abi::MAX_RECORDS], active: false, callbacks: 0,
     };
     let env = ptr::addr_of_mut!(state.prefix);
-    let invoke = Invoke { unused: [null_mut(); 6], get_env: Some(get_env) };
-    let mut vm = GuestVm { prefix: Vm { slots: &invoke }, env };
+    let invoke = Invoke { reserved: [null_mut(); 3], destroy_vm: None, attach_current_thread: None,
+        detach_current_thread: None, get_env: Some(get_env), attach_current_thread_as_daemon: None };
+    let mut vm = GuestVm { prefix: Vm { slots: &invoke }, env, owner_tid: unsafe { gettid() } };
     let (asset_mode, installed) = match mode {
         Some(1) => (false, false),
         Some(3) => (false, true),

@@ -1,4 +1,12 @@
 #![no_std]
+#[cfg(installed_combined)]
+const OUT_FD: i32 = 7;
+#[cfg(installed_combined)]
+const IN_FD: i32 = 8;
+#[cfg(not(installed_combined))]
+const OUT_FD: i32 = 1;
+#[cfg(not(installed_combined))]
+const IN_FD: i32 = 0;
 mod wire;
 use core::{
     ptr,
@@ -21,7 +29,7 @@ pub extern "C" fn glGetError() -> u32 {
 }
 unsafe fn transfer(mut p: *mut u8, mut n: usize, send: bool) -> bool {
     while n != 0 {
-        let r = if send { write(1, p, n) } else { read(0, p, n) };
+        let r = if send { write(OUT_FD, p, n) } else { read(IN_FD, p, n) };
         if r <= 0 {
             return false;
         }

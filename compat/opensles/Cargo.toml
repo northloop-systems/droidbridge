@@ -13,4 +13,4 @@ default = ["host"]
 host = []
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(installed_audio)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(installed_audio)", "cfg(installed_combined)"] }

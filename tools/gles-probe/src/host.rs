@@ -282,7 +282,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("unknown graphics fixture mode".into()),
     };
     let mut commands = 0;
-    for &expected in protocol {
+    let mut position = 0;
+    let mut installed_frames = 0;
+    while position < protocol.len() {
+        let expected = protocol[position];
         let words = loop {
             in_stream.read_exact(&mut request)?;
             let words: [u32; 6] = std::array::from_fn(|i| {
@@ -299,6 +302,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 gl.pipeline.request(words, &mut in_stream, &mut out)?;
             }
         };
+        // In the installed path only, a single real EGL context and pbuffer
+        // can be presented repeatedly before terminal cleanup.
+        let expected = if managed_generation.is_some() && expected == 10 && words[0] == 11
+            && installed_frames > 0 { 11 } else { expected };
         if words[0] != expected {
             return Err("out-of-sequence graphics request".into());
         }
@@ -311,6 +318,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("unexpected extra operands".into());
         }
         if expected == 10 {
+            if managed_generation.is_some() {
+                installed_frames += 1;
+                if installed_frames > 3 { return Err("installed frame limit exceeded".into()); }
+            }
             let frame = unsafe { gl.present()? };
             out.write_all(&1u32.to_le_bytes())?;
             out.write_all(&frame)?;
@@ -323,6 +334,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             out.write_all(&res.to_le_bytes())?;
         }
         out.flush()?;
+        if managed_generation.is_some() {
+            if expected == 11 { break; }
+            if expected == 10 { continue; }
+        }
+        position += 1;
     }
     let mut extra = [0u8; 1];
     if in_stream.read(&mut extra)? != 0 {

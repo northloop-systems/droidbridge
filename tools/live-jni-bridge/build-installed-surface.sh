@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
-# Explicit installed Surface renderer registry. Native assets require a separate admitted JNI scope; no audio.
+# Build installed Surface registry; --combined adds separately routed audio and native asset scopes.
 set -euo pipefail
 umask 077
-[[ $# == 4 ]] || { echo 'Usage: build-installed-surface.sh RUSTC LLD BIONIC_ROOT NEW_OUT_DIR' >&2; exit 1; }
+[[ $# == 4 || ( $# == 5 && $5 == --combined ) ]] || { echo 'Usage: build-installed-surface.sh RUSTC LLD BIONIC_ROOT NEW_OUT_DIR [--combined]' >&2; exit 1; }
 rustc=$(realpath -- "$1")
 lld=$(realpath -- "$2")
 bionic=$(realpath -- "$3")
 out=$(realpath -m -- "$4")
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 repo=$(cd -- "$here/../.." && pwd)
+combined=()
+if [[ $# == 5 ]]; then combined=(--cfg installed_combined); fi
 source "$repo/tools/translation-probe/fixture-support.sh"
 source "$repo/tools/bionic-probe/runtime-support.sh"
 verify_bionic_fixture "$bionic"
@@ -58,8 +60,8 @@ unshare -Urn -- "$lld" "${shared[@]}" --version-script="$scratch/android.map" --
     -o "$out/libandroid.so" "$scratch/native-window.o" "$scratch/configuration.o" "$scratch/surface.o" "$scratch/looper.o" \
     --whole-archive "$scratch/assets.a" --no-whole-archive "$bionic/lib64/bionic/libc.so"
 gles="$repo/tools/gles-probe"
-unshare -Urn -- "$rustc" "${guest[@]}" --cfg installed_surface --crate-name ddb_egl_guest "$gles/src/egl_guest.rs" -o "$scratch/egl.o"
-unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_gles_guest "$gles/src/gles_guest.rs" -o "$scratch/gles.o"
+unshare -Urn -- "$rustc" "${guest[@]}" --cfg installed_surface "${combined[@]}" --crate-name ddb_egl_guest "$gles/src/egl_guest.rs" -o "$scratch/egl.o"
+unshare -Urn -- "$rustc" "${guest[@]}" "${combined[@]}" --crate-name ddb_gles_guest "$gles/src/gles_guest.rs" -o "$scratch/gles.o"
 unshare -Urn -- "$lld" "${shared[@]}" --soname libEGL.so -o "$out/libEGL.so" \
     "$scratch/egl.o" "$out/libandroid.so" "$bionic/lib64/bionic/libc.so"
 unshare -Urn -- "$lld" "${shared[@]}" --soname libGLESv3.so -o "$out/libGLESv3.so" \
@@ -72,4 +74,17 @@ done
 (cd "$out"; sha256sum -- libandroid.so liblog.so libEGL.so libGLESv3.so host-egl > ndk-surface-v1.sha256)
 chmod 400 "$out/"{libandroid.so,liblog.so,libEGL.so,libGLESv3.so,ndk-surface-v1.sha256}
 chmod 500 "$out/host-egl"
-echo 'DDB installed Surface registry built: actual scoped native window/Mesa EGL/GLES, config and log'
+if [[ $# == 5 ]]; then
+    unshare -Urn -- "$rustc" "${guest[@]}" --cfg installed_audio --cfg installed_combined \
+        --crate-name ddb_installed_audio "$repo/compat/opensles/src/lib.rs" -o "$scratch/audio.o"
+    unshare -Urn -- "$lld" "${shared[@]}" --soname libOpenSLES.so --version-script "$here/src/installed_audio.exports" \
+        -o "$out/libOpenSLES.so" "$scratch/audio.o" "$bionic/lib64/bionic/libc.so"
+    readelf -h "$out/libOpenSLES.so" | grep 'Machine:.*AArch64' >/dev/null
+    readelf -d "$out/libOpenSLES.so" | grep -F 'Library soname: [libOpenSLES.so]' >/dev/null
+    (cd "$out"; sha256sum -- libandroid.so liblog.so libEGL.so libGLESv3.so host-egl libOpenSLES.so > ndk-combined-v1.sha256)
+    chmod 400 "$out/"{libOpenSLES.so,ndk-combined-v1.sha256}
+    rm -- "$out/ndk-surface-v1.sha256"
+    echo 'DDB installed combined registry built: native assets, dedicated Surface and OpenSL transports'
+else
+    echo 'DDB installed Surface registry built: actual scoped native window/Mesa EGL/GLES, config and log'
+fi

@@ -242,10 +242,14 @@ fn ready(fd:i32,events:i16)->bool {
     let mut p=PollFd{fd,events,revents:0};
     unsafe { poll(&mut p,1,1000)==1 && p.revents & events!=0 }
 }
-#[cfg(installed_audio)]
+#[cfg(all(installed_audio, not(installed_combined)))]
 const OUT_FD: i32 = 3;
-#[cfg(installed_audio)]
+#[cfg(all(installed_audio, not(installed_combined)))]
 const IN_FD: i32 = 4;
+#[cfg(all(installed_audio, installed_combined))]
+const OUT_FD: i32 = 5;
+#[cfg(all(installed_audio, installed_combined))]
+const IN_FD: i32 = 6;
 #[cfg(not(installed_audio))]
 const OUT_FD: i32 = 1;
 #[cfg(not(installed_audio))]

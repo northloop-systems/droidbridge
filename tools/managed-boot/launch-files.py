@@ -32,33 +32,44 @@ def snapshot(source, destination):
 def surface_receipts(stage):
     root = Path(stage)
     raw = root / "native-frame"
-    # These files are private outputs owned by the trusted supervisor, never
-    # guest-controlled paths. Do not publish the managed Canvas as the frame.
+
+    def bounded(path, limit):
+        if not path.is_file() or path.is_symlink() or not 0 < path.stat().st_size <= limit:
+            raise ValueError("missing or invalid native Surface receipt")
+        return path.read_bytes()
+
+    manifest_file = raw / "frames.txt"
+    lines = bounded(manifest_file, 512).splitlines(keepends=True)
+    if not 1 <= len(lines) <= 8:
+        raise ValueError("native Surface frame count out of bounds")
+    receipts = {"frames.txt": manifest_file, "canvas.commands": root / "frame.commands",
+                "classes.txt": root / "classes.txt"}
+    for index, line in enumerate(lines, 1):
+        match = re.fullmatch(rb"([1-8]) ([1-9][0-9]{0,9}) ([1-9][0-9]{0,2}) ([1-9][0-9]{0,2})\n", line)
+        if not match:
+            raise ValueError("invalid native Surface frame receipt")
+        sequence, generation, width, height = map(int, match.groups())
+        if sequence != index or not (generation <= 2147483647 and width <= 128 and height <= 128):
+            raise ValueError("native Surface sequence/geometry out of bounds")
+        rgba_file = raw / f"frame-{index}.rgba"
+        rgba = bounded(rgba_file, 128 * 128 * 4)
+        if len(rgba) != width * height * 4:
+            raise ValueError("native Surface pixel length disagrees with geometry")
+        rgb = bytes(channel for i in range(0, len(rgba), 4) for channel in rgba[i:i+3])
+        ppm_file = root / f"frame-{index}.ppm"
+        ppm_file.write_bytes(f"P6\n{width} {height}\n255\n".encode("ascii") + rgb)
+        receipts[rgba_file.name] = rgba_file
+        receipts[ppm_file.name] = ppm_file
+
+    # Retain the most recent real frame under the previous public filenames.
     geometry_file = raw / "surface.txt"
     rgba_file = raw / "frame.rgba"
-    if (not geometry_file.is_file() or geometry_file.is_symlink() or geometry_file.stat().st_size > 64
-            or not rgba_file.is_file() or rgba_file.is_symlink() or rgba_file.stat().st_size > 128 * 128 * 4):
-        raise ValueError("missing or invalid native Surface receipt")
-    geometry = geometry_file.read_bytes()
-    match = re.fullmatch(rb"([1-9][0-9]{0,9}) ([1-9][0-9]{0,2}) ([1-9][0-9]{0,2})\n", geometry)
-    if not match:
-        raise ValueError("invalid native Surface geometry receipt")
-    generation, width, height = map(int, match.groups())
-    if not (generation <= 2147483647 and width <= 128 and height <= 128):
-        raise ValueError("native Surface geometry out of bounds")
-    rgba = rgba_file.read_bytes()
-    if len(rgba) != width * height * 4:
-        raise ValueError("native Surface pixel length disagrees with geometry")
-    rgb = bytes(channel for i in range(0, len(rgba), 4) for channel in rgba[i:i+3])
-    # Atomic publication writes the actual native frame and separate managed receipt.
-    (root / "frame.ppm").write_bytes(f"P6\n{width} {height}\n255\n".encode("ascii") + rgb)
-    return {
-        "frame.ppm": root / "frame.ppm",
-        "frame.rgba": rgba_file,
-        "surface.txt": geometry_file,
-        "canvas.commands": root / "frame.commands",
-        "classes.txt": root / "classes.txt",
-    }
+    if (bounded(geometry_file, 64) != f"{generation} {width} {height}\n".encode("ascii")
+            or bounded(rgba_file, 128 * 128 * 4) != rgba):
+        raise ValueError("last Surface receipt disagrees with frame sequence")
+    (root / "frame.ppm").write_bytes(ppm_file.read_bytes())
+    receipts.update({"frame.ppm": root / "frame.ppm", "frame.rgba": rgba_file, "surface.txt": geometry_file})
+    return receipts
 
 def audio_receipt(stage):
     # Only the private trusted supervisor capture, not app-provided audio.
@@ -108,6 +119,8 @@ if __name__ == "__main__":
             publish(*args)
         elif operation == "publish-surface":
             publish(*args, surface=True)
+        elif operation == "publish-combined":
+            publish(*args, surface=True, audio=True)
         elif operation == "publish-audio":
             publish(*args, audio=True)
         else:

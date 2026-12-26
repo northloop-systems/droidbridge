@@ -5,10 +5,12 @@ use std::{cell::RefCell, io::{self, Write}, ptr, sync::atomic::Ordering, thread}
 
 mod arrays;
 mod strings;
+mod threads;
 enum Outcome { Scalar(i64), Reference(Handle) }
 
 struct Session {
     plan: Plan,
+    vm: *mut abi::Vm,
     classes: [Handle; MAX_CLASSES],
     registered: [bool; MAX_CLASSES],
 }
@@ -234,7 +236,7 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
         if g::array_signature(method.signature).is_some() {
             return arrays::finish(env, method.signature, packet, reference, &mut reader);
         }
-        let response = read_line(&mut reader).ok()?;
+        let response = threads::scalar_reply(session.vm, method.signature, &mut reader, &mut writer)?;
         let result = response.strip_prefix("GENERAL_RETURN ")?.parse::<i64>().ok()?;
         // A concurrent release/geometry change during the scoped native
         // call invalidates any staged frame, even if the guest completed.
@@ -422,7 +424,8 @@ unsafe fn bind(
     table.delete_global_ref?;
     table.unregister_natives?;
     let register = table.register_natives?;
-    let mut session = Session { plan, classes: [ptr::null_mut(); MAX_CLASSES], registered: [false; MAX_CLASSES] };
+    let vm = threads::owner_vm(env)?;
+    let mut session = Session { plan, vm, classes: [ptr::null_mut(); MAX_CLASSES], registered: [false; MAX_CLASSES] };
     let outcome = (|| {
         for owner in 0..session.plan.class_count {
             let local = get(env, owners, owner as i32);

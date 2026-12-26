@@ -184,12 +184,18 @@ fn native_callbacks(
 }
 
 fn spawn(argv: &[OsString], assets: Option<asset_pipes::Endpoints>) -> Result<Peer, Box<dyn std::error::Error>> {
+    spawn_services(argv, assets, None, None)
+}
+
+fn spawn_services(argv: &[OsString], assets: Option<asset_pipes::Endpoints>, audio: Option<asset_pipes::Endpoints>, graphics: Option<asset_pipes::Endpoints>) -> Result<Peer, Box<dyn std::error::Error>> {
     let (script, rest) = argv.split_first().ok_or("empty fixture command")?;
     let mut command = Command::new("bash");
     command.arg(script);
     if let Some(endpoints) = assets {
         endpoints.install(&mut command);
     }
+    if let Some(endpoints) = audio { endpoints.install_at(&mut command, 5, 6); }
+    if let Some(endpoints) = graphics { endpoints.install_at(&mut command, 7, 8); }
     Ok(Peer(command.args(rest).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?))
 }
 
@@ -202,7 +208,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let surface = args.first().is_some_and(|arg| arg == "--installed-general-surface");
     let native_assets = args.first().is_some_and(|arg| arg == "--installed-general-assets");
     let audio = args.first().is_some_and(|arg| arg == "--installed-general-audio");
-    let args = &args[usize::from(installed || general || surface || native_assets || audio)..];
+    let threads = args.first().is_some_and(|arg| arg == "--installed-general-threads");
+    let combined = args.first().is_some_and(|arg| arg == "--installed-general-combined");
+    let args = &args[usize::from(installed || general || surface || native_assets || audio || combined || threads)..];
     let endpoints = if with_assets {
         let (jvm, guest) = asset_pipes::take_inherited()?;
         (Some(jvm), Some(guest))
@@ -212,6 +220,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let separator = args.iter().position(|arg| arg == "--").ok_or("missing fixture command separator")?;
     let (java_args, right) = args.split_at(separator);
     let right = &right[1..];
+    if combined {
+        let marker = right.iter().position(|arg| arg == "--installed-graphics").ok_or("missing installed renderer")?;
+        let (guest, services) = right.split_at(marker);
+        if services.len() != 6 || services[4] != "--installed-audio" || guest.is_empty() { return Err("invalid combined service command".into()); }
+        let graphics = general_supervisor::SurfaceGraphics { command: &services[1..3], output: Path::new(&services[3]) };
+        return general_supervisor::run(java_args, guest, endpoints, Some(graphics), true, Some(Path::new(&services[5])), false);
+    }
     if surface {
         let marker = right.iter().position(|arg| arg == "--installed-graphics").ok_or("missing installed renderer")?;
         let (guest, graphics) = right.split_at(marker);
@@ -219,16 +234,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let graphics = general_supervisor::SurfaceGraphics {
             command: &graphics[1..3], output: Path::new(&graphics[3]),
         };
-        return general_supervisor::run(java_args, guest, endpoints, Some(graphics), false, None);
+        return general_supervisor::run(java_args, guest, endpoints, Some(graphics), false, None, false);
     }
     if audio {
         let marker = right.iter().position(|arg| arg == "--installed-audio").ok_or("missing installed audio output")?;
         let (guest, output) = right.split_at(marker);
         if guest.is_empty() || output.len() != 2 { return Err("invalid installed audio output".into()); }
-        return general_supervisor::run(java_args, guest, endpoints, None, false, Some(Path::new(&output[1])));
+        return general_supervisor::run(java_args, guest, endpoints, None, false, Some(Path::new(&output[1])), false);
     }
-    if native_assets { return general_supervisor::run(java_args, right, endpoints, None, true, None); }
-    if general { return general_supervisor::run(java_args, right, endpoints, None, false, None); }
+    if native_assets { return general_supervisor::run(java_args, right, endpoints, None, true, None, false); }
+    if threads { return general_supervisor::run(java_args, right, endpoints, None, false, None, true); }
+    if general { return general_supervisor::run(java_args, right, endpoints, None, false, None, false); }
     if installed { return installed_native(java_args, right, endpoints); }
     if let Some(mark) = right.iter().position(|arg| {
         arg == "--interaction-graphics" || arg == "--interaction-audio" || arg == "--interaction-audio-nack"

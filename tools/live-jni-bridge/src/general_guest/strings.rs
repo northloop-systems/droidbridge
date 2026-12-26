@@ -1,6 +1,6 @@
 //! Call-scoped guest Java String construction, checked against canonical JNI
 //! UTF-16/modified UTF-8 semantics. No live JVM references in guest memory.
-use super::{State, Env, Handle, emit, g, MAX_CALLS, ptr};
+use super::{State, Env, Handle, emit, g, MAX_CALLS, ptr, owner_state};
 use super::super::write;
 use core::ffi::c_char;
 
@@ -49,7 +49,7 @@ unsafe fn commit(state: &mut State, kind: usize, units: usize, bytes: usize) -> 
 }
 
 pub(super) unsafe extern "system" fn new_string(env: *mut Env, units: *const u16, length: i32) -> Handle {
-    let state = &mut *env.cast::<State>();
+    let Some(state) = owner_state(env) else { return ptr::null_mut(); };
     if !available(state) || !(0..=g::MAX_UTF16 as i32).contains(&length) || (length != 0 && units.is_null()) {
         diagnostic(b"DDB JNI NewString refused: bounds or lifetime\n");
         state.failed = true; return ptr::null_mut();
@@ -64,7 +64,7 @@ pub(super) unsafe extern "system" fn new_string(env: *mut Env, units: *const u16
 }
 
 pub(super) unsafe extern "system" fn new_string_utf(env: *mut Env, bytes: *const c_char) -> Handle {
-    let state = &mut *env.cast::<State>();
+    let Some(state) = owner_state(env) else { return ptr::null_mut(); };
     let receipt = (|| {
         if !available(state) || bytes.is_null() { return None; }
         let mut len = 0;

@@ -77,9 +77,75 @@ pub struct Native {
     pub slots212_214: [Handle; 3],
     pub register_natives: Option<unsafe extern "system" fn(*mut Env, Handle, *const NativeMethod, i32) -> i32>,
     pub unregister_natives: Option<unsafe extern "system" fn(*mut Env, Handle) -> i32>,
-    pub slots217_227: [Handle; 11],
+    pub slots217_218: [Handle; 2],
+    pub get_java_vm: Option<unsafe extern "system" fn(*mut Env, *mut *mut Vm) -> i32>,
+    pub slots220_227: [Handle; 8],
     pub exception_check: Option<unsafe extern "system" fn(*mut Env) -> u8>,
 }
+
+impl Native {
+    /// Restricted JNI workers intentionally expose only explicitly supported
+    /// entries; all other slots remain unavailable.
+    pub const fn empty() -> Self {
+        Self {
+            reserved: [core::ptr::null_mut(); 4],
+            get_version: None,
+            slot5: core::ptr::null_mut(),
+            find_class: None,
+            slots7_20: [core::ptr::null_mut(); 14],
+            new_global_ref: None,
+            delete_global_ref: None,
+            delete_local_ref: None,
+            is_same_object: None,
+            slots25_30: [core::ptr::null_mut(); 6],
+            get_object_class: None,
+            is_instance_of: None,
+            get_method_id: None,
+            slots34_35: [core::ptr::null_mut(); 2],
+            call_object_method_a: None,
+            slots37_50: [core::ptr::null_mut(); 14],
+            call_int_method_a: None,
+            slots52_53: [core::ptr::null_mut(); 2],
+            call_long_method_a: None,
+            slots55_112: [core::ptr::null_mut(); 58],
+            get_static_method_id: None,
+            slots114_118: [core::ptr::null_mut(); 5],
+            call_static_boolean_method_a: None,
+            slots120_162: [core::ptr::null_mut(); 43],
+            new_string: None,
+            get_string_length: None,
+            get_string_chars: None,
+            release_string_chars: None,
+            new_string_utf: None,
+            get_string_utf_length: None,
+            get_string_utf_chars: None,
+            release_string_utf_chars: None,
+            get_array_length: None,
+            slot172: core::ptr::null_mut(),
+            get_object_array_element: None,
+            slots174_175: [core::ptr::null_mut(); 2],
+            new_byte_array: None,
+            slots177_178: [core::ptr::null_mut(); 2],
+            new_int_array: None,
+            slots180_199: [core::ptr::null_mut(); 20],
+            get_byte_array_region: None,
+            slots201_202: [core::ptr::null_mut(); 2],
+            get_int_array_region: None,
+            slots204_207: [core::ptr::null_mut(); 4],
+            set_byte_array_region: None,
+            slots209_210: [core::ptr::null_mut(); 2],
+            set_int_array_region: None,
+            slots212_214: [core::ptr::null_mut(); 3],
+            register_natives: None,
+            unregister_natives: None,
+            slots217_218: [core::ptr::null_mut(); 2],
+            get_java_vm: None,
+            slots220_227: [core::ptr::null_mut(); 8],
+            exception_check: None,
+        }
+    }
+}
+
 
 #[repr(C)]
 pub struct Vm {
@@ -88,8 +154,12 @@ pub struct Vm {
 
 #[repr(C)]
 pub struct Invoke {
-    pub unused: [Handle; 6],
+    pub reserved: [Handle; 3],
+    pub destroy_vm: Option<unsafe extern "system" fn(*mut Vm) -> i32>,
+    pub attach_current_thread: Option<unsafe extern "system" fn(*mut Vm, *mut Handle, Handle) -> i32>,
+    pub detach_current_thread: Option<unsafe extern "system" fn(*mut Vm) -> i32>,
     pub get_env: Option<unsafe extern "system" fn(*mut Vm, *mut Handle, i32) -> i32>,
+    pub attach_current_thread_as_daemon: Option<unsafe extern "system" fn(*mut Vm, *mut Handle, Handle) -> i32>,
 }
 
 const _: () = {
@@ -127,8 +197,12 @@ const _: () = {
     assert!(offset_of!(Native, release_string_utf_chars) == 170 * SLOT);
     assert!(offset_of!(Native, register_natives) == 215 * SLOT);
     assert!(offset_of!(Native, unregister_natives) == 216 * SLOT);
+    assert!(offset_of!(Native, get_java_vm) == 219 * SLOT);
     assert!(offset_of!(Native, exception_check) == 228 * SLOT);
+    assert!(offset_of!(Invoke, attach_current_thread) == 4 * SLOT);
+    assert!(offset_of!(Invoke, detach_current_thread) == 5 * SLOT);
     assert!(offset_of!(Invoke, get_env) == 6 * SLOT);
+    assert!(offset_of!(Invoke, attach_current_thread_as_daemon) == 7 * SLOT);
 };
 
 #[inline(always)]

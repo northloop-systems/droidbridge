@@ -1,6 +1,6 @@
 //! Explicit installed-Surface EGL adapter. A real managed receipt backs the
 //! guest ANativeWindow; the host uses Mesa offscreen EGL to render it.
-use super::{ddb_egl_wire, read, write, Token, DISPLAY, CONFIG, SURFACE, CURRENT};
+use super::{ddb_egl_wire, read, write, Token, DISPLAY, CONFIG, CURRENT, OUT_FD, IN_FD};
 use core::{ptr, sync::atomic::{AtomicU32, AtomicUsize, Ordering}};
 
 extern "C" {
@@ -14,10 +14,38 @@ static GENERATION: AtomicU32 = AtomicU32::new(0);
 static WIDTH: AtomicU32 = AtomicU32::new(0);
 static HEIGHT: AtomicU32 = AtomicU32::new(0);
 static PRESENTED: AtomicU32 = AtomicU32::new(0);
+static SURFACE: AtomicUsize = AtomicUsize::new(0);
+static CONTEXT: AtomicUsize = AtomicUsize::new(0);
+// Opaque, non-dereferenceable guest EGL handles. A new scope cannot rebind
+// a previous surface or context handle, including after same-generation resize.
+// The monotonic lifetime counter is bounded and never wraps.
+static NEXT_TOKEN: AtomicUsize = AtomicUsize::new(0x100);
+
+fn fresh_token() -> Option<usize> {
+    NEXT_TOKEN.fetch_update(Ordering::Relaxed, Ordering::Relaxed,
+        |next| (next < 0x10000).then_some(next + 1)).ok()
+}
+
+pub(super) fn create_context() -> Token {
+    if SURFACE.load(Ordering::Relaxed) == 0 || CONTEXT.load(Ordering::Relaxed) != 0 {
+        return ptr::null_mut();
+    }
+    let Some(token) = fresh_token() else { return ptr::null_mut(); };
+    if ddb_egl_wire(5, 0, 0, 0, 0) != 1 { return ptr::null_mut(); }
+    CONTEXT.store(token, Ordering::Relaxed);
+    ptr::without_provenance_mut(token)
+}
+
+pub(super) fn current_tokens(draw: Token, read: Token, context: Token) -> bool {
+    let surface = SURFACE.load(Ordering::Relaxed);
+    let current_context = CONTEXT.load(Ordering::Relaxed);
+    surface != 0 && current_context != 0 && draw.addr() == surface
+        && read.addr() == surface && context.addr() == current_context
+}
 
 unsafe fn transfer(mut data: *mut u8, mut length: usize, send: bool) -> bool {
     while length != 0 {
-        let n = if send { write(1, data, length) } else { read(0, data, length) };
+        let n = if send { write(OUT_FD, data, length) } else { read(IN_FD, data, length) };
         if n <= 0 || n as usize > length { return false; }
         data = data.add(n as usize);
         length -= n as usize;
@@ -36,6 +64,7 @@ pub unsafe extern "C" fn eglCreateWindowSurface(
         || WINDOW.load(Ordering::Relaxed) != 0 {
         return ptr::null_mut();
     }
+    let Some(token) = fresh_token() else { return ptr::null_mut(); };
     let mut geometry = [0u32; 3];
     if ddb_surface_egl_acquire(window, geometry.as_mut_ptr()) != 0 { return ptr::null_mut(); }
     let [generation, width, height] = geometry;
@@ -49,7 +78,8 @@ pub unsafe extern "C" fn eglCreateWindowSurface(
     WIDTH.store(width, Ordering::Relaxed);
     HEIGHT.store(height, Ordering::Relaxed);
     PRESENTED.store(0, Ordering::Relaxed);
-    SURFACE
+    SURFACE.store(token, Ordering::Relaxed);
+    ptr::without_provenance_mut(token)
 }
 
 #[no_mangle]
@@ -58,8 +88,8 @@ pub unsafe extern "C" fn eglSwapBuffers(display: Token, surface: Token) -> u32 {
     let generation = GENERATION.load(Ordering::Relaxed);
     let width = WIDTH.load(Ordering::Relaxed);
     let height = HEIGHT.load(Ordering::Relaxed);
-    if display != DISPLAY || surface != SURFACE || window == 0 || generation == 0
-        || CURRENT.load(Ordering::Relaxed) == 0 || PRESENTED.load(Ordering::Relaxed) != 0
+    if display != DISPLAY || surface.is_null() || surface.addr() != SURFACE.load(Ordering::Relaxed) || window == 0 || generation == 0
+        || CURRENT.load(Ordering::Relaxed) == 0 || PRESENTED.load(Ordering::Relaxed) >= 3
         || !(1..=128).contains(&width) || !(1..=128).contains(&height) {
         return 0;
     }
@@ -77,7 +107,7 @@ pub unsafe extern "C" fn eglSwapBuffers(display: Token, surface: Token) -> u32 {
         || !transfer((&mut ack as *mut u32).cast(), 4, false) || ack != 1 {
         return 0;
     }
-    PRESENTED.store(1, Ordering::Relaxed);
+    PRESENTED.fetch_add(1, Ordering::Relaxed);
     1
 }
 
@@ -89,6 +119,8 @@ pub unsafe extern "C" fn eglTerminate(display: Token) -> u32 {
         return 0;
     }
     CURRENT.store(0, Ordering::Relaxed);
+    SURFACE.store(0, Ordering::Relaxed);
+    CONTEXT.store(0, Ordering::Relaxed);
     GENERATION.store(0, Ordering::Relaxed);
     WIDTH.store(0, Ordering::Relaxed);
     HEIGHT.store(0, Ordering::Relaxed);

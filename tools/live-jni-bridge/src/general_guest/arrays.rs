@@ -1,6 +1,6 @@
 //! Call-scoped primitive arrays in the isolated native worker. Host array
 //! pointers never leave JNI; exact results and writeback are validated.
-use super::{State, Env, Handle, emit, read_name, g, MAX_CALLS, ptr};
+use super::{State, Env, Handle, emit, read_name, g, MAX_CALLS, ptr, owner_state};
 use super::super::write;
 
 fn diagnostic(message: &[u8]) { unsafe { write(2, message.as_ptr(), message.len()); } }
@@ -59,13 +59,13 @@ unsafe fn access(state: &mut State, array: Handle) -> Option<Access> {
 }
 
 pub(super) unsafe extern "system" fn length(env: *mut Env, array: Handle) -> i32 {
-    let state = &mut *env.cast::<State>();
+    let Some(state) = owner_state(env) else { return -1; };
     if let Some(access) = access(state, array) { access.len as i32 }
     else { state.failed = true; -1 }
 }
 
 unsafe fn allocate(env: *mut Env, length: i32, kind: usize) -> Handle {
-    let state = &mut *env.cast::<State>();
+    let Some(state) = owner_state(env) else { return ptr::null_mut(); };
     let valid = state.active_method.and_then(|id| g::array_signature(state.plan.methods[id].signature))
         .is_some_and(|(_, output)| output == kind);
     if !valid || state.arrays.allocated || usize::try_from(length).ok().and_then(|len| g::array_hex_len(kind, len)).is_none() {
@@ -95,7 +95,7 @@ unsafe fn range(state: &mut State, array: Handle, start: i32, len: i32, kind: us
 macro_rules! region {
     ($get:ident, $set:ident, $kind:expr, $elem:ty) => {
         pub(super) unsafe extern "system" fn $get(env: *mut Env, array: Handle, start: i32, len: i32, out: *mut $elem) {
-            let state = &mut *env.cast::<State>();
+            let Some(state) = owner_state(env) else { return; };
             if len != 0 && out.is_null() { state.failed = true; return; }
             let Some(values) = range(state, array, start, len, $kind) else {
                 diagnostic(b"DDB JNI array region refused: bounds or type\n"); state.failed = true; return;
@@ -103,7 +103,7 @@ macro_rules! region {
             for (i, &value) in values.iter().enumerate() { out.add(i).write(value as $elem); }
         }
         pub(super) unsafe extern "system" fn $set(env: *mut Env, array: Handle, start: i32, len: i32, input: *const $elem) {
-            let state = &mut *env.cast::<State>();
+            let Some(state) = owner_state(env) else { return; };
             if len != 0 && input.is_null() { state.failed = true; return; }
             let Some(values) = range(state, array, start, len, $kind) else {
                 diagnostic(b"DDB JNI array region refused: bounds or type\n"); state.failed = true; return;
