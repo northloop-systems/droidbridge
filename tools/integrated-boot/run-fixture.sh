@@ -61,7 +61,7 @@ if [[ $# -ge 13 ]]; then
     exit 0
 fi
 if [[ $frame_name == gles-frame.rgba ]]; then
-    expected=71ff7bdb2b69da5b9f077bcc65570bb8d41cb0e488ee7dd429881a3efb021cf5
+    expected=f5c6c58981062b1a49f923ac1a1a20701993e0c499a71f5351946f8c216da9a2
 fi
 bash "$tools/native-services-probe/run-qemu-native-services-fixture.sh" \
     "$6" "$7" "$8" "$9" "${10}" "${bionic_output[@]}" < "$candidate/$frame_name" > "$candidate/native-post.rgba"

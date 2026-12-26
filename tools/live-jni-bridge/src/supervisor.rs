@@ -10,6 +10,7 @@ use std::{
 mod asset_pipes;
 mod audio_transport;
 mod session_transport;
+mod graphics_transport;
 
 struct Peer(Child);
 impl Drop for Peer {
@@ -186,17 +187,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut render_in = host.0.stdin.take().ok_or("graphics host input")?;
         let mut render_out = BufReader::new(host.0.stdout.take().ok_or("graphics host output")?);
         let mut frame = [0u8; 32 * 24 * 4];
-        for expected in 1u32..=11 {
+        for expected in [1u32,2,3,4,5,6,10,11] {
             let mut graphics = [0u8; 24];
             gr.read_exact(&mut graphics)?;
-            if graphics[..4] != expected.to_le_bytes() {
-                return Err("out-of-sequence guest EGL command".into());
-            }
-            if bad_draw && expected == 9 {
-                // Negative control for the generated fixture only: require the real
-                // host decoder to refuse a count=2 triangle without producing a frame.
-                graphics[12..16].copy_from_slice(&2u32.to_le_bytes());
-            }
+            let graphics = graphics_transport::next_egl(
+                graphics, expected, &mut gr, &mut gw, &mut render_in, &mut render_out, bad_draw,
+            )?;
             render_in.write_all(&graphics)?;
             let mut reply = [0u8; 4];
             render_out.read_exact(&mut reply)?;

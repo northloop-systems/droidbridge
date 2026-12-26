@@ -17,7 +17,7 @@ done
 case "$mode" in
     managed) ;;
     gles)
-        unshare -Urn -- python3 -I "$tools/gles-probe/verify-triangle.py" "$stage/gles-frame.rgba"
+        unshare -Urn -- python3 -I "$tools/gles-probe/verify-indexed.py" "$stage/gles-frame.rgba"
         ;;
     interaction|interaction-audio)
         unshare -Urn -- python3 -I "$tools/gles-probe/verify-session.py" "$stage/session-frames"

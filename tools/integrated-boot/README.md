@@ -57,7 +57,7 @@ no external APK input and never binds a user's library or home directory.
    with the selected image and expected SHA-256 on three actual posts.
 
 With the optional [GLES mode](../gles-probe/README.md), the same signed
-APK native call also draws a genuine Mesa OpenGL ES 3 triangle through DDB's
+APK native call also draws an indexed color gradient with Mesa OpenGL ES 3 through DDB's
 Bionic EGL/GLES shims, then explicitly tears down the pbuffer and context.
 The resulting real readback, not the reference Canvas raster, is posted and
 checked. Without that option this remains the software Canvas proof.

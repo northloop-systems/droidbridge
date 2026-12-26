@@ -12,8 +12,8 @@ use super::{Peer, asset_pipes::Endpoints, audio_transport::{AudioStream, next_re
 
 type AnyError = Box<dyn std::error::Error>;
 const INIT: &[u32] = &[1, 2, 3, 4, 5, 6];
-const FRAME: &[u32] = &[7, 8, 12, 9, 10];
-const RESIZE: &[u32] = &[13, 7, 8, 12, 9, 10];
+const FRAME: &[u32] = &[10];
+const RESIZE: &[u32] = &[13, 10];
 
 struct Step {
     ticket: i32,
@@ -58,13 +58,6 @@ impl Streams {
     }
 }
 
-fn exact_input(payload: &[u8; 24], event: u32) -> Result<(), AnyError> {
-    if payload[..4] != event.to_le_bytes() {
-        return Err("unexpected graphics operation for lifecycle stage".into());
-    }
-    Ok(())
-}
-
 pub(super) fn run(
     java: &[OsString], guest: &[OsString], graphics: &[OsString], frames_out: &Path,
     mut audio: Option<AudioStream>, endpoints: (Option<Endpoints>, Option<Endpoints>),
@@ -101,7 +94,10 @@ pub(super) fn run(
                 &mut guest.reader, &mut guest.writer, audio.as_mut(), session.phase() == Phase::Running,
             )?);
             guest.reader.read_exact(&mut request[4..])?;
-            exact_input(&request, expected)?;
+            let request = super::graphics_transport::next_egl(
+                request, expected, &mut guest.reader, &mut guest.writer,
+                &mut renderer.writer, &mut renderer.reader, false,
+            )?;
             renderer.writer.write_all(&request)?;
             let mut reply = [0u8; 4];
             renderer.reader.read_exact(&mut reply)?;
