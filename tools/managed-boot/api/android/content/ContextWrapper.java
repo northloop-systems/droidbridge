@@ -4,6 +4,10 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
 
 public class ContextWrapper extends Context {
     private Context base;
@@ -20,6 +24,22 @@ public class ContextWrapper extends Context {
     private Context attached() {
         if (base == null) throw new IllegalStateException("context not attached");
         return base;
+    }
+
+    @Override public File getFilesDir() {
+        return attached().getFilesDir();
+    }
+    @Override public File getCacheDir() {
+        return attached().getCacheDir();
+    }
+    @Override public FileInputStream openFileInput(String name) throws FileNotFoundException {
+        return attached().openFileInput(name);
+    }
+    @Override public FileOutputStream openFileOutput(String name, int mode) throws FileNotFoundException {
+        return attached().openFileOutput(name, mode);
+    }
+    @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+        return attached().getSharedPreferences(name, mode);
     }
 
     @Override public Context getApplicationContext() { return attached().getApplicationContext(); }

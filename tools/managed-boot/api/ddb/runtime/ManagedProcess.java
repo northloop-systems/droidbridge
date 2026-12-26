@@ -7,6 +7,7 @@ import android.content.ComponentName;
 import android.content.ContentProvider;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
@@ -15,6 +16,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import ddb.assets.AssetBackend;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -30,7 +35,8 @@ final class ManagedProcess {
 
     static String run(StartupProfile profile, ClassLoader loader, AssetBackend backend, ActivityRun entry)
             throws ReflectiveOperationException {
-        try (AssetManager assets = new AssetManager(backend)) {
+        try (AssetManager assets = new AssetManager(backend);
+             AppStorage storage = new AppStorage(profile.packageName)) {
             Objects.requireNonNull(entry, "activity runner");
             Looper.RuntimeMain main = Looper.prepareMainLooperForRuntime();
             Handler queue = new Handler(Looper.getMainLooper());
@@ -39,7 +45,7 @@ final class ManagedProcess {
                 enqueue(queue, () -> {
                     final Activity activity;
                     try {
-                        activity = start(profile, loader, assets);
+                        activity = start(profile, loader, assets, storage);
                     } catch (ReflectiveOperationException failure) {
                         throw new StartupFailure(failure);
                     }
@@ -79,10 +85,10 @@ final class ManagedProcess {
         StartupFailure(ReflectiveOperationException failure) { super(failure); }
     }
 
-    private static Activity start(StartupProfile profile, ClassLoader loader, AssetManager assets) throws ReflectiveOperationException {
+    private static Activity start(StartupProfile profile, ClassLoader loader, AssetManager assets, AppStorage storage) throws ReflectiveOperationException {
         Objects.requireNonNull(profile);
         Objects.requireNonNull(loader);
-        ProcessContext context = new ProcessContext(profile, loader, Objects.requireNonNull(assets));
+        ProcessContext context = new ProcessContext(profile, loader, Objects.requireNonNull(assets), storage);
         AppComponentFactory factory = AppComponentFactory.ddbInstantiate(loader, profile.factoryName, AppComponentFactory.class);
         ClassLoader selected = factory.instantiateClassLoader(loader, context.getApplicationInfo());
         if (selected != loader) throw new UnsupportedOperationException("alternate Android app classloader");
@@ -113,6 +119,7 @@ final class ManagedProcess {
     }
 
     private static final class ProcessContext extends Context {
+        final AppStorage storage;
         final StartupProfile profile;
         final ClassLoader loader;
         final AssetManager assets;
@@ -120,11 +127,28 @@ final class ManagedProcess {
         final Map<String, ContentProvider> liveProviders = new LinkedHashMap<>();
         Application application;
 
-        ProcessContext(StartupProfile profile, ClassLoader loader, AssetManager assets) {
+        ProcessContext(StartupProfile profile, ClassLoader loader, AssetManager assets, AppStorage storage) {
+            this.storage = storage;
             this.profile = profile;
             this.loader = loader;
             this.assets = assets;
             this.packages = new LocalPackageManager(profile);
+        }
+
+        @Override public File getFilesDir() {
+            return storage.getFilesDir();
+        }
+        @Override public File getCacheDir() {
+            return storage.getCacheDir();
+        }
+        @Override public FileInputStream openFileInput(String name) throws FileNotFoundException {
+            return storage.openFileInput(name);
+        }
+        @Override public FileOutputStream openFileOutput(String name, int mode) throws FileNotFoundException {
+            return storage.openFileOutput(name, mode);
+        }
+        @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+            return storage.getSharedPreferences(name, mode);
         }
 
         @Override public Context getApplicationContext() {
