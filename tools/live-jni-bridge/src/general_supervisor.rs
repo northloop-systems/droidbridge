@@ -42,6 +42,21 @@ fn array_payload(reader: &mut impl BufRead, writer: &mut impl Write, kind: usize
     Ok(())
 }
 
+fn string_payload(reader: &mut impl BufRead, writer: &mut impl Write, utf16: usize, utf8: usize) -> Result<(), Box<dyn std::error::Error>> {
+    let mut hex = [0u8; g::MAX_HEX + 1];
+    for expected in [utf16 * 4, utf8 * 2] {
+        let len = line_into(reader, &mut hex).ok_or("invalid bounded JNI String payload")?;
+        if len != expected || hex[..len].iter().any(|&byte| g::hex_value(byte).is_none()) {
+            return Err("invalid bounded JNI String payload".into());
+        }
+        // Private same-session transport only; do not log contents.
+        writer.write_all(&hex[..len])?;
+        writer.write_all(b"\n")?;
+        hex[..len].fill(0);
+    }
+    Ok(())
+}
+
 struct WorkerProgress {
     last: u32,
     completed: u32,
@@ -266,18 +281,14 @@ pub(super) fn run(
         let [a,b,c] = packet.args;
         writeln!(gw, "C {id} {a} {b} {c} {} {} {} {} {}",
             packet.kind, packet.owner, u8::from(packet.alias), packet.utf16, packet.utf8)?;
-        if packet.kind == g::REF_STRING {
-            let mut hex = [0u8; g::MAX_HEX + 1];
-            for expected in [packet.utf16 * 4, packet.utf8 * 2] {
-                let len = line_into(&mut jr, &mut hex).ok_or("invalid bounded JNI String payload")?;
-                if len != expected || hex[..len].iter().any(|&byte| g::hex_value(byte).is_none()) {
-                    return Err("invalid bounded JNI String payload".into());
-                }
-                // Private same-session transport only; do not log contents.
-                gw.write_all(&hex[..len])?;
-                gw.write_all(b"\n")?;
-                hex[..len].fill(0);
-            }
+        if packet.kind == g::REF_STRING { string_payload(&mut jr, &mut gw, packet.utf16, packet.utf8)?; }
+        if method.signature == 34 {
+            let len = line_into(&mut jr, &mut buf).ok_or("invalid second JNI String header")?;
+            let header = buf[..len].strip_prefix(b"SECOND_STRING ")
+                .and_then(|fields| g::SecondString::parse(fields.split(|&b| b == b' ')))
+                .filter(|&header| header.valid(packet)).ok_or("invalid second JNI String header")?;
+            writeln!(gw, "SECOND_STRING {} {} {} {}", header.kind, u8::from(header.alias), header.utf16, header.utf8)?;
+            if header.kind == g::REF_STRING { string_payload(&mut jr, &mut gw, header.utf16, header.utf8)?; }
         }
         if matches!(method.signature, 30 | 31) {
             let length = line_into(&mut gr, &mut buf).ok_or("JNI String call failed before a valid return receipt")?;

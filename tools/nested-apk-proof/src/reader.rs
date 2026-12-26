@@ -1,5 +1,5 @@
 //! Private read-only protocol for feeding the official APK Signature verifier.
-use droidbridge::{install_metadata::InstallMetadata, nested_apk::NestedApk, packaged_assets::{AssetArchive, AssetFile}};
+use droidbridge::{install_metadata::{InstallMetadata, asset_only_extent}, nested_apk::NestedApk, packaged_assets::{AssetArchive, AssetFile}};
 use std::{
     collections::BTreeMap,
     io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
@@ -158,6 +158,7 @@ fn run() -> io::Result<()> {
     tx.flush()?;
     let mut buffer = vec![0; MAX_REQUEST];
     let mut metadata_sent = false;
+    let mut role_sent = false;
     loop {
         let mut request = [0; 12];
         if rx.read(&mut request[..1])? == 0 {
@@ -176,6 +177,17 @@ fn run() -> io::Result<()> {
         // asset mode; callers of the asset service never get raw APK reads.
         if offset == u64::MAX && amount == 0 {
             return serve_assets(view, &mut rx, &mut tx);
+        }
+        if offset == u64::MAX - 2 && amount == 0 {
+            if metadata_sent || role_sent { return Err(value_error()); }
+            role_sent = true;
+            let len = view.len();
+            let expanded = asset_only_extent(&mut view, len)
+                .map_err(|e| private_issue("verified asset-only member classification", e))?;
+            tx.write_all(b"DDBROLE1")?;
+            tx.write_all(&expanded.unwrap_or(0).to_be_bytes())?;
+            tx.flush()?;
+            continue;
         }
         if offset == u64::MAX - 1 && amount == 0 {
             if metadata_sent { return Err(value_error()); }

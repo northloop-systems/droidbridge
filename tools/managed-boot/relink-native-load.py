@@ -6,6 +6,7 @@ The trusted launcher supplies the checked target and verifies app ownership.
 """
 from pathlib import Path
 import struct
+import re
 import sys
 import zipfile
 
@@ -104,14 +105,14 @@ def relink(data):
     return bytes(mutable[:pool_end]) + extra + bytes(mutable[pool_end:]), len(selected)
 
 
-def relink_jar(source, destination):
+def relink_jar(source, destination, member_budget=MAX_MEMBERS):
     if source.stat().st_size > MAX_JAR or destination.exists() or destination.is_symlink():
         fail("translated jar input/output bounds")
     changed = 0
     with zipfile.ZipFile(source) as original:
         members = original.infolist()
         names = [member.filename for member in members]
-        if (len(names) > MAX_MEMBERS or len(names) != len(set(names))
+        if (len(names) > member_budget or len(names) != len(set(names))
                 or sum(member.file_size for member in members) > MAX_JAR):
             fail("translated jar member budget")
         # Allocate a fresh destination exclusively. The launch staging owner
@@ -132,9 +133,16 @@ def relink_jar(source, destination):
 
 
 def main():
-    if len(sys.argv) != 3:
-        fail("usage: relink-native-load.py TRANSLATED_JAR NEW_LINKED_JAR")
-    relink_jar(Path(sys.argv[1]), Path(sys.argv[2]))
+    args = sys.argv[1:]
+    member_budget = MAX_MEMBERS
+    if args and args[0].startswith("--class-budget="):
+        value = args.pop(0).split("=", 1)[1]
+        if not re.fullmatch(r"[1-9][0-9]{4}", value) or not MAX_MEMBERS < int(value) <= 50000:
+            fail("invalid native relink class budget")
+        member_budget = int(value) + 128
+    if len(args) != 2:
+        fail("usage: relink-native-load.py [--class-budget=N] TRANSLATED_JAR NEW_LINKED_JAR")
+    relink_jar(Path(args[0]), Path(args[1]), member_budget)
 
 
 if __name__ == "__main__":

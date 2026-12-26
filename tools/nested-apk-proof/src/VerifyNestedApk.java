@@ -67,6 +67,21 @@ public final class VerifyNestedApk {
             replies.readFully(buffer, 0, count);
         }
 
+        // The trusted installer calls only after verifying this same open
+        // view's signature; zero means it is not a strict asset-only member.
+        synchronized long assetOnlyExtent() throws IOException {
+            requests.writeLong(-3L);
+            requests.writeInt(0);
+            requests.flush();
+            byte[] magic = new byte[8];
+            replies.readFully(magic);
+            long expanded = replies.readLong();
+            if (!Arrays.equals(magic, "DDBROLE1".getBytes(StandardCharsets.US_ASCII))
+                    || expanded < 0 || expanded > 1792L * 1024 * 1024)
+                throw new IOException("invalid verified asset-only classification");
+            return expanded;
+        }
+
         synchronized InstallIdentity.Member identity() throws IOException {
             requests.writeLong(-2L);
             requests.writeInt(0);
@@ -373,6 +388,18 @@ public final class VerifyNestedApk {
             throw new IOException("official APK signature verification rejected member");
         }
         return MessageDigest.getInstance("SHA-256").digest(signers.get(0).getEncoded());
+    }
+
+    static byte[] signerBoth(Bridge bridge) throws Exception {
+        byte[] signer = signer(bridge);
+        var source = new Slice(bridge, 0, bridge.size);
+        var both = new ApkVerifier.Builder(source).setMinCheckedPlatformVersion(24).build().verify();
+        if (!both.isVerified() || !both.isVerifiedUsingV2Scheme() || !both.isVerifiedUsingV3Scheme()
+                || both.getSignerCertificates().size() != 1
+                || !MessageDigest.isEqual(signer, MessageDigest.getInstance("SHA-256")
+                        .digest(both.getSignerCertificates().get(0).getEncoded())))
+            throw new IOException("verified asset-only members require v2 and v3 signatures");
+        return signer;
     }
 
     private VerifyNestedApk() { }

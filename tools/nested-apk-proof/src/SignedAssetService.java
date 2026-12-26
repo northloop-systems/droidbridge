@@ -19,6 +19,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableSet;
@@ -89,6 +90,14 @@ public final class SignedAssetService implements AutoCloseable {
 
     static SignedAssetService admit(String reader, Path bundle, String pkg, String abi, List<String> exactMembers)
             throws Exception {
+        return admit(reader, bundle, pkg, abi, exactMembers, 0, null);
+    }
+
+    static SignedAssetService admit(String reader, Path bundle, String pkg, String abi, List<String> exactMembers,
+                                    long assetBudget, byte[] expectedSigner) throws Exception {
+        if (assetBudget != 0 && (assetBudget <= MAX_ASSET || assetBudget > 1792L * 1024 * 1024
+                || expectedSigner == null || expectedSigner.length != 32))
+            throw new IOException("invalid explicit asset-only split scope");
         if (exactMembers.isEmpty() || exactMembers.size() > 8 || Set.copyOf(exactMembers).size() != exactMembers.size())
             throw new IOException("select one to eight unique APK members");
         if (!Files.isRegularFile(bundle, LinkOption.NOFOLLOW_LINKS)
@@ -101,14 +110,34 @@ public final class SignedAssetService implements AutoCloseable {
         byte[] certificate = null;
         try {
             List<InstallIdentity.Member> identities = new ArrayList<>();
+            long assetRaw = 0, assetExpanded = 0;
             for (String member : exactMembers) {
                 VerifyNestedApk.Bridge bridge = new VerifyNestedApk.Bridge(reader, bundle.toString(), member);
                 readers.add(bridge);
-                byte[] actual = VerifyNestedApk.signer(bridge);
+                if (assetBudget != 0 && bridge.size > MAX_ASSET
+                        && (readers.size() == 1 || bridge.size > assetBudget))
+                    throw new IOException("member raw extent exceeds explicit asset-only split bound");
+                byte[] actual = assetBudget == 0 ? VerifyNestedApk.signer(bridge) : VerifyNestedApk.signerBoth(bridge);
+                if (expectedSigner != null && !MessageDigest.isEqual(expectedSigner, actual))
+                    throw new IOException("asset-only split signer does not match expected certificate");
+                long expanded = assetBudget != 0 && readers.size() > 1 ? bridge.assetOnlyExtent() : 0;
+                if (assetBudget != 0) {
+                    if (expanded > 0) {
+                        if (expanded > assetBudget - assetExpanded || bridge.size > assetBudget - assetRaw)
+                            throw new IOException("verified asset-only split aggregate exceeds budget");
+                        assetRaw += bridge.size;
+                        assetExpanded += expanded;
+                    } else if (bridge.size > MAX_ASSET)
+                        throw new IOException("non-asset APK exceeds unchanged admission bound");
+                }
                 if (certificate != null && !MessageDigest.isEqual(certificate, actual))
                     throw new IOException("selected APK split signers do not agree");
                 certificate = actual;
-                identities.add(bridge.identity());
+                var identity = bridge.identity();
+                if (expanded > 0 && (identity.split().isEmpty() || identity.feature() || !identity.config().isEmpty()
+                        || !identity.uses().isEmpty() || !identity.abis().isEmpty()))
+                    throw new IOException("unsupported verified asset-only split identity");
+                identities.add(identity);
             }
             InstallIdentity.verify(identities, pkg, abi);
             for (VerifyNestedApk.Bridge bridge : readers) {
@@ -426,8 +455,21 @@ public final class SignedAssetService implements AutoCloseable {
     public static void main(String[] args) throws Exception {
         if (args.length < 6 || !"--pipes".equals(args[0]))
             throw new IOException("expected inherited asset pipes and selected APK members");
-        try (SignedAssetService service = admit(args[1], Path.of(args[2]), args[3], args[4],
-                Arrays.asList(args).subList(5, args.length))) {
+        int first = 1;
+        long assetBudget = 0;
+        byte[] expectedSigner = null;
+        if (args[first].startsWith("--asset-split-budget=")) {
+            String value = args[first++].substring("--asset-split-budget=".length());
+            if (!value.matches("[1-9][0-9]{0,9}") || args.length < 8
+                    || !args[first].matches("--expected-signer=[0-9a-f]{64}"))
+                throw new IOException("invalid explicit asset-only split options");
+            assetBudget = Long.parseLong(value);
+            if (assetBudget <= MAX_ASSET || assetBudget > 1792L * 1024 * 1024)
+                throw new IOException("asset-only split byte budget outside bounds");
+            expectedSigner = HexFormat.of().parseHex(args[first++].substring("--expected-signer=".length()));
+        }
+        try (SignedAssetService service = admit(args[first], Path.of(args[first + 1]), args[first + 2], args[first + 3],
+                Arrays.asList(args).subList(first + 4, args.length), assetBudget, expectedSigner)) {
             service.pipeSessions();
             System.out.println("DDB signed asset service ready");
             System.out.flush();

@@ -4,7 +4,7 @@ pub const MAX_CLASSES: usize = 32;
 pub const MAX_METHODS: usize = 128;
 pub const MAX_CALLS: usize = 256;
 pub const MAX_PLAN_BYTES: usize = 32768;
-pub const SIGNATURES: [&[u8]; 32] = [
+pub const SIGNATURES: [&[u8]; 35] = [
     b"()V\0", b"()I\0", b"()J\0", b"()Z\0",
     b"(I)V\0", b"(I)I\0", b"(I)J\0", b"(I)Z\0",
     b"(J)V\0", b"(J)I\0", b"(J)J\0", b"(J)Z\0",
@@ -12,6 +12,7 @@ pub const SIGNATURES: [&[u8]; 32] = [
     b"(Ljava/lang/String;)V\0", b"(ILjava/lang/String;J)V\0",
     b"(II)V\0", b"(JJ)V\0", b"(JJZ)V\0", b"(Ljava/lang/Object;)V\0", b"(Landroid/view/Surface;)I\0",
     b"([B)V\0", b"([I)V\0", b"()[B\0", b"()[I\0", b"([B)[B\0", b"([I)[I\0", b"(Landroid/content/res/AssetManager;)I\0", b"()Ljava/lang/String;\0", b"(Ljava/lang/String;)Ljava/lang/String;\0",
+    b"(JJJLjava/lang/String;)V\0", b"(JJLjava/lang/String;)V\0", b"(ILjava/lang/String;Ljava/lang/String;J)V\0",
 ];
 
 #[derive(Clone, Copy)]
@@ -144,6 +145,38 @@ impl Call {
                 && self.utf16 == 0 && self.utf8 == 0 && a == 0 && b == 0 && c == 0,
             30 => no_ref && a == 0 && b == 0 && c == 0,
             31 => string && a == 0 && b == 0 && c == 0,
+            32 => string,
+            33 => string && c == 0,
+            34 => string && i32::try_from(a).is_ok() && c == 0,
+            _ => false,
+        }
+    }
+}
+
+/// Metadata of the separately scoped second String in descriptor 34.
+#[derive(Clone, Copy)]
+pub struct SecondString {
+    pub kind: usize,
+    pub alias: bool,
+    pub utf16: usize,
+    pub utf8: usize,
+}
+
+impl SecondString {
+    pub const fn absent() -> Self { Self { kind: REF_NULL, alias: false, utf16: 0, utf8: 0 } }
+    pub fn parse<'a>(mut fields: impl Iterator<Item=&'a [u8]>) -> Option<Self> {
+        let kind = index(fields.next()?)?;
+        let alias = match fields.next()? { b"0" => false, b"1" => true, _ => return None };
+        let utf16 = index(fields.next()?)?;
+        let utf8 = index(fields.next()?)?;
+        fields.next().is_none().then_some(Self { kind, alias, utf16, utf8 })
+    }
+    pub fn valid(self, first: Call) -> bool {
+        match self.kind {
+            REF_NULL => !self.alias && self.utf16 == 0 && self.utf8 == 0,
+            REF_STRING => self.utf16 <= MAX_UTF16 && self.utf8 <= MAX_UTF8
+                && self.utf8 >= self.utf16 && self.utf8 <= self.utf16 * 3
+                && (!self.alias || first.kind == REF_STRING && first.utf16 == self.utf16 && first.utf8 == self.utf8),
             _ => false,
         }
     }

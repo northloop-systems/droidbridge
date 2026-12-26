@@ -4,6 +4,41 @@ set -euo pipefail
 umask 077
 ulimit -c 0
 export LC_ALL=C
+class_budget=()
+native_class_budget=false
+relink_budget=()
+converter_mode=()
+managed_inspect=(unshare -Urn --)
+asset_budget=0
+asset_inspect=()
+asset_broker=()
+while [[ ${1:-} == --managed-class-budget=* || ${1:-} == --native-class-budget=* || ${1:-} == --asset-split-budget=* ]]; do
+    budget=${1#*=}
+    case "$1" in
+        --asset-split-budget=*)
+            [[ $asset_budget == 0 && "$budget" =~ ^[1-9][0-9]{0,9}$ ]] && (( budget > 134217728 && budget <= 1879048192 )) || {
+                echo 'Invalid explicit asset-only split budget' >&2; exit 1;
+            }
+            asset_budget=$budget
+            asset_inspect=("$1")
+            ;;
+        *)
+            [[ ${#class_budget[@]} == 0 && "$budget" =~ ^[1-9][0-9]{4}$ && $budget -gt 20000 && $budget -le 50000 ]] || {
+                echo "Managed class budget must be an integer 20001..50000 and specified only once" >&2; exit 1;
+            }
+            if [[ $1 == --native-class-budget=* ]]; then
+                native_class_budget=true
+                class_budget=("--native-class-budget=$budget")
+                relink_budget=("--class-budget=$budget")
+            else
+                class_budget=("--class-budget=$budget")
+            fi
+            converter_mode=(--large-conversion)
+            managed_inspect+=(timeout --kill-after=2s 30s prlimit --as=536870912 --cpu=20 --fsize=134217728 --)
+            ;;
+    esac
+    shift
+done
 native=false
 normal_load=false
 general=false
@@ -72,13 +107,20 @@ if [[ ${1:-} == --installed-native || ${1:-} == --installed-native-load || ${1:-
     shift 8
     abi=arm64-v8a
 fi
+if [[ $native_class_budget == true ]]; then
+    if [[ $native != true || $general != true || $ndk == true || $surface == true || $native_assets == true || $audio == true || $threads == true ]]; then
+        echo "Native class budget requires explicit scalar installed-general mode without NDK or services" >&2; exit 1
+    fi
+elif [[ ${#class_budget[@]} != 0 && $native == true ]]; then
+    echo "Larger class budget is managed-only" >&2; exit 1
+fi
 if [[ $native_assets == true && $ndk != true ]]; then echo "Native assets require explicit NDK registry" >&2; exit 1; fi
 if [[ $registry_combined != "$combined" ]]; then echo "Combined mode requires combined registry" >&2; exit 1; fi
 if [[ $registry_audio != "$audio" ]]; then echo "Audio launch requires matching explicit audio registry and mode" >&2; exit 1; fi
 if [[ $registry_surface != "$surface" ]]; then echo "Surface launch requires matching explicit Surface registry and mode" >&2; exit 1; fi
 if [[ $ndk == true && $native != true ]]; then echo "NDK profile requires explicit installed-native mode" >&2; exit 1; fi
 if [[ $# -lt 9 || $# -gt 16 ]]; then
-    echo "Usage: $0 [--ndk-scalar-v1|--ndk-surface-v1|--ndk-audio-v1|--ndk-combined-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET] [--installed-native|--installed-native-load|--installed-general|--installed-general-surface|--installed-general-assets|--installed-general-audio|--installed-general-threads|--installed-general-surface-interaction|--installed-general-combined ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
+    echo "Usage: $0 [--managed-class-budget=N|--native-class-budget=N] [--asset-split-budget=BYTES] [--ndk-scalar-v1|--ndk-surface-v1|--ndk-audio-v1|--ndk-combined-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET] [--installed-native|--installed-native-load|--installed-general|--installed-general-surface|--installed-general-assets|--installed-general-audio|--installed-general-threads|--installed-general-surface-interaction|--installed-general-combined ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
     exit 1
 fi
 sdk=$(realpath -- "$1")
@@ -96,7 +138,15 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 bridge="$here/../live-jni-bridge"
 java_bin=$(realpath -- "$(command -v java)")
 java_home=$(cd -- "$(dirname -- "$java_bin")/.." && pwd)
-stage=$(mktemp -d)
+if [[ $asset_budget != 0 ]]; then
+    # Explicit large snapshots use an owned sibling on the output filesystem,
+    # not default /tmp, which can be RAM-backed.
+    stage=$(mktemp -d -- "$(dirname -- "$output")/.ddb-launch-XXXXXX")
+    asset_broker=("${asset_inspect[0]}" "--expected-signer=$cert")
+    ndk_args+=("${asset_inspect[0]}")
+else
+    stage=$(mktemp -d)
+fi
 trap 'rm -rf -- "$stage"' EXIT
 mkdir "$stage/"{snapshot,convert-in,convert-out,compat,boot-in,boot-out,broker,verified}
 pin() {
@@ -112,10 +162,15 @@ host_java() {
 }
 members=()
 paths=()
+if [[ $asset_budget != 0 ]]; then
+    unshare -Urn -- python3 -I "$here/launch-files.py" snapshot-set "$stage/snapshot" "$asset_budget" "$@"
+fi
 for apk in "$@"; do
     name=member-${#members[@]}.apk
     copy="$stage/snapshot/$name"
-    unshare -Urn -- python3 -I "$here/launch-files.py" snapshot "$apk" "$copy"
+    if [[ $asset_budget == 0 ]]; then
+        unshare -Urn -- python3 -I "$here/launch-files.py" snapshot "$apk" "$copy"
+    fi
     host_java -jar "$sdk/lib/apksigner.jar" verify --min-sdk-version 24 --verbose --print-certs "$copy" > "$stage/verified/$name"
     # Both modern schemes are required by this deliberately narrow launch path.
     grep -Fxq 'Verified using v2 scheme (APK Signature Scheme v2): true' "$stage/verified/$name"
@@ -133,12 +188,12 @@ if [[ $native == true ]]; then
         if [[ $surface == true ]]; then preflight=apk-surface; fi
         if [[ $native_assets == true ]]; then preflight=apk-assets; fi
         if [[ $combined == true ]]; then preflight=apk-combined; fi
-        unshare -Urn -- python3 -I "$here/inspect-managed-input.py" "$preflight" "$stage/classes.txt" "$entry" "$stage/boot-in/native-declarations.txt" "$dependency_mode" "${paths[@]}"
+        "${managed_inspect[@]}" python3 -I "$here/inspect-managed-input.py" "${class_budget[@]}" "${asset_inspect[@]}" "$preflight" "$stage/classes.txt" "$entry" "$stage/boot-in/native-declarations.txt" "$dependency_mode" "${paths[@]}"
     else
-        unshare -Urn -- python3 -I "$here/inspect-managed-input.py" apk-native "$stage/classes.txt" "$entry" "$stage/boot-in/native-owner.txt" "$dependency_mode" "${paths[@]}"
+        unshare -Urn -- python3 -I "$here/inspect-managed-input.py" "${asset_inspect[@]}" apk-native "$stage/classes.txt" "$entry" "$stage/boot-in/native-owner.txt" "$dependency_mode" "${paths[@]}"
     fi
 else
-    unshare -Urn -- python3 -I "$here/inspect-managed-input.py" apk "$stage/classes.txt" "${paths[@]}"
+    "${managed_inspect[@]}" python3 -I "$here/inspect-managed-input.py" "${class_budget[@]}" "${asset_inspect[@]}" apk "$stage/classes.txt" "${paths[@]}"
 fi
 # Non-code splits: refuse split resources rather than silently ignoring them.
 for split in "${paths[@]:1}"; do
@@ -155,24 +210,26 @@ host_java -m jdk.jartool/sun.tools.jar.Main --create --file "$stage/boot-in/comp
 cp "$translator" "$stage/convert-in/converter.jar"
 cp "$stage/boot-in/compat.jar" "$stage/convert-in/compat.jar"
 cp "$base" "$stage/convert-in/base.apk"
-bash "$bridge/jvm-child.sh" "$java_home" "$stage/convert-in" "$stage/convert-out" \
+bash "$bridge/jvm-child.sh" "${converter_mode[@]}" "$java_home" "$stage/convert-in" "$stage/convert-out" \
     -jar /input/converter.jar /input/base.apk /out/guest.jar --classpath /input/compat.jar --threads 1 >&2
-unshare -Urn -- python3 -I "$here/inspect-managed-input.py" jar "$stage/classes.txt" "$stage/convert-out/guest.jar"
+"${managed_inspect[@]}" python3 -I "$here/inspect-managed-input.py" "${class_budget[@]}" jar "$stage/classes.txt" "$stage/convert-out/guest.jar"
 if [[ $normal_load == true ]]; then
-    unshare -Urn -- python3 -I "$here/relink-native-load.py" "$stage/convert-out/guest.jar" "$stage/boot-in/guest.jar" >&2
-    unshare -Urn -- python3 -I "$here/inspect-managed-input.py" jar "$stage/classes.txt" "$stage/boot-in/guest.jar"
+    "${managed_inspect[@]}" python3 -I "$here/relink-native-load.py" "${relink_budget[@]}" "$stage/convert-out/guest.jar" "$stage/boot-in/guest.jar" >&2
+    "${managed_inspect[@]}" python3 -I "$here/inspect-managed-input.py" "${class_budget[@]}" jar "$stage/classes.txt" "$stage/boot-in/guest.jar"
 else
     cp "$stage/convert-out/guest.jar" "$stage/boot-in/"
 fi
 host_java -m jdk.compiler/com.sun.tools.javac.Main -Xlint:all -Werror -cp "$sdk/lib/apksigner.jar" \
     -d "$stage/broker" "$here/../nested-apk-proof/src/"{VerifyNestedApk,InstallIdentity,SignedAssetService,StageInstalledNative}.java
-unshare -Urn -- python3 -I - "$stage/snapshot" "${members[@]}" <<'PY'
+unshare -Urn -- python3 -I - "$stage/snapshot" "$asset_budget" "${members[@]}" <<'PY'
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 import sys
 root = Path(sys.argv[1])
-with ZipFile(root / "selected.apkm", "x", compression=ZIP_DEFLATED) as bundle:
-    for member in sys.argv[2:]:
+# Signed APKs already have compressed members; a stored wrapper allows
+# bounded direct seeks without replaying a huge outer Deflate stream.
+with ZipFile(root / "selected.apkm", "x", compression=ZIP_STORED if sys.argv[2] != "0" else ZIP_DEFLATED, allowZip64=False) as bundle:
+    for member in sys.argv[3:]:
         bundle.write(root / member, member)
 (root / "selected.apkm").chmod(0o400)
 PY
@@ -252,7 +309,7 @@ else
 fi
 unshare -Urn -- python3 -I "$here/run-with-signed-assets.py" --broker \
     "$java_bin" -XX:ActiveProcessorCount=1 -Xmx128m -Djava.awt.headless=true -Xverify:all \
-    -cp "$stage/broker:$sdk/lib/apksigner.jar" SignedAssetService --pipes \
+    -cp "$stage/broker:$sdk/lib/apksigner.jar" SignedAssetService --pipes "${asset_broker[@]}" \
     "$reader" "$stage/snapshot/selected.apkm" "$pkg" "$abi" "${members[@]}" \
     --supervisor "${supervisor[@]}" > "$stage/frame.commands"
 if [[ $combined == true ]]; then
