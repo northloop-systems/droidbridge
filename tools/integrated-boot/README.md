@@ -72,6 +72,9 @@ are extracted or loaded.
 
 ## Reproduce on a compatible Linux cloud system
 
+For the complete headless session, use the [project-local bootstrap](../bootstrap/).
+The manual invocation below also supports individual fixture modes.
+
 Use the scratch-only toolchain from the [ELF fixture](../translation-probe/README.md)
 and [JNI fixture](../jni-probe/README.md). An optional eleventh argument selects the [official, pinned ARM64 Bionic
 fixture](../bionic-probe/README.md) for **both** the JNI and native-window
