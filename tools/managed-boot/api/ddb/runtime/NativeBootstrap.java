@@ -94,9 +94,10 @@ final class NativeBootstrap {
         switch (signature) {
             case "(Ljava/lang/String;)V": case "(ILjava/lang/String;J)V":
             case "(II)V": case "(JJ)V": case "(JJZ)V": case "(Ljava/lang/Object;)V":
-            case "(Landroid/view/Surface;)I":
+            case "(Landroid/view/Surface;)I": case "(Landroid/view/Surface;)V":
+            case "(ILandroid/view/Surface;)V": case "(ILandroid/view/Surface;)Z":
             case "([B)V": case "([I)V": case "()[B": case "()[I": case "([B)[B": case "([I)[I":
-            case "(Landroid/content/res/AssetManager;)I":
+            case "(Landroid/content/res/AssetManager;)I": case "(Landroid/content/res/AssetManager;)V":
             case "()Ljava/lang/String;": case "(Ljava/lang/String;)Ljava/lang/String;":
             case "(JJJLjava/lang/String;)V": case "(JJLjava/lang/String;)V":
             case "(ILjava/lang/String;Ljava/lang/String;J)V":

@@ -4,7 +4,7 @@ pub const MAX_CLASSES: usize = 32;
 pub const MAX_METHODS: usize = 128;
 pub const MAX_CALLS: usize = 256;
 pub const MAX_PLAN_BYTES: usize = 32768;
-pub const SIGNATURES: [&[u8]; 35] = [
+pub const SIGNATURES: [&[u8]; 39] = [
     b"()V\0", b"()I\0", b"()J\0", b"()Z\0",
     b"(I)V\0", b"(I)I\0", b"(I)J\0", b"(I)Z\0",
     b"(J)V\0", b"(J)I\0", b"(J)J\0", b"(J)Z\0",
@@ -13,6 +13,8 @@ pub const SIGNATURES: [&[u8]; 35] = [
     b"(II)V\0", b"(JJ)V\0", b"(JJZ)V\0", b"(Ljava/lang/Object;)V\0", b"(Landroid/view/Surface;)I\0",
     b"([B)V\0", b"([I)V\0", b"()[B\0", b"()[I\0", b"([B)[B\0", b"([I)[I\0", b"(Landroid/content/res/AssetManager;)I\0", b"()Ljava/lang/String;\0", b"(Ljava/lang/String;)Ljava/lang/String;\0",
     b"(JJJLjava/lang/String;)V\0", b"(JJLjava/lang/String;)V\0", b"(ILjava/lang/String;Ljava/lang/String;J)V\0",
+    b"(Landroid/content/res/AssetManager;)V\0", b"(Landroid/view/Surface;)V\0",
+    b"(ILandroid/view/Surface;)V\0", b"(ILandroid/view/Surface;)Z\0",
 ];
 
 #[derive(Clone, Copy)]
@@ -58,7 +60,12 @@ pub fn input_valid(signature: usize, value: i64) -> bool {
         _ => false,
     }
 }
+pub fn surface_signature(signature: usize) -> bool { matches!(signature, 22 | 36..=38) }
+pub fn asset_signature(signature: usize) -> bool { matches!(signature, 29 | 35) }
+pub fn surface_int_signature(signature: usize) -> bool { matches!(signature, 37 | 38) }
+
 pub fn result_valid(signature: usize, value: i64) -> bool {
+    if signature == 38 { return value == 0 || value == 1; }
     if matches!(signature, 22 | 29) { return i32::try_from(value).is_ok(); }
     if signature >= 16 { return signature < SIGNATURES.len() && value == 0; }
     match signature % 4 {
@@ -93,11 +100,14 @@ pub struct Call {
     pub alias: bool,
     pub utf16: usize,
     pub utf8: usize,
+    // Only int+Surface descriptors carry this separate application int.
+    // args remains the trusted managed Surface geometry, never app input.
+    pub surface_int: Option<i32>,
 }
 
 impl Call {
     pub const fn primitives(args: [i64; 3]) -> Self {
-        Self { args, kind: REF_NONE, owner: NO_OWNER, alias: false, utf16: 0, utf8: 0 }
+        Self { args, kind: REF_NONE, owner: NO_OWNER, alias: false, utf16: 0, utf8: 0, surface_int: None }
     }
 
     pub fn parse<'a>(mut fields: impl Iterator<Item = &'a [u8]>) -> Option<Self> {
@@ -107,11 +117,16 @@ impl Call {
         let alias = match fields.next()? { b"0" => false, b"1" => true, _ => return None };
         let utf16 = index(fields.next()?)?;
         let utf8 = index(fields.next()?)?;
+        let surface_int = match fields.next() {
+            Some(value) => Some(i32::try_from(integer(value)?).ok()?),
+            None => None,
+        };
         if fields.next().is_some() { return None; }
-        Some(Self { args, kind, owner, alias, utf16, utf8 })
+        Some(Self { args, kind, owner, alias, utf16, utf8, surface_int })
     }
 
     pub fn valid(self, signature: usize, class_count: usize) -> bool {
+        if self.surface_int.is_some() != surface_int_signature(signature) { return false; }
         let [a,b,c] = self.args;
         let no_ref = self.kind == REF_NONE && self.owner == NO_OWNER && !self.alias
             && self.utf16 == 0 && self.utf8 == 0;
@@ -130,7 +145,7 @@ impl Call {
             19 => no_ref && c == 0,
             20 => no_ref && (c == 0 || c == 1),
             21 => object && a == 0 && b == 0 && c == 0,
-            22 => self.kind == REF_SURFACE && self.owner == NO_OWNER && !self.alias
+            22 | 36..=38 => self.kind == REF_SURFACE && self.owner == NO_OWNER && !self.alias
                 && self.utf16 == 0 && self.utf8 == 0 && (1..=i32::MAX as i64).contains(&a)
                 && (1..=128).contains(&b) && (1..=128).contains(&c),
             23 | 24 | 27 | 28 => {
@@ -141,7 +156,7 @@ impl Call {
                      && usize::try_from(a).ok().and_then(|n| array_hex_len(input, n)).is_some())
             },
             25 | 26 => no_ref && a == 0 && b == 0 && c == 0,
-            29 => self.kind == REF_ASSET && self.owner == NO_OWNER && !self.alias
+            29 | 35 => self.kind == REF_ASSET && self.owner == NO_OWNER && !self.alias
                 && self.utf16 == 0 && self.utf8 == 0 && a == 0 && b == 0 && c == 0,
             30 => no_ref && a == 0 && b == 0 && c == 0,
             31 => string && a == 0 && b == 0 && c == 0,

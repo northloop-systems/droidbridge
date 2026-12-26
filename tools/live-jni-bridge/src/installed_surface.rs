@@ -35,9 +35,10 @@ struct Scope {
     width: i32,
     height: i32,
     window: usize,
+    posted: bool,
 }
 impl Scope {
-    const EMPTY: Self = Self { env: 0, surface: 0, generation: 0, width: 0, height: 0, window: 0 };
+    const EMPTY: Self = Self { env: 0, surface: 0, generation: 0, width: 0, height: 0, window: 0, posted: false };
 }
 
 struct Shared(UnsafeCell<Scope>);
@@ -67,21 +68,24 @@ pub extern "C" fn ddb_surface_scope_begin(
         if s.window != 0 { return -1; }
         let window = unsafe { ddb_window_create(width, height) };
         if window.is_null() { return -1; }
-        *s = Scope { env: env.addr(), surface: surface.addr(), generation, width, height, window: window.addr() };
+        *s = Scope { env: env.addr(), surface: surface.addr(), generation, width, height, window: window.addr(), posted: false };
         0
     })
 }
 
 /// Trusted worker exit. A live app or EGL reference (or locked buffer)
-/// prevents reuse and aborts the whole guest session.
+/// prevents reuse and aborts the whole guest session. A scope with no
+/// completed EGL post is retired but returns -2: the trusted worker must
+/// exit before sending a scalar result, releasing the blocked renderer pipe.
 #[no_mangle]
 pub extern "C" fn ddb_surface_scope_end(env: Handle, surface: Handle) -> i32 {
     scoped(|s| {
         if s.window == 0 || env.addr() != s.env || surface.addr() != s.surface { return -1; }
         let window = ptr::without_provenance_mut(s.window);
         if unsafe { ddb_window_release_owner(window) } != 0 { return -1; }
+        let posted = s.posted;
         *s = Scope::EMPTY;
-        0
+        if posted { 0 } else { -2 }
     })
 }
 
@@ -155,6 +159,7 @@ pub unsafe extern "C" fn ddb_surface_egl_post(window: Handle, pixels: *mut u8, l
         }
         if ANativeWindow_unlockAndPost(window) != 0 { return -1; }
         if ddb_window_copy_posted(window, pixels, length) != length as i32 { return -1; }
+        s.posted = true;
         0
     })
 }

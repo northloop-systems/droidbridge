@@ -198,19 +198,22 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
                         array = Some(values);
                     }
                 },
-                29 => {
+                29 | 35 => {
                     if admitted_asset_manager(env, reference).is_none() {
                         eprintln!("DDB unsupported JNI AssetManager argument: not the current admitted package asset manager");
                         return None;
                     }
                     packet.kind = g::REF_ASSET;
                 },
-                22 => {
+                22 | 36..=38 => {
                     let Some(snapshot) = surface_snapshot(env, reference) else {
                         eprintln!("DDB unsupported JNI Surface argument: invalid managed Surface identity or geometry");
                         return None;
                     };
                     packet.kind = g::REF_SURFACE;
+                    if g::surface_int_signature(method.signature) {
+                        packet.surface_int = Some(i32::try_from(args[0]).ok()?);
+                    }
                     packet.args = snapshot;
                 },
                 _ => return None,
@@ -242,8 +245,10 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
         let mut reader = io::stdin().lock();
         let mut writer = io::stdout().lock();
         let [a,b,c] = packet.args;
-        writeln!(writer, "JVM_GENERAL_CALL {id} {a} {b} {c} {} {} {} {} {}",
+        write!(writer, "JVM_GENERAL_CALL {id} {a} {b} {c} {} {} {} {} {}",
             packet.kind, packet.owner, u8::from(packet.alias), packet.utf16, packet.utf8).ok()?;
+        if let Some(value) = packet.surface_int { write!(writer, " {value}").ok()?; }
+        writer.write_all(b"\n").ok()?;
         if let Some((units, bytes)) = string {
             for unit in units { write!(writer, "{unit:04x}").ok()?; }
             writer.write_all(b"\n").ok()?;
@@ -388,6 +393,13 @@ unsafe extern "system" fn call_issj<const ID: usize>(env: *mut Env, receiver: Ha
     let _ = invoke_any(env, receiver, ID, [i64::from(a), b, 0], Some(first), Some(second));
 }
 
+unsafe extern "system" fn call_int_surface_void<const ID: usize>(env: *mut Env, receiver: Handle, value: i32, surface: Handle) {
+    let _ = invoke(env, receiver, ID, [i64::from(value), 0, 0], Some(surface));
+}
+unsafe extern "system" fn call_int_surface_bool<const ID: usize>(env: *mut Env, receiver: Handle, value: i32, surface: Handle) -> u8 {
+    invoke(env, receiver, ID, [i64::from(value), 0, 0], Some(surface)) as u8
+}
+
 fn trampoline(signature: usize, id: usize) -> Option<Handle> {
     macro_rules! slots {
         ($name:ident) => {{
@@ -441,6 +453,9 @@ fn trampoline(signature: usize, id: usize) -> Option<Handle> {
         32 => slots!(call_jjjs),
         33 => slots!(call_jjs),
         34 => slots!(call_issj),
+        35 | 36 => slots!(call_string), // jobject -> void, exact service role validated separately.
+        37 => slots!(call_int_surface_void),
+        38 => slots!(call_int_surface_bool),
         _ => None,
     }
 }

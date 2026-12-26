@@ -16,6 +16,9 @@ RESERVED = ("java/", "javax/", "jdk/", "sun/", "com/sun/", "android/", "ddb/")
 GENERAL_EXTRA = frozenset(("(Ljava/lang/String;)V", "(ILjava/lang/String;J)V", "(II)V",
                            "(JJ)V", "(JJZ)V", "(Ljava/lang/Object;)V", "([B)V", "([I)V", "()[B", "()[I", "([B)[B", "([I)[I", "()Ljava/lang/String;", "(Ljava/lang/String;)Ljava/lang/String;", "(JJJLjava/lang/String;)V", "(JJLjava/lang/String;)V", "(ILjava/lang/String;Ljava/lang/String;J)V"))
 
+SURFACE_DESCRIPTORS = frozenset(("(Landroid/view/Surface;)I", "(Landroid/view/Surface;)V", "(ILandroid/view/Surface;)V", "(ILandroid/view/Surface;)Z"))
+ASSET_DESCRIPTORS = frozenset(("(Landroid/content/res/AssetManager;)I", "(Landroid/content/res/AssetManager;)V"))
+
 def fail(message):
     raise ValueError(message)
 
@@ -113,7 +116,7 @@ def dex_classes(data, declarations, native, general=False, surface=False, native
                             fail("unsupported installed native declaration " + declaration)
                         staticness = "S" if flags & 8 else "I"
                         if general:
-                            if not re.fullmatch(r"\([IJZ]?\)[VIJZ]", signature) and signature not in GENERAL_EXTRA and not (surface and signature == "(Landroid/view/Surface;)I") and not (native_assets and signature == "(Landroid/content/res/AssetManager;)I"):
+                            if not re.fullmatch(r"\([IJZ]?\)[VIJZ]", signature) and signature not in GENERAL_EXTRA and not (surface and signature in SURFACE_DESCRIPTORS) and not (native_assets and signature in ASSET_DESCRIPTORS):
                                 fail("unsupported installed JNI descriptor " + declaration)
                             if any(d[:3] == (owner, method_name, signature) for d in declarations):
                                 fail("duplicate installed native declaration " + declaration)
@@ -205,9 +208,9 @@ def scan(paths, native=None, general=False, dependencies=False, surface=False, n
                     fail("split resources unsupported: " + name)
     if not result:
         fail("base has no managed DEX classes")
-    if native_assets and not any(d[2] == "(Landroid/content/res/AssetManager;)I" for d in declarations):
+    if native_assets and not any(d[2] in ASSET_DESCRIPTORS for d in declarations):
         fail("installed native-assets profile requires exact AssetManager JNI declaration")
-    if surface and not any(d[2] == "(Landroid/view/Surface;)I" for d in declarations):
+    if surface and not any(d[2] in SURFACE_DESCRIPTORS for d in declarations):
         fail("installed Surface profile requires the exact Android Surface JNI declaration")
     if native and (not found_native or not declarations):
         fail("explicit installed native mode requires selected ARM64 ELF and supported native declarations")
