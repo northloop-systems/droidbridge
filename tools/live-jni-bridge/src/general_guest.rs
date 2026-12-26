@@ -357,6 +357,9 @@ unsafe fn call(function: Handle, env: *mut Env, receiver: Handle, signature: usi
             32 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i64, i64, i64, Handle)>(function)(env, receiver, value, b, c, reference),
             33 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i64, i64, Handle)>(function)(env, receiver, value, b, reference),
             34 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i32, Handle, Handle, i64)>(function)(env, receiver, value as i32, reference, second, b),
+            35 | 36 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, Handle)>(function)(env, receiver, reference),
+            37 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i32, Handle)>(function)(env, receiver, packet.surface_int?, reference),
+            38 => return Some(i64::from(core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i32, Handle) -> u8>(function)(env, receiver, packet.surface_int?, reference))),
             22 | 29 => return Some(i64::from(core::mem::transmute::<Handle,
                 unsafe extern "system" fn(*mut Env, Handle, Handle) -> i32>(function)(env, receiver, reference))),
             _ => return None,
@@ -436,7 +439,7 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
     let mut call_index = 0;
     let mut asset_calls = 0;
     loop {
-        let mut buf = [0u8; 160];
+        let mut buf = [0u8; 192];
         let len = read_name(&mut buf)?;
         let line = &buf[..len];
         if line == b"END" {
@@ -537,7 +540,12 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             }
             let result = unsafe { call(function, env, receiver, signature, packet, reference, second) };
             // End is mandatory even if the typed call reports a failure.
-            if unsafe { (scope.end)(env.cast(), reference) } != 0 { return None; }
+            let ended = unsafe { (scope.end)(env.cast(), reference) };
+            if ended == -2 {
+                let message = b"DDB installed Surface call refused: no completed native post\n";
+                unsafe { super::write(2, message.as_ptr(), message.len()); }
+            }
+            if ended != 0 { return None; }
             result?
         } else if packet.kind == g::REF_ASSET {
             let assets = assets?;
@@ -572,8 +580,8 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
 
 pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread_mode: bool) -> i32 {
     let Some(plan) = Plan::read(read_name) else { return 20; };
-    if plan.methods[..plan.method_count].iter().any(|method| method.signature == 22) != surface_mode
-        || plan.methods[..plan.method_count].iter().any(|method| method.signature == 29) != asset_mode
+    if plan.methods[..plan.method_count].iter().any(|method| g::surface_signature(method.signature)) != surface_mode
+        || plan.methods[..plan.method_count].iter().any(|method| g::asset_signature(method.signature)) != asset_mode
         || (surface_mode && asset_mode && !audio_mode) || thread_mode && (surface_mode || asset_mode || audio_mode) { return 20; }
     let scope = if surface_mode {
         let Some(scope) = (unsafe { surface_scope() }) else { return 26; };

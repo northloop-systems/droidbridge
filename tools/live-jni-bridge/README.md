@@ -342,3 +342,23 @@ guest threads, worker-local Java objects, daemon attach, thread names or
 JavaVM attachment group arguments, or concurrent render/audio/asset
 profile execution. No arbitrary guest JNIEnv or host pointer is shared
 with another process.
+
+
+### Typed service callback variants
+
+The signed installed service profiles now also admit exact
+`(Landroid/content/res/AssetManager;)V`, `(Landroid/view/Surface;)V`,
+`(ILandroid/view/Surface;)V`, and `(ILandroid/view/Surface;)Z`
+descriptors. Service capabilities are selected from the verified
+declaration inventory rather than requiring a particular int-returning
+method. They still require their explicit compatible launch profile.
+The int accompanying a Surface is a separate signed 32-bit app
+argument; the generation, width and height come exclusively from the
+actual final managed Surface snapshot. Void results carry no value;
+boolean results must be canonical JNI 0 or 1. These methods preserve
+real package manager identity, actual Surface identity and geometry,
+per-call revocation and all pre/post validation. A Surface call still
+must actually present through its bounded scoped EGL/ANativeWindow
+route; no-present or retained-window lifecycle callbacks are not yet
+supported. Unsupported declarations and invalid/stale service
+references continue to refuse the session.

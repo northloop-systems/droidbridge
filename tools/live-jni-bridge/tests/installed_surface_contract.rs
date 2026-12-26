@@ -61,7 +61,12 @@ fn scoped_native_window_retirement_and_exact_posted_stride() {
         assert_eq!(ANativeWindow_getHeight(resized), 30);
         assert_eq!(ddb_surface_egl_acquire(window, geometry.as_mut_ptr()), -1);
         ANativeWindow_release(resized);
-        assert_eq!(ddb_surface_scope_end(env, next), 0);
+        assert_eq!(ddb_surface_scope_end(env, next), -2);
         assert_eq!(ANativeWindow_getWidth(resized), -22);
+        assert!(ANativeWindow_fromSurface(env, next).is_null());
+        // No-post failure still retires the scope; it cannot reuse prior
+        // post history, and allocating another scope remains possible.
+        assert_eq!(ddb_surface_scope_begin(env, first, 73, 12, 8), 0);
+        assert_eq!(ddb_surface_scope_end(env, first), -2);
     }
 }
