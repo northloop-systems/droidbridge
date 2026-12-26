@@ -13,7 +13,7 @@ RESERVED = ("java/", "javax/", "jdk/", "sun/", "com/sun/", "android/", "ddb/")
 def fail(message):
     raise ValueError(message)
 
-def dex_classes(data, declarations, native):
+def dex_classes(data, declarations, native, general=False):
     if len(data) < 112 or not re.fullmatch(rb"dex\n0[0-9]{2}\x00", data[:8]):
         fail("unsupported DEX header")
     def u32(offset):
@@ -96,17 +96,29 @@ def dex_classes(data, declarations, native):
                         owner, name_sig = declaration.split("->", 1)
                         method_name, sig = name_sig.split("(", 1)
                         signature = "(" + sig
-                        if owner != descriptor or not flags & 8 or signature not in ("()I", "(I)I", "()V") or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]{0,63}", method_name):
+                        if owner != descriptor or not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]{0,63}", method_name):
                             fail("unsupported installed native declaration " + declaration)
-                        if any(d[0] != owner or d[1] == method_name or d[2] == signature for d in declarations):
-                            fail("ambiguous installed native declaration " + declaration)
-                        declarations.append((owner, method_name, signature))
+                        staticness = "S" if flags & 8 else "I"
+                        if general:
+                            if not re.fullmatch(r"\([IJZ]?\)[VIJZ]", signature):
+                                fail("unsupported installed primitive JNI descriptor " + declaration)
+                            if any(d[:3] == (owner, method_name, signature) for d in declarations):
+                                fail("duplicate installed native declaration " + declaration)
+                            if len(declarations) >= 128 or len({d[0] for d in declarations} | {owner}) > 32:
+                                fail("installed primitive JNI declaration budget")
+                        else:
+                            if staticness != "S" or signature not in ("()I", "(I)I", "()V"):
+                                fail("unsupported installed native declaration " + declaration)
+                            if any(d[0] != owner or d[1] == method_name or d[2] == signature for d in declarations):
+                                fail("ambiguous installed native declaration " + declaration)
+                        declarations.append((owner, method_name, signature, staticness))
         yield name + ".class"
 
-def scan(paths, native=None):
+def scan(paths, native=None, general=False, dependencies=False):
     result = set()
     declarations = []
     found_native = False
+    modules = set()
     for i, path in enumerate(paths):
         with zipfile.ZipFile(path) as archive:
             members = archive.infolist()
@@ -118,15 +130,21 @@ def scan(paths, native=None):
             for member in members:
                 name = member.filename
                 if name.startswith("lib/") and not member.is_dir():
-                    if not native or i or found_native or name != "lib/arm64-v8a/" + native:
+                    if not native:
                         fail("unsupported native ELF entry " + name + "; native admission required")
-                    found_native = True
+                    if not re.fullmatch(r"lib/arm64-v8a/lib[A-Za-z0-9_+.-]{1,96}\.so", name) or ".." in name or name in modules or len(modules) >= 32:
+                        fail("invalid or duplicate installed ARM64 module " + name)
+                    is_entry = name == "lib/arm64-v8a/" + native
+                    if (is_entry and i != 0) or (not dependencies and (i or found_native or not is_entry)):
+                        fail("unsupported native ELF entry " + name + "; explicit dependency profile required")
+                    modules.add(name)
+                    found_native = found_native or is_entry
                 if name.endswith(".class"):
                     fail("APK contains host JVM classes")
                 if name.endswith(".dex"):
                     if i or not DEX_NAME.fullmatch(name):
                         fail("unsupported non-base DEX: " + name)
-                    for clazz in dex_classes(archive.read(member), declarations, native):
+                    for clazz in dex_classes(archive.read(member), declarations, native, general):
                         if clazz in result or len(result) >= MAX_CLASSES:
                             fail("duplicate or excessive DEX classes")
                         result.add(clazz)
@@ -143,11 +161,17 @@ def main():
     if command == "apk":
         classes, _ = scan(paths)
         Path(inventory).write_text("\n".join(sorted(classes)) + "\n")
-    elif command == "apk-native":
-        basename, owner_out, *paths = paths
-        classes, declarations = scan(paths, basename)
+    elif command in ("apk-native", "apk-general"):
+        basename, owner_out, dependency_mode, *paths = paths
+        if dependency_mode not in ("single", "dependencies"):
+            fail("unknown native dependency preflight mode")
+        classes, declarations = scan(paths, basename, command == "apk-general", dependency_mode == "dependencies")
         Path(inventory).write_text("\n".join(sorted(classes)) + "\n")
-        Path(owner_out).write_text(declarations[0][0][1:-1].replace("/", ".") + "\n")
+        if command == "apk-general":
+            lines = ["\t".join((owner[1:-1], name, desc, mode)) for owner, name, desc, mode in declarations]
+            Path(owner_out).write_text("\n".join(sorted(lines)) + "\n")
+        else:
+            Path(owner_out).write_text(declarations[0][0][1:-1].replace("/", ".") + "\n")
     elif command == "jar":
         expected = Path(inventory).read_text().splitlines()
         with zipfile.ZipFile(paths[0]) as archive:

@@ -1,6 +1,8 @@
 use std::{ffi::CString, cell::Cell, io::{self, BufRead, Read, Write}, ptr, sync::{OnceLock, atomic::{AtomicBool, Ordering}}, thread::{self, ThreadId}};
 use ddb_fixture_jni::{self as abi, Env, Handle, Native, NativeMethod};
 
+mod general_host;
+
 fn read_line(reader: &mut impl BufRead) -> io::Result<String> {
     let mut line = String::new();
     (&mut *reader).take(80).read_line(&mut line)?;
@@ -175,14 +177,17 @@ unsafe fn jni_name(env: *mut Env, table: &Native, value: Handle, max: i32) -> Op
     CString::new(bytes).ok()
 }
 
-unsafe fn register(env: *mut Env, activity: Handle, name: Handle, native_name: Handle) -> Option<()> {
+unsafe fn register(
+    env: *mut Env, activity: Handle, supplied_class: Handle, name: Handle, native_name: Handle,
+) -> Option<()> {
     let table = abi::table(env)?;
-    if activity.is_null() || !no_exception(table, env) { return None; }
+    if (activity.is_null() == supplied_class.is_null()) || !no_exception(table, env) { return None; }
     let class_name = jni_name(env, table, name, 240)?;
     let declaration_names = jni_name(env, table, native_name, 259)?;
     let fields: Vec<_> = declaration_names.to_str().ok()?.split(',').collect();
     if fields.len() != abi::MAX_RECORDS || fields.iter().all(|&name| name == "-") { return None; }
     let installed = fields[0] == "-";
+    if !supplied_class.is_null() && !installed { return None; }
     let mut names = Vec::with_capacity(abi::MAX_RECORDS);
     for &name in &fields {
         if name == "-" { names.push(None); continue; }
@@ -196,11 +201,17 @@ unsafe fn register(env: *mut Env, activity: Handle, name: Handle, native_name: H
     }
     let unregister = table.unregister_natives?;
     table.delete_local_ref?;
-    // The admitted Activity called this during onCreate. Its class comes
-    // from that actual HotSpot receiver, and initialization already ran.
-    let reference = table.get_object_class?(env, activity);
-    if reference.is_null() { return None; }
-    let class = LocalRef { table, env, reference };
+    // The conventional authored runner receives a live Activity. The
+    // installed loader may instead receive an already resolved, not yet
+    // initialized class: Java reflection validated its exact declarations.
+    // A JNI parameter is owned by the current JVM native frame, so only a
+    // local reference we actually acquired is deleted explicitly.
+    let owned = if supplied_class.is_null() {
+        let reference = table.get_object_class?(env, activity);
+        if reference.is_null() { return None; }
+        Some(LocalRef { table, env, reference })
+    } else { None };
+    let class = owned.as_ref().map_or(supplied_class, |reference| reference.reference);
     if !no_exception(table, env) { return None; }
     let mut native = Vec::with_capacity(abi::MAX_RECORDS);
     let functions = [bridge as abi::BridgeFn as Handle, noarg_int as abi::NoArgIntFn as Handle,
@@ -208,8 +219,13 @@ unsafe fn register(env: *mut Env, activity: Handle, name: Handle, native_name: H
     for (slot, name) in names.iter().enumerate() {
         let Some(name) = name else { continue; };
         let signature = abi::DESCRIPTORS[slot].as_ptr().cast();
-        let method = table.get_static_method_id?(env, class.reference, name.as_ptr(), signature);
-        if method.is_null() || !no_exception(table, env) { return None; }
+        // GetStaticMethodID initializes a class. Do not call it for the
+        // loadLibrary path; RegisterNatives performs the actual JVM binding
+        // against the Class parameter validated by trusted reflection.
+        if supplied_class.is_null() {
+            let method = table.get_static_method_id?(env, class, name.as_ptr(), signature);
+            if method.is_null() || !no_exception(table, env) { return None; }
+        }
         native.push(NativeMethod { name: name.as_ptr(), signature, function: functions[slot] });
     }
     let mut reader = io::stdin().lock();
@@ -218,10 +234,10 @@ unsafe fn register(env: *mut Env, activity: Handle, name: Handle, native_name: H
         class_name.to_str().ok()?, declaration_names.to_str().ok()?)).ok()?;
     let asset_ref = match read_line(&mut reader).ok()?.as_str() {
         "REGISTER_GO" => None,
-        "REGISTER_GO_ASSETS" => Some(get_assets(table, env, activity, class.reference)?),
+        "REGISTER_GO_ASSETS" if supplied_class.is_null() => Some(get_assets(table, env, activity, class)?),
         _ => return None,
     };
-    if table.register_natives?(env, class.reference, native.as_ptr(), native.len() as i32) != 0 { return None; }
+    if table.register_natives?(env, class, native.as_ptr(), native.len() as i32) != 0 { return None; }
     // Keeping the actual local AssetManager reference alive until the guest
     // reports that its asset proof and detach are complete. No host pointer
     // or private Java data gets put on the runtime transport.
@@ -233,7 +249,7 @@ unsafe fn register(env: *mut Env, activity: Handle, name: Handle, native_name: H
         (read_line(&mut reader).ok()?.as_str() == "REGISTER_ACK").then_some(())
     })();
     if acknowledged.is_none() {
-        unregister(env, class.reference);
+        unregister(env, class);
     }
     drop(asset_ref);
     acknowledged?;
@@ -250,10 +266,22 @@ pub unsafe extern "system" fn Java_ddb_runtime_NativeBootstrap_bind(
 ) -> u8 {
     u8::from(enter(|| {
         BOOT_OWNER.set(thread::current().id()).ok()?;
-        register(env, activity, class_name, method_name)
+        register(env, activity, ptr::null_mut(), class_name, method_name)
     }).flatten().is_some())
 }
 
+
+/// Bound only by the trusted runtime, using the actual app Class resolved
+/// without initialization. Object/asset-bearing fixture mode is forbidden.
+#[no_mangle]
+pub unsafe extern "system" fn Java_ddb_runtime_NativeBootstrap_bindInstalledClass(
+    env: *mut Env, _class: Handle, admitted_class: Handle, class_name: Handle, method_name: Handle,
+) -> u8 {
+    u8::from(enter(|| {
+        BOOT_OWNER.set(thread::current().id()).ok()?;
+        register(env, ptr::null_mut(), admitted_class, class_name, method_name)
+    }).flatten().is_some())
+}
 
 /// Trusted InstalledLauncher calls this after the admitted Activity completes.
 /// The supervisor must first confirm the actual ARM64 process ended cleanly.
@@ -266,6 +294,7 @@ pub unsafe extern "system" fn Java_ddb_runtime_NativeBootstrap_completeInstalled
             || FINISHED.swap(true, Ordering::AcqRel) || !no_exception(abi::table(env)?, env) {
             return None;
         }
+        general_host::release_if_present(env)?;
         let mut reader = io::stdin().lock();
         let mut writer = io::stdout().lock();
         request(&mut writer, "JVM_DONE").ok()?;

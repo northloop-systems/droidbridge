@@ -237,21 +237,25 @@ fn installed_scalar_session(env: *mut Env) -> Option<()> {
     }
 }
 
+mod general_guest;
+
 #[no_mangle]
 pub extern "C" fn ddb_fixture_main(_: i32, _: Handle, _: Handle) -> i32 {
+    let mode = decimal();
+    if mode == Some(4) { return general_guest::run(); }
     #[cfg(authored_interaction)]
     const CALLS: usize = 10;
     #[cfg(not(authored_interaction))]
     const CALLS: usize = 1;
     let functions = Native {
         reserved: [null_mut(); 4], get_version: Some(guest_get_version), slot5: null_mut(),
-        find_class: Some(find_class), slots7_22: [null_mut(); 16], delete_local_ref: Some(delete_local),
-        slots24_30: [null_mut(); 7], get_object_class: Some(get_object_class), is_instance_of: None,
+        find_class: Some(find_class), slots7_20: [null_mut(); 14], new_global_ref: None, delete_global_ref: None, delete_local_ref: Some(delete_local),
+        is_same_object: None, slots25_30: [null_mut(); 6], get_object_class: Some(get_object_class), is_instance_of: None,
         get_method_id: Some(get_method), slots34_35: [null_mut(); 2], call_object_method_a: None,
         slots37_50: [null_mut(); 14], call_int_method_a: Some(call_int),
         slots52_112: [null_mut(); 61], get_static_method_id: None, slots114_167: [null_mut(); 54],
         get_string_utf_length: None, get_string_utf_chars: None, release_string_utf_chars: None,
-        slots171_214: [null_mut(); 44],
+        get_array_length: None, slot172: null_mut(), get_object_array_element: None, slots174_214: [null_mut(); 41],
         register_natives: Some(register), unregister_natives: None, slots217_227: [null_mut(); 11],
         exception_check: None,
     };
@@ -265,7 +269,7 @@ pub extern "C" fn ddb_fixture_main(_: i32, _: Handle, _: Handle) -> i32 {
     let env = ptr::addr_of_mut!(state.prefix);
     let invoke = Invoke { unused: [null_mut(); 6], get_env: Some(get_env) };
     let mut vm = GuestVm { prefix: Vm { slots: &invoke }, env };
-    let (asset_mode, installed) = match decimal() {
+    let (asset_mode, installed) = match mode {
         Some(1) => (false, false),
         Some(3) => (false, true),
         #[cfg(authored_assets)]
