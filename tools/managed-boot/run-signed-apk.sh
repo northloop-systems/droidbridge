@@ -9,8 +9,12 @@ normal_load=false
 general=false
 ndk=false
 surface=false
+surface_interaction=false
 native_assets=false
 audio=false
+threads=false
+combined=false
+registry_combined=false
 registry_audio=false
 registry_surface=false
 registry_names=()
@@ -18,7 +22,7 @@ dependency_mode=single
 ndk_args=()
 entry=
 abi=
-if [[ ${1:-} == --ndk-scalar-v1 || ${1:-} == --ndk-surface-v1 || ${1:-} == --ndk-audio-v1 ]]; then
+if [[ ${1:-} == --ndk-scalar-v1 || ${1:-} == --ndk-surface-v1 || ${1:-} == --ndk-audio-v1 || ${1:-} == --ndk-combined-v1 ]]; then
     [[ $# -ge 4 ]]
     ndk=true
     profile=$1
@@ -28,6 +32,11 @@ if [[ ${1:-} == --ndk-scalar-v1 || ${1:-} == --ndk-surface-v1 || ${1:-} == --ndk
     if [[ $profile == --ndk-surface-v1 ]]; then
         registry_surface=true
         registry_names+=(libEGL.so libGLESv3.so host-egl)
+    elif [[ $profile == --ndk-combined-v1 ]]; then
+        registry_combined=true
+        registry_surface=true
+        registry_audio=true
+        registry_names+=(libEGL.so libGLESv3.so host-egl libOpenSLES.so)
     elif [[ $profile == --ndk-audio-v1 ]]; then
         registry_audio=true
         registry_names+=(libOpenSLES.so)
@@ -43,12 +52,15 @@ if [[ ${1:-} == --ndk-scalar-v1 || ${1:-} == --ndk-surface-v1 || ${1:-} == --ndk
     dependency_mode=dependencies
     shift 3
 fi
-if [[ ${1:-} == --installed-native || ${1:-} == --installed-native-load || ${1:-} == --installed-general || ${1:-} == --installed-general-surface || ${1:-} == --installed-general-assets || ${1:-} == --installed-general-audio ]]; then
-    if [[ $1 == --installed-native-load || $1 == --installed-general || $1 == --installed-general-surface || $1 == --installed-general-assets || $1 == --installed-general-audio ]]; then normal_load=true; fi
-    if [[ $1 == --installed-general || $1 == --installed-general-surface || $1 == --installed-general-assets || $1 == --installed-general-audio ]]; then general=true; fi
-    if [[ $1 == --installed-general-surface ]]; then surface=true; fi
+if [[ ${1:-} == --installed-native || ${1:-} == --installed-native-load || ${1:-} == --installed-general || ${1:-} == --installed-general-surface || ${1:-} == --installed-general-assets || ${1:-} == --installed-general-audio || ${1:-} == --installed-general-threads || ${1:-} == --installed-general-surface-interaction || ${1:-} == --installed-general-combined ]]; then
+    if [[ $1 != --installed-native ]]; then normal_load=true; fi
+    if [[ $1 != --installed-native && $1 != --installed-native-load ]]; then general=true; fi
+    if [[ $1 == --installed-general-surface || $1 == --installed-general-surface-interaction ]]; then surface=true; fi
+    if [[ $1 == --installed-general-surface-interaction ]]; then surface_interaction=true; fi
     if [[ $1 == --installed-general-assets ]]; then native_assets=true; fi
     if [[ $1 == --installed-general-audio ]]; then audio=true; fi
+    if [[ $1 == --installed-general-threads ]]; then threads=true; fi
+    if [[ $1 == --installed-general-combined ]]; then combined=true; surface=true; audio=true; native_assets=true; fi
     [[ $# -ge 17 ]] || { echo 'Missing explicit installed-native parameters' >&2; exit 1; }
     native=true
     dependency_mode=dependencies
@@ -60,12 +72,13 @@ if [[ ${1:-} == --installed-native || ${1:-} == --installed-native-load || ${1:-
     shift 8
     abi=arm64-v8a
 fi
-if [[ $native_assets == true && $ndk != true ]]; then echo "Native assets require explicit scalar NDK registry" >&2; exit 1; fi
-if [[ $registry_audio != "$audio" ]]; then echo "Audio launch requires --ndk-audio-v1 and --installed-general-audio together" >&2; exit 1; fi
-if [[ $registry_surface != "$surface" ]]; then echo "Surface launch requires explicit --ndk-surface-v1 and --installed-general-surface together" >&2; exit 1; fi
+if [[ $native_assets == true && $ndk != true ]]; then echo "Native assets require explicit NDK registry" >&2; exit 1; fi
+if [[ $registry_combined != "$combined" ]]; then echo "Combined mode requires combined registry" >&2; exit 1; fi
+if [[ $registry_audio != "$audio" ]]; then echo "Audio launch requires matching explicit audio registry and mode" >&2; exit 1; fi
+if [[ $registry_surface != "$surface" ]]; then echo "Surface launch requires matching explicit Surface registry and mode" >&2; exit 1; fi
 if [[ $ndk == true && $native != true ]]; then echo "NDK profile requires explicit installed-native mode" >&2; exit 1; fi
 if [[ $# -lt 9 || $# -gt 16 ]]; then
-    echo "Usage: $0 [--ndk-scalar-v1|--ndk-surface-v1|--ndk-audio-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET] [--installed-native|--installed-native-load|--installed-general|--installed-general-surface|--installed-general-assets|--installed-general-audio ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
+    echo "Usage: $0 [--ndk-scalar-v1|--ndk-surface-v1|--ndk-audio-v1|--ndk-combined-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET] [--installed-native|--installed-native-load|--installed-general|--installed-general-surface|--installed-general-assets|--installed-general-audio|--installed-general-threads|--installed-general-surface-interaction|--installed-general-combined ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
     exit 1
 fi
 sdk=$(realpath -- "$1")
@@ -119,6 +132,7 @@ if [[ $native == true ]]; then
         preflight=apk-general
         if [[ $surface == true ]]; then preflight=apk-surface; fi
         if [[ $native_assets == true ]]; then preflight=apk-assets; fi
+        if [[ $combined == true ]]; then preflight=apk-combined; fi
         unshare -Urn -- python3 -I "$here/inspect-managed-input.py" "$preflight" "$stage/classes.txt" "$entry" "$stage/boot-in/native-declarations.txt" "$dependency_mode" "${paths[@]}"
     else
         unshare -Urn -- python3 -I "$here/inspect-managed-input.py" apk-native "$stage/classes.txt" "$entry" "$stage/boot-in/native-owner.txt" "$dependency_mode" "${paths[@]}"
@@ -192,7 +206,12 @@ if [[ $native == true ]]; then
     transport=--installed-native
     if [[ $surface == true ]]; then
         transport=--installed-general-surface
-        jvm_args+=(--installed-general-surface "$entry")
+        if [[ $surface_interaction == true ]]; then jvm_args+=(--installed-general-surface-interaction "$entry"); else jvm_args+=(--installed-general-surface "$entry"); fi
+
+        if [[ $combined == true ]]; then
+            transport=--installed-general-combined
+            [[ -f "$stage/guest-in/libOpenSLES.so" ]] || { echo "Combined profile requires admitted audio" >&2; exit 1; }
+        fi
         for required in libandroid.so libEGL.so libGLESv3.so; do
             [[ -f "$stage/guest-in/$required" ]] || { echo "Surface profile requires signed dependency graph to request $required" >&2; exit 1; }
         done
@@ -208,6 +227,9 @@ if [[ $native == true ]]; then
         transport=--installed-general-audio
         jvm_args+=(--installed-general "$entry")
         [[ -f "$stage/guest-in/libOpenSLES.so" ]] || { echo "Native audio requires admitted libOpenSLES.so" >&2; exit 1; }
+    elif [[ $threads == true ]]; then
+        transport=--installed-general-threads
+        jvm_args+=(--installed-general "$entry")
     elif [[ $general == true ]]; then
         transport=--installed-general
         jvm_args+=(--installed-general "$entry")
@@ -220,6 +242,7 @@ if [[ $native == true ]]; then
         -- "$bridge/guest-child.sh" "${guest_args[@]}" "$stage/guest-in" "$bionic")
     if [[ $surface == true ]]; then
         supervisor+=(--installed-graphics "$here/../gles-probe/installed-host-child.sh" "$stage/host-egl" "$stage/native-frame")
+        if [[ $combined == true ]]; then supervisor+=(--installed-audio "$stage/native-audio.wav"); fi
     elif [[ $audio == true ]]; then
         supervisor+=(--installed-audio "$stage/native-audio.wav")
     fi
@@ -232,7 +255,10 @@ unshare -Urn -- python3 -I "$here/run-with-signed-assets.py" --broker \
     -cp "$stage/broker:$sdk/lib/apksigner.jar" SignedAssetService --pipes \
     "$reader" "$stage/snapshot/selected.apkm" "$pkg" "$abi" "${members[@]}" \
     --supervisor "${supervisor[@]}" > "$stage/frame.commands"
-if [[ $surface == true ]]; then
+if [[ $combined == true ]]; then
+    unshare -Urn -- python3 -I "$here/launch-files.py" publish-combined "$stage" "$output"
+    echo "DDB completed admitted Activity with real native assets, Surface and OpenSL capture: $pkg"
+elif [[ $surface == true ]]; then
     unshare -Urn -- python3 -I "$here/launch-files.py" publish-surface "$stage" "$output"
     echo "DDB completed admitted Activity and real native Surface EGL frame: $pkg"
 else

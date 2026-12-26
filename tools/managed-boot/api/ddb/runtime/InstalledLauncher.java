@@ -12,7 +12,8 @@ public final class InstalledLauncher {
     private InstalledLauncher() { }
 
     public static void main(String[] args) throws Exception {
-        boolean general = args.length == 3 && ("--installed-general".equals(args[1]) || "--installed-general-surface".equals(args[1]) || "--installed-general-assets".equals(args[1]));
+        boolean surfaceInteraction = args.length == 3 && "--installed-general-surface-interaction".equals(args[1]);
+        boolean general = surfaceInteraction || args.length == 3 && ("--installed-general".equals(args[1]) || "--installed-general-surface".equals(args[1]) || "--installed-general-assets".equals(args[1]));
         boolean normalLoad = general || (args.length == 3 && "--installed-native-load".equals(args[1]));
         boolean nativeMode = normalLoad || (args.length == 2 && "--installed-native".equals(args[1]));
         if (args.length != 1 && !nativeMode) throw new IllegalArgumentException("expected admitted package");
@@ -37,7 +38,7 @@ public final class InstalledLauncher {
                 if (!activity.getClass().getName().equals(profile.activityName) || activity.getClass().getClassLoader() != app)
                     throw new SecurityException("factory returned a different Activity or classloader");
                 if (nativeMode && !normalLoad) NativeBootstrap.prepareInstalled(activity);
-                return activity.ddbBootOnce();
+                return surfaceInteraction ? activity.ddbDriveInteraction() : activity.ddbBootOnce();
             });
             if (normalLoad) NativeLoad.requireLoaded();
             if (nativeMode) NativeBootstrap.finishInstalled();

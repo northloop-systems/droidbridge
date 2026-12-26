@@ -39,7 +39,7 @@ fn valid(fd: RawFd, access: i32) -> io::Result<(u64, u64)> {
 }
 
 fn duplicate(fd: &OwnedFd) -> io::Result<OwnedFd> {
-    let copy = unsafe { fcntl(fd.as_raw_fd(), F_DUPFD_CLOEXEC, 7i32) };
+    let copy = unsafe { fcntl(fd.as_raw_fd(), F_DUPFD_CLOEXEC, 9i32) };
     if copy < 0 { return Err(io::Error::last_os_error()); }
     // fcntl returned an independent locally owned copy.
     Ok(unsafe { OwnedFd::from_raw_fd(copy) })
@@ -83,13 +83,15 @@ pub fn create_service() -> io::Result<(Endpoints, fs::File, fs::File)> {
 }
 
 impl Endpoints {
-    pub fn install(self, command: &mut Command) {
+    pub fn install(self, command: &mut Command) { self.install_at(command, 3, 4); }
+
+    pub fn install_at(self, command: &mut Command, request: RawFd, reply: RawFd) {
         // Command prepares ordinary stdio before pre_exec. Our copies are
         // deliberately above both target slots and are closed on successful
         // exec, including endpoints owned by the other child.
         unsafe {
             command.pre_exec(move || {
-                if dup2(self.request.as_raw_fd(), 3) < 0 || dup2(self.reply.as_raw_fd(), 4) < 0 {
+                if dup2(self.request.as_raw_fd(), request) < 0 || dup2(self.reply.as_raw_fd(), reply) < 0 {
                     return Err(io::Error::last_os_error());
                 }
                 Ok(())

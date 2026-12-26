@@ -243,3 +243,68 @@ that queues six arithmetic-test 480-frame packets with genuine asynchronous
 worker callbacks, exact count/index/60ms position, actual object teardown
 and a sample-by-sample PCM oracle, followed by signed no-audio/leak and
 missing-registry controls.
+
+An explicit `--installed-general-threads` profile adds bounded actual
+JavaVM GetEnv/AttachCurrentThread/DetachCurrentThread for app-created
+native pthreads during admitted primitive JNI calls. Each worker is backed
+by a real attached HotSpot native worker lease, distinct from owner JNIEnv;
+actual worker GetVersion/GetJavaVM and repeated attach/GetEnv identity are
+checked. Detach must complete before returning from the native call.
+A leaked attached thread or owner JNIEnv use by a different thread aborts
+without publishing any output. Broader JNI operations from worker threads
+remain unsupported.
+
+The independent signed `external-native/run.sh --threads` acceptance
+creates and joins two real Bionic pthreads, checks their detached state,
+actual worker attachment and real JVM version/VM identity, repeat attach,
+detach and restored owner environment, followed by the signed asset-derived
+software frame. Separate signed manifest controls exercise leaking an
+attachment and wrong-thread use of the owner JNIEnv.
+The bounded Surface profile now preserves 1–3 actual EGL presentations
+within one live managed Surface scope and at most eight across the process.
+Every frame carries authenticated generation and dimensions; actual Mesa
+readback must still byte-match posted native window storage. Private
+`frames.txt` lists sequential frame index, generation, width, and height.
+Each indexed `frame-N.rgba` and actual RGB conversion `frame-N.ppm` is
+published only after successful whole-session close, with the last indexed
+frame also under `frame.rgba`, `frame.ppm` and `surface.txt`. All
+previous output limits and native Surface identity/retirement checks apply.
+
+For explicit lifecycle acceptance only, `--installed-general-surface-interaction`
+uses the existing bounded interaction driver rather than the normal cold
+one-frame Activity path. Default direct launch does not inject touch
+events. The independently authored signed
+`external-surface/run.sh --multi-frame` verifies two swaps in one original
+32×24 EGL context, actual 40×30 same-generation SurfaceHolder resize, and
+actual 24×16 replacement with a new generation. It checks all four indexed
+pixel/dimension receipts, last aliases, stale EGLSurface/context rejection, native-window retirement, both
+managed Surface retirements, and signed stale-after-present/no-publication,
+null and unattached controls.
+
+### Combined installed native services
+
+The explicit combined profile keeps the exact signed package and dependency
+admission, with both admitted AssetManager and Surface JNI declarations. Build
+the registry with `build-installed-surface.sh RUSTC LLD BIONIC_ROOT NEW_OUT_DIR --combined`.
+Launch using `--ndk-combined-v1 REGISTRY NATIVE_BYTE_BUDGET` and
+`--installed-general-combined ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC`.
+The registry includes actual libandroid/AAsset, EGL/GLES and OpenSL. The native
+peer receives three distinct owned pipe pairs: AAsset request/reply 3/4,
+audio 5/6 and EGL 7/8; JNI alone uses stdin/stdout. Only the trusted
+supervisor creates these endpoints; no app-selected FD/path or network access.
+The exact managed Surface receipt bounds each native drawing scope while
+the independent audio capture thread handles bounded asynchronous packets.
+Both reference scopes retire independently, audio must end cleanly with
+worker teardown, and the native frame and WAV are atomically published only
+after managed, native, audio and signed asset broker completion. Failure
+publishes neither. Existing scalar, asset, graphics and audio modes are unchanged.
+
+Run `tools/managed-boot/tests/external-combined/run.sh` with the same eleven
+pinned tool arguments as the external-surface test. It independently signs
+one authored Activity calling native AAsset twice, drawing an asset-derived
+40×30 frame through EGL/GLES and capturing six 480-frame PCM packets via a
+distinct Bionic pthread; the fixture verifies every pixel and PCM sample.
+Null AssetManager, null Surface, leaked audio, wrong mode and existing output
+are refused without publishing. This is a bounded developer-app integration,
+not arbitrary JNI concurrency, persistent engine windows, multiple audio
+players, unrestricted native imports, or game launch.

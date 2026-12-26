@@ -7,7 +7,7 @@ mod wire;
 use wire::*;
 
 pub fn next_egl(
-    mut header: [u8; 24],
+    header: [u8; 24],
     expected: u32,
     guest: &mut impl Read,
     replies: &mut impl Write,
@@ -15,9 +15,31 @@ pub fn next_egl(
     results: &mut impl Read,
     bad_draw: bool,
 ) -> io::Result<[u8; 24]> {
+    next_egl_inner(header, expected, false, guest, replies, renderer, results, bad_draw)
+}
+
+/// A scoped installed context can choose to post again or terminate after
+/// a completed post. It cannot send arbitrary extra EGL lifecycle opcodes.
+pub(super) fn next_installed_present(
+    header: [u8; 24],
+    close_allowed: bool,
+    guest: &mut impl Read,
+    replies: &mut impl Write,
+    renderer: &mut impl Write,
+    results: &mut impl Read,
+) -> io::Result<[u8; 24]> {
+    next_egl_inner(header, 10, close_allowed, guest, replies, renderer, results, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn next_egl_inner(
+    mut header: [u8; 24], expected: u32, close_allowed: bool,
+    guest: &mut impl Read, replies: &mut impl Write,
+    renderer: &mut impl Write, results: &mut impl Read, bad_draw: bool,
+) -> io::Result<[u8; 24]> {
     for _ in 0..=1024 {
         let op = u32::from_le_bytes(header[..4].try_into().unwrap());
-        if op == expected {
+        if op == expected || (close_allowed && expected == 10 && op == 11) {
             return Ok(header);
         }
         if !matches!(expected, 10 | 11) || !(CREATE_SHADER..=ARRAYS).contains(&op) {

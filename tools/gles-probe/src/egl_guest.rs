@@ -1,4 +1,12 @@
 #![no_std]
+#[cfg(installed_combined)]
+const OUT_FD: i32 = 7;
+#[cfg(installed_combined)]
+const IN_FD: i32 = 8;
+#[cfg(not(installed_combined))]
+const OUT_FD: i32 = 1;
+#[cfg(not(installed_combined))]
+const IN_FD: i32 = 0;
 
 use core::sync::atomic::{AtomicU32, Ordering};
 static CURRENT: AtomicU32 = AtomicU32::new(0);
@@ -13,7 +21,9 @@ use core::{ffi::c_void, ptr};
 type Token = *mut c_void;
 const DISPLAY: Token = 1usize as Token;
 const CONFIG: Token = 2usize as Token;
+#[cfg(not(installed_surface))]
 const SURFACE: Token = 3usize as Token;
+#[cfg(not(installed_surface))]
 const CONTEXT: Token = 4usize as Token;
 
 extern "C" {
@@ -25,12 +35,12 @@ extern "C" {
 pub extern "C" fn ddb_egl_wire(op: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
     let words = [op, a, b, c, d, 0];
     let mut reply = [0u8; 4];
-    if unsafe { write(1, words.as_ptr().cast(), 24) } != 24 {
+    if unsafe { write(OUT_FD, words.as_ptr().cast(), 24) } != 24 {
         return 0;
     }
     let mut used = 0;
     while used < reply.len() {
-        let read_count = unsafe { read(0, reply.as_mut_ptr().add(used), reply.len() - used) };
+        let read_count = unsafe { read(IN_FD, reply.as_mut_ptr().add(used), reply.len() - used) };
         if read_count <= 0 {
             return 0;
         }
@@ -120,16 +130,25 @@ pub unsafe extern "C" fn eglCreateContext(
         || attrs.read() != 0x3098
         || attrs.add(1).read() != 3
         || attrs.add(2).read() != 0x3038
-        || ddb_egl_wire(5, 0, 0, 0, 0) != 1
     {
         return ptr::null_mut();
     }
-    CONTEXT
+    #[cfg(installed_surface)]
+    { installed_window::create_context() }
+    #[cfg(not(installed_surface))]
+    {
+        if ddb_egl_wire(5, 0, 0, 0, 0) != 1 { return ptr::null_mut(); }
+        CONTEXT
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn eglMakeCurrent(display: Token, draw: Token, read: Token, context: Token) -> u32 {
-    if display == DISPLAY && draw == SURFACE && read == SURFACE && context == CONTEXT {
+    #[cfg(installed_surface)]
+    let valid = installed_window::current_tokens(draw, read, context);
+    #[cfg(not(installed_surface))]
+    let valid = draw == SURFACE && read == SURFACE && context == CONTEXT;
+    if display == DISPLAY && valid {
         let ok = ddb_egl_wire(6, 0, 0, 0, 0);
         CURRENT.store(ok, Ordering::Relaxed);
         ok

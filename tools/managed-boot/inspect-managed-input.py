@@ -167,11 +167,11 @@ def main():
     if command == "apk":
         classes, _ = scan(paths)
         Path(inventory).write_text("\n".join(sorted(classes)) + "\n")
-    elif command in ("apk-native", "apk-general", "apk-surface", "apk-assets"):
+    elif command in ("apk-native", "apk-general", "apk-surface", "apk-assets", "apk-combined"):
         basename, owner_out, dependency_mode, *paths = paths
         if dependency_mode not in ("single", "dependencies"):
             fail("unknown native dependency preflight mode")
-        classes, declarations = scan(paths, basename, command != "apk-native", dependency_mode == "dependencies", command == "apk-surface", command == "apk-assets")
+        classes, declarations = scan(paths, basename, command != "apk-native", dependency_mode == "dependencies", command in ("apk-surface", "apk-combined"), command in ("apk-assets", "apk-combined"))
         Path(inventory).write_text("\n".join(sorted(classes)) + "\n")
         if command != "apk-native":
             lines = ["\t".join((owner[1:-1], name, desc, mode)) for owner, name, desc, mode in declarations]

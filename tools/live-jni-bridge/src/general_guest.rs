@@ -5,6 +5,7 @@ use abi::general::{self as g, Plan, MAX_CLASSES, MAX_METHODS, MAX_CALLS};
 use core::{ffi::c_char, ptr::{self, null_mut}};
 
 mod arrays;
+mod threads;
 mod strings;
 
 #[repr(C)]
@@ -38,16 +39,16 @@ struct State {
 #[repr(C)]
 struct GeneralVm { prefix: Vm, env: *mut Env }
 
-unsafe extern "system" fn get_env(vm: *mut Vm, out: *mut Handle, version: i32) -> i32 {
-    if out.is_null() || version != abi::VERSION { return -3; }
-    out.write((*vm.cast::<GeneralVm>()).env.cast());
-    0
+unsafe fn owner_state<'a>(env: *mut Env) -> Option<&'a mut State> {
+    threads::owner_env(env).then(|| &mut *env.cast::<State>())
 }
 
-unsafe extern "system" fn get_version(_: *mut Env) -> i32 { abi::VERSION }
+unsafe extern "system" fn get_version(env: *mut Env) -> i32 {
+    if threads::owner_env(env) { abi::VERSION } else { -1 }
+}
 
 unsafe extern "system" fn find_class(env: *mut Env, name: *const c_char) -> Handle {
-    let state = &mut *env.cast::<State>();
+    let Some(state) = owner_state(env) else { return null_mut(); };
     if state.ready { state.failed = true; return null_mut(); }
     for owner in 0..state.plan.class_count {
         let class = &state.plan.classes[owner];
@@ -90,7 +91,7 @@ unsafe fn try_register(state: &mut State, class: Handle, methods: *const NativeM
 unsafe extern "system" fn register(
     env: *mut Env, class: Handle, methods: *const NativeMethod, count: i32,
 ) -> i32 {
-    let state = &mut *env.cast::<State>();
+    let Some(state) = owner_state(env) else { return -1; };
     if try_register(state, class, methods, count).is_some() { 0 }
     else { state.failed = true; -1 }
 }
@@ -137,7 +138,7 @@ unsafe fn identity(state: &mut State, reference: Handle) -> Option<(u8, usize)> 
 }
 
 unsafe extern "system" fn same_object(env: *mut Env, a: Handle, b: Handle) -> u8 {
-    let state = &mut *env.cast::<State>();
+    let Some(state) = owner_state(env) else { return 0; };
     match (identity(state, a), identity(state, b)) {
         (Some(a), Some(b)) => u8::from(a == b),
         _ => { state.failed = true; 0 },
@@ -145,7 +146,7 @@ unsafe extern "system" fn same_object(env: *mut Env, a: Handle, b: Handle) -> u8
 }
 
 unsafe extern "system" fn object_class(env: *mut Env, object: Handle) -> Handle {
-    let state = &mut *env.cast::<State>();
+    let Some(state) = owner_state(env) else { return null_mut(); };
     let Some(method) = state.active_method else { state.failed = true; return null_mut(); };
     if !state.plan.methods[method].is_static && state.receiver_live && !state.class_live
         && object == ptr::addr_of_mut!(state.receiver_tokens[state.call]).cast() {
@@ -172,7 +173,7 @@ unsafe extern "system" fn object_class(env: *mut Env, object: Handle) -> Handle 
 }
 
 unsafe extern "system" fn delete_local(env: *mut Env, reference: Handle) {
-    let state = &mut *env.cast::<State>();
+    let Some(state) = owner_state(env) else { return; };
     if reference.is_null() { return; }
     if !state.ready {
         if let Some(owner) = class_owner(state, reference) { state.startup_live[owner] = false; }
@@ -223,19 +224,19 @@ unsafe fn string_location(state: &mut State, string: Handle) -> Option<bool> {
 }
 
 unsafe extern "system" fn string_length(env: *mut Env, string: Handle) -> i32 {
-    let state = &mut *env.cast::<State>();
+    let Some(state) = owner_state(env) else { return -1; };
     match string_location(state, string) {
         Some(false) => state.packet.utf16 as i32, Some(true) => state.strings.unit_len as i32, None => -1,
     }
 }
 unsafe extern "system" fn string_utf_length(env: *mut Env, string: Handle) -> i32 {
-    let state = &mut *env.cast::<State>();
+    let Some(state) = owner_state(env) else { return -1; };
     match string_location(state, string) {
         Some(false) => state.packet.utf8 as i32, Some(true) => state.strings.byte_len as i32, None => -1,
     }
 }
 unsafe extern "system" fn string_chars(env: *mut Env, string: Handle, copy: *mut u8) -> *const u16 {
-    let state = &mut *env.cast::<State>();
+    let Some(state) = owner_state(env) else { return ptr::null(); };
     let (borrowed, chars) = match string_location(state, string) {
         Some(false) => (&mut state.chars_borrowed, state.utf16.as_ptr()),
         Some(true) => (&mut state.strings.chars_borrowed, state.strings.units.as_ptr()),
@@ -247,7 +248,7 @@ unsafe extern "system" fn string_chars(env: *mut Env, string: Handle, copy: *mut
     chars
 }
 unsafe extern "system" fn string_utf_chars(env: *mut Env, string: Handle, copy: *mut u8) -> *const c_char {
-    let state = &mut *env.cast::<State>();
+    let Some(state) = owner_state(env) else { return ptr::null(); };
     let (borrowed, chars) = match string_location(state, string) {
         Some(false) => (&mut state.utf_borrowed, state.utf8.as_ptr()),
         Some(true) => (&mut state.strings.utf_borrowed, state.strings.bytes.as_ptr()),
@@ -259,7 +260,7 @@ unsafe extern "system" fn string_utf_chars(env: *mut Env, string: Handle, copy: 
     chars.cast()
 }
 unsafe extern "system" fn release_chars(env: *mut Env, string: Handle, chars: *const u16) {
-    let state = &mut *env.cast::<State>();
+    let Some(state) = owner_state(env) else { return; };
     let (borrowed, expected) = match string_location(state, string) {
         Some(false) => (&mut state.chars_borrowed, state.utf16.as_ptr()),
         Some(true) => (&mut state.strings.chars_borrowed, state.strings.units.as_ptr()),
@@ -269,7 +270,7 @@ unsafe extern "system" fn release_chars(env: *mut Env, string: Handle, chars: *c
     *borrowed = false;
 }
 unsafe extern "system" fn release_utf_chars(env: *mut Env, string: Handle, chars: *const c_char) {
-    let state = &mut *env.cast::<State>();
+    let Some(state) = owner_state(env) else { return; };
     let (borrowed, expected) = match string_location(state, string) {
         Some(false) => (&mut state.utf_borrowed, state.utf8.as_ptr()),
         Some(true) => (&mut state.strings.utf_borrowed, state.strings.bytes.as_ptr()),
@@ -396,7 +397,7 @@ unsafe fn audio_session() -> Option<AudioFinish> {
     Some(core::mem::transmute(finish))
 }
 
-fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope>, audio: Option<AudioFinish>) -> Option<()> {
+fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope>, audio: Option<AudioFinish>, thread_mode: bool) -> Option<()> {
     let mut call_index = 0;
     let mut asset_calls = 0;
     loop {
@@ -404,6 +405,7 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
         let len = read_name(&mut buf)?;
         let line = &buf[..len];
         if line == b"END" {
+            if threads::failed() || (thread_mode && threads::completed() == 0) { return None; }
             if let Some(assets) = assets {
                 if asset_calls == 0 || unsafe { (assets.finish)() } != 0 { return None; }
                 if !emit(b"ASSET_END_ACK\n") { return None; }
@@ -436,6 +438,7 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
                 else { null_mut() };
             (state.native[id], receiver, method.signature, reference)
         };
+        if !threads::begin_call(signature) { return None; }
         if matches!(signature, 30 | 31) {
             let result = unsafe {
                 match signature {
@@ -444,6 +447,7 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
                     _ => return None,
                 }
             };
+            if !threads::finish_call() { return None; }
             unsafe { strings::receipt(&mut *env.cast::<State>(), result, signature)?; }
             let state = unsafe { &mut *env.cast::<State>() };
             state.active_method = None; state.receiver_live = false; state.argument_live = false;
@@ -465,6 +469,7 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
                 }
             };
             // Receipt validates the actual returned local token before expiry.
+            if !threads::finish_call() { return None; }
             unsafe { arrays::receipt(&mut *env.cast::<State>(), result, signature)?; }
             let state = unsafe { &mut *env.cast::<State>() };
             state.active_method = None; state.receiver_live = false; state.argument_live = false;
@@ -493,6 +498,7 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
         } else {
             unsafe { call(function, env, receiver, signature, packet, reference)? }
         };
+        if !threads::finish_call() { return None; }
         unsafe {
             let state = &mut *env.cast::<State>();
             state.active_method = None;
@@ -512,11 +518,11 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
     }
 }
 
-pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool) -> i32 {
+pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread_mode: bool) -> i32 {
     let Some(plan) = Plan::read(read_name) else { return 20; };
     if plan.methods[..plan.method_count].iter().any(|method| method.signature == 22) != surface_mode
         || plan.methods[..plan.method_count].iter().any(|method| method.signature == 29) != asset_mode
-        || surface_mode && asset_mode { return 20; }
+        || (surface_mode && asset_mode && !audio_mode) || thread_mode && (surface_mode || asset_mode || audio_mode) { return 20; }
     let scope = if surface_mode {
         let Some(scope) = (unsafe { surface_scope() }) else { return 26; };
         Some(scope)
@@ -543,7 +549,7 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool) -> i32
         slots180_199: [null_mut(); 20], get_byte_array_region: Some(arrays::get_byte_region), slots201_202: [null_mut(); 2],
         get_int_array_region: Some(arrays::get_int_region), slots204_207: [null_mut(); 4], set_byte_array_region: Some(arrays::set_byte_region),
         slots209_210: [null_mut(); 2], set_int_array_region: Some(arrays::set_int_region), slots212_214: [null_mut(); 3],
-        register_natives: Some(register), unregister_natives: None, slots217_227: [null_mut(); 11],
+        register_natives: Some(register), unregister_natives: None, slots217_218: [null_mut(); 2], get_java_vm: Some(threads::owner_vm), slots220_227: [null_mut(); 8],
         exception_check: None,
     };
     let mut state = State { prefix: Env { slots: &functions }, plan, native: [null_mut(); MAX_METHODS],
@@ -554,8 +560,15 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool) -> i32
         utf16: [0; g::MAX_UTF16], utf8: [0; g::MAX_UTF8 + 1], chars_borrowed: false, utf_borrowed: false, arrays: arrays::Arrays::new(), strings: strings::Strings::new(),
         ready: false, failed: false };
     let env = ptr::addr_of_mut!(state.prefix);
-    let invoke = Invoke { unused: [null_mut(); 6], get_env: Some(get_env) };
+    let invoke = Invoke { reserved: [null_mut(); 3], destroy_vm: None, attach_current_thread: Some(threads::attach),
+        detach_current_thread: Some(threads::detach), get_env: Some(threads::get_env), attach_current_thread_as_daemon: None };
     let mut vm = GeneralVm { prefix: Vm { slots: &invoke }, env };
+    let worker_functions = Native { get_version: Some(threads::worker_version),
+        get_java_vm: Some(threads::worker_vm), ..Native::empty() };
+    // Each attachment receives a distinct guest Env address; no reused
+    // stale worker Env aliases a later attachment.
+    let mut worker_envs: [Env; threads::MAX_ATTACH] = core::array::from_fn(|_| Env { slots: &worker_functions });
+    threads::initialize(ptr::addr_of_mut!(vm.prefix), env, worker_envs.as_mut_ptr(), thread_mode);
     // This same fixed path is staged by the existing signed exact graph gate.
     let library = unsafe { dlopen(b"/fixture/libddb_admitted_module.so\0".as_ptr(), 2) };
     if library.is_null() { return 21; }
@@ -563,12 +576,12 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool) -> i32
     if symbol.is_null() { return 22; }
     let on_load: OnLoadFn = unsafe { core::mem::transmute(symbol) };
     if unsafe { on_load(ptr::addr_of_mut!(vm.prefix), null_mut()) } != abi::VERSION
-        || state.failed || state.native[..state.plan.method_count].iter().any(|p| p.is_null()) {
+        || threads::failed() || state.failed || state.native[..state.plan.method_count].iter().any(|p| p.is_null()) {
         return 23;
     }
     state.ready = true;
     state.startup_live.fill(false);
     let mut ack = [0u8; 16];
     if !emit(b"GENERAL_READY\n") || read_name(&mut ack) != Some(5) || &ack[..5] != b"START" { return 24; }
-    if calls(env, scope.as_ref(), assets.as_ref(), audio).is_some() { 0 } else { 25 }
+    if calls(env, scope.as_ref(), assets.as_ref(), audio, thread_mode).is_some() { 0 } else { 25 }
 }
