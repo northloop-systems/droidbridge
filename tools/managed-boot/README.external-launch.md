@@ -390,3 +390,32 @@ The class and asset budgets may both be explicitly selected before other
 launch arguments, in either order. Each option is accepted at most once;
 neither implicitly raises the other. The native large-class fixture checks
 both orders against the same signed package and rejects duplicate options.
+
+### Persistent installed Surface context (explicit profile)
+
+The existing strict `--installed-general-surface` profile still requires
+a real present and complete EGL/window retirement within each admitted
+Surface call. The separate `--installed-general-surface-persistent` mode
+uses the same pinned Surface NDK registry and exact typed
+`(Landroid/view/Surface;)I` JNI arguments. It admits one actual initialized
+Mesa EGL context/window across multiple separately validated callbacks:
+an application may bind without presenting, render later, and explicitly
+terminate EGL and release its app-owned window before real managed resize
+or destruction. The retained native owner is pinned to its pthread; the
+window, EGL and GLES capabilities are inactive outside a checked Surface
+callback, and call-local JNI references expire on each return.
+
+The current generation and dimensions must stay identical during a retained
+lease. Resize or replacement requires retirement first and a new context
+with fresh opaque native handles. The host retains the real renderer child
+until actual EGL termination and checks every ANativeWindow post against
+Mesa's exact pixels. No output is published until at least one verified
+present and a fully retired, successful Android and ARM64 session.
+Three presents per context, eight total frames, one retained window/context
+and the existing bounded headless process durations apply. This is not
+unbounded rendering, arbitrary cross-thread graphics, persistent context
+across resize, or an Android desktop window.
+
+The explicit `--installed-general-surface-persistent-interaction` variant
+uses the existing application-driven managed input acceptance fixture.
+Normal persistent mode does not inject those input events.

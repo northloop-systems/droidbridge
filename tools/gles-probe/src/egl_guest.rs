@@ -14,6 +14,8 @@ static CURRENT: AtomicU32 = AtomicU32::new(0);
 mod installed_window;
 #[no_mangle]
 pub extern "C" fn ddb_current() -> u32 {
+    #[cfg(installed_surface)]
+    if !installed_window::scope_active() { return 0; }
     CURRENT.load(Ordering::Relaxed)
 }
 use core::{ffi::c_void, ptr};
@@ -33,6 +35,8 @@ extern "C" {
 
 #[no_mangle]
 pub extern "C" fn ddb_egl_wire(op: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
+    #[cfg(installed_surface)]
+    if !installed_window::scope_active() { return 0; }
     let words = [op, a, b, c, d, 0];
     let mut reply = [0u8; 4];
     if unsafe { write(OUT_FD, words.as_ptr().cast(), 24) } != 24 {
@@ -51,6 +55,8 @@ pub extern "C" fn ddb_egl_wire(op: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
 
 #[no_mangle]
 pub extern "C" fn eglGetDisplay(native: Token) -> Token {
+    #[cfg(installed_surface)]
+    if !installed_window::scope_active() { return ptr::null_mut(); }
     if native.is_null() && ddb_egl_wire(1, 0, 0, 0, 0) == 1 {
         DISPLAY
     } else {
@@ -60,6 +66,8 @@ pub extern "C" fn eglGetDisplay(native: Token) -> Token {
 
 #[no_mangle]
 pub unsafe extern "C" fn eglInitialize(display: Token, major: *mut i32, minor: *mut i32) -> u32 {
+    #[cfg(installed_surface)]
+    if !installed_window::scope_active() { return 0; }
     if display != DISPLAY || major.is_null() || minor.is_null() {
         return 0;
     }
@@ -79,6 +87,8 @@ pub unsafe extern "C" fn eglChooseConfig(
     count: i32,
     found: *mut i32,
 ) -> u32 {
+    #[cfg(installed_surface)]
+    if !installed_window::scope_active() { return 0; }
     if display != DISPLAY || output.is_null() || found.is_null() || count != 1 {
         return 0;
     }

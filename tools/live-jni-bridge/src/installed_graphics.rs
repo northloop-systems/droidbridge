@@ -5,11 +5,11 @@ use std::{ffi::OsString, io::{self, BufReader, Read, Write}};
 
 type AnyError = Box<dyn std::error::Error>;
 
-fn words(header: &[u8; 24]) -> [u32; 6] {
+pub(super) fn words(header: &[u8; 24]) -> [u32; 6] {
     std::array::from_fn(|i| u32::from_le_bytes(header[i * 4..i * 4 + 4].try_into().unwrap()))
 }
 
-fn request(
+pub(super) fn request(
     guest: &mut impl Read,
     replies: &mut impl Write,
     renderer: &mut impl Write,

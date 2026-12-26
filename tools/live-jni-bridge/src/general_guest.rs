@@ -391,15 +391,21 @@ unsafe fn call(function: Handle, env: *mut Env, receiver: Handle, signature: usi
 struct SurfaceScope {
     begin: unsafe extern "C" fn(Handle, Handle, u32, i32, i32) -> i32,
     end: unsafe extern "C" fn(Handle, Handle) -> i32,
+    finish: Option<unsafe extern "C" fn() -> i32>,
 }
 
-unsafe fn surface_scope() -> Option<SurfaceScope> {
+unsafe fn surface_scope(persistent: bool) -> Option<SurfaceScope> {
     let module = dlopen(b"/fixture/libandroid.so\0".as_ptr(), 2);
     if module.is_null() { return None; }
-    let begin = dlsym(module, b"ddb_surface_scope_begin\0".as_ptr());
-    let end = dlsym(module, b"ddb_surface_scope_end\0".as_ptr());
+    let begin = dlsym(module, if persistent { b"ddb_surface_persistent_begin\0".as_ptr() } else { b"ddb_surface_scope_begin\0".as_ptr() });
+    let end = dlsym(module, if persistent { b"ddb_surface_persistent_end\0".as_ptr() } else { b"ddb_surface_scope_end\0".as_ptr() });
+    let finish = if persistent {
+        let symbol = dlsym(module, b"ddb_surface_persistent_finish\0".as_ptr());
+        if symbol.is_null() { return None; }
+        Some(core::mem::transmute(symbol))
+    } else { None };
     if begin.is_null() || end.is_null() { return None; }
-    Some(SurfaceScope { begin: core::mem::transmute(begin), end: core::mem::transmute(end) })
+    Some(SurfaceScope { begin: core::mem::transmute(begin), end: core::mem::transmute(end), finish })
 }
 
 struct AssetScope {
@@ -443,6 +449,9 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
         let len = read_name(&mut buf)?;
         let line = &buf[..len];
         if line == b"END" {
+            if let Some(finish) = scope.and_then(|s| s.finish) {
+                if unsafe { finish() } != 0 { return None; }
+            }
             if threads::failed() || (thread_mode && threads::completed() == 0) { return None; }
             if let Some(assets) = assets {
                 if asset_calls == 0 || unsafe { (assets.finish)() } != 0 { return None; }
@@ -540,12 +549,19 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             }
             let result = unsafe { call(function, env, receiver, signature, packet, reference, second) };
             // End is mandatory even if the typed call reports a failure.
-            let ended = unsafe { (scope.end)(env.cast(), reference) };
-            if ended == -2 {
-                let message = b"DDB installed Surface call refused: no completed native post\n";
-                unsafe { super::write(2, message.as_ptr(), message.len()); }
+            let disposition = unsafe { (scope.end)(env.cast(), reference) };
+            if scope.finish.is_some() {
+                if !matches!(disposition, 0 | 1) { return None; }
+                let words = [15u32, disposition as u32, generation as u32, width as u32, height as u32, 0];
+                let boundary: [u8; 24] = core::array::from_fn(|i| words[i / 4].to_le_bytes()[i % 4]);
+                if !emit(&boundary) { return None; }
+            } else {
+                if disposition == -2 {
+                    let message = b"DDB installed Surface call refused: no completed native post\n";
+                    unsafe { super::write(2, message.as_ptr(), message.len()); }
+                }
+                if disposition != 0 { return None; }
             }
-            if ended != 0 { return None; }
             result?
         } else if packet.kind == g::REF_ASSET {
             let assets = assets?;
@@ -578,13 +594,13 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
     }
 }
 
-pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread_mode: bool) -> i32 {
+pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread_mode: bool, persistent: bool) -> i32 {
     let Some(plan) = Plan::read(read_name) else { return 20; };
     if plan.methods[..plan.method_count].iter().any(|method| g::surface_signature(method.signature)) != surface_mode
         || plan.methods[..plan.method_count].iter().any(|method| g::asset_signature(method.signature)) != asset_mode
         || (surface_mode && asset_mode && !audio_mode) || thread_mode && (surface_mode || asset_mode || audio_mode) { return 20; }
     let scope = if surface_mode {
-        let Some(scope) = (unsafe { surface_scope() }) else { return 26; };
+        let Some(scope) = (unsafe { surface_scope(persistent) }) else { return 26; };
         Some(scope)
     } else { None };
     let assets = if asset_mode {

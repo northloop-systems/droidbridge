@@ -4,6 +4,7 @@ use super::{ddb_egl_wire, read, write, Token, DISPLAY, CONFIG, CURRENT, OUT_FD, 
 use core::{ptr, sync::atomic::{AtomicU32, AtomicUsize, Ordering}};
 
 extern "C" {
+    fn ddb_surface_scope_active() -> i32;
     fn ddb_surface_egl_acquire(window: Token, out: *mut u32) -> i32;
     fn ddb_surface_egl_release(window: Token);
     fn ddb_surface_egl_post(window: Token, pixels: *mut u8, length: usize) -> i32;
@@ -26,8 +27,10 @@ fn fresh_token() -> Option<usize> {
         |next| (next < 0x10000).then_some(next + 1)).ok()
 }
 
+pub(super) fn scope_active() -> bool { unsafe { ddb_surface_scope_active() == 1 } }
+
 pub(super) fn create_context() -> Token {
-    if SURFACE.load(Ordering::Relaxed) == 0 || CONTEXT.load(Ordering::Relaxed) != 0 {
+    if !scope_active() || SURFACE.load(Ordering::Relaxed) == 0 || CONTEXT.load(Ordering::Relaxed) != 0 {
         return ptr::null_mut();
     }
     let Some(token) = fresh_token() else { return ptr::null_mut(); };
@@ -39,7 +42,7 @@ pub(super) fn create_context() -> Token {
 pub(super) fn current_tokens(draw: Token, read: Token, context: Token) -> bool {
     let surface = SURFACE.load(Ordering::Relaxed);
     let current_context = CONTEXT.load(Ordering::Relaxed);
-    surface != 0 && current_context != 0 && draw.addr() == surface
+    scope_active() && surface != 0 && current_context != 0 && draw.addr() == surface
         && read.addr() == surface && context.addr() == current_context
 }
 
@@ -59,7 +62,7 @@ unsafe fn transfer(mut data: *mut u8, mut length: usize, send: bool) -> bool {
 pub unsafe extern "C" fn eglCreateWindowSurface(
     display: Token, config: Token, window: Token, attrs: *const i32,
 ) -> Token {
-    if display != DISPLAY || config != CONFIG || window.is_null()
+    if !scope_active() || display != DISPLAY || config != CONFIG || window.is_null()
         || (!attrs.is_null() && attrs.read() != 0x3038)
         || WINDOW.load(Ordering::Relaxed) != 0 {
         return ptr::null_mut();
@@ -88,7 +91,7 @@ pub unsafe extern "C" fn eglSwapBuffers(display: Token, surface: Token) -> u32 {
     let generation = GENERATION.load(Ordering::Relaxed);
     let width = WIDTH.load(Ordering::Relaxed);
     let height = HEIGHT.load(Ordering::Relaxed);
-    if display != DISPLAY || surface.is_null() || surface.addr() != SURFACE.load(Ordering::Relaxed) || window == 0 || generation == 0
+    if !scope_active() || display != DISPLAY || surface.is_null() || surface.addr() != SURFACE.load(Ordering::Relaxed) || window == 0 || generation == 0
         || CURRENT.load(Ordering::Relaxed) == 0 || PRESENTED.load(Ordering::Relaxed) >= 3
         || !(1..=128).contains(&width) || !(1..=128).contains(&height) {
         return 0;
@@ -113,6 +116,7 @@ pub unsafe extern "C" fn eglSwapBuffers(display: Token, surface: Token) -> u32 {
 
 #[no_mangle]
 pub unsafe extern "C" fn eglTerminate(display: Token) -> u32 {
+    if !scope_active() { return 0; }
     let window = WINDOW.swap(0, Ordering::Relaxed);
     if display != DISPLAY || window == 0 {
         if window != 0 { WINDOW.store(window, Ordering::Relaxed); }
