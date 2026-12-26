@@ -41,6 +41,12 @@ cargo test --locked
   encrypted archive members, and ZIP extras which can override a path or the ZIP format.
   Inspect only trusted packages; this tool does not certify origin.
 
+## Run the signed headless fixture
+
+On a compatible x86_64 Linux host, run `bash tools/bootstrap/run.sh` to install
+the pinned toolchain under `target/bootstrap/` and verify graphics, touch and
+audio. See [host prerequisites and download provenance](tools/bootstrap/).
+
 ## Runtime direction
 
 DDB owns package loading, Android API compatibility, Activity/input lifecycle,
