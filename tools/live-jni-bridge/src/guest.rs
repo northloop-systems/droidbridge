@@ -72,6 +72,7 @@ struct GuestEnv {
     call_index: usize,
     #[cfg(authored_assets)]
     bound_asset: u8,
+    installed: bool,
     class_live: bool,
     ready: bool,
     active: bool,
@@ -93,6 +94,7 @@ unsafe extern "system" fn get_env(vm: *mut Vm, env: *mut Handle, version: i32) -
 
 unsafe extern "system" fn guest_get_version(env: *mut Env) -> i32 {
     let state = &mut *env.cast::<GuestEnv>();
+    if state.installed { return abi::VERSION; }
     if !state.active || !emit(b"GET_VERSION\n") { return -1; }
     state.callbacks += 1;
     decimal().unwrap_or(-1)
@@ -183,35 +185,56 @@ fn emit_scalar(value: i32) -> bool {
     emit(b"SCALAR_RESULT ") && emit(&digits[pos..])
 }
 
+fn dispatch_scalar(env: *mut Env, rest: &[u8]) -> Option<()> {
+    let mut parts = rest.split(|&b| b == b' ');
+    let slot = usize::try_from(integer(parts.next()?)?).ok()?;
+    let value = integer(parts.next()?)?;
+    if parts.next().is_some() || !(1..abi::MAX_RECORDS).contains(&slot)
+        || (slot != 2 && value != 0) { return None; }
+    let (function, class) = unsafe {
+        let state = &mut *env.cast::<GuestEnv>();
+        (state.native[slot], ptr::addr_of_mut!(state.class).cast())
+    };
+    if function.is_null() { return None; }
+    // Scalar functions have no string reference. Guest JNI object
+    // operations remain unavailable during these typed calls.
+    let result = unsafe {
+        match slot {
+            1 => core::mem::transmute::<Handle, abi::NoArgIntFn>(function)(env, class),
+            2 => core::mem::transmute::<Handle, abi::IntFn>(function)(env, class, value),
+            3 => { core::mem::transmute::<Handle, abi::NoArgVoidFn>(function)(env, class); 0 },
+            _ => return None,
+        }
+    };
+    emit_scalar(result).then_some(())
+}
+
 fn scalar_until_bridge(env: *mut Env) -> Option<i32> {
     for _ in 0..64 {
         let mut line = [0u8; 64];
         let len = read_name(&mut line)?;
         let line = &line[..len];
         let Some(rest) = line.strip_prefix(b"S ") else { return integer(line); };
-        let mut parts = rest.split(|&b| b == b' ');
-        let slot = usize::try_from(integer(parts.next()?)?).ok()?;
-        let value = integer(parts.next()?)?;
-        if parts.next().is_some() || !(1..abi::MAX_RECORDS).contains(&slot)
-            || (slot != 2 && value != 0) { return None; }
-        let (function, class) = unsafe {
-            let state = &mut *env.cast::<GuestEnv>();
-            (state.native[slot], ptr::addr_of_mut!(state.class).cast())
-        };
-        if function.is_null() { return None; }
-        // Scalar functions have no string reference. Guest JNI object
-        // operations remain unavailable during these typed calls.
-        let result = unsafe {
-            match slot {
-                1 => core::mem::transmute::<Handle, abi::NoArgIntFn>(function)(env, class),
-                2 => core::mem::transmute::<Handle, abi::IntFn>(function)(env, class, value),
-                3 => { core::mem::transmute::<Handle, abi::NoArgVoidFn>(function)(env, class); 0 },
-                _ => return None,
-            }
-        };
-        if !emit_scalar(result) { return None; }
+        dispatch_scalar(env, rest)?;
     }
     None
+}
+
+/// External app owns its native call ordering. There are no fixture event
+/// tickets, fixed expected return values or invented graphics operations.
+fn installed_scalar_session(env: *mut Env) -> Option<()> {
+    let mut calls = 0;
+    loop {
+        let mut line = [0u8; 64];
+        let len = read_name(&mut line)?;
+        let line = &line[..len];
+        if line == b"END" {
+            return (calls > 0 && emit(b"INSTALLED_END\n")).then_some(());
+        }
+        if calls == 128 { return None; }
+        dispatch_scalar(env, line.strip_prefix(b"S ")?)?;
+        calls += 1;
+    }
 }
 
 #[no_mangle]
@@ -237,34 +260,42 @@ pub extern "C" fn ddb_fixture_main(_: i32, _: Handle, _: Handle) -> i32 {
         length_methods: [0; 10], call_index: 0,
         #[cfg(authored_assets)]
         bound_asset: 0,
-        class_live: false, ready: false, native: [null_mut(); abi::MAX_RECORDS], active: false, callbacks: 0,
+        installed: false, class_live: false, ready: false, native: [null_mut(); abi::MAX_RECORDS], active: false, callbacks: 0,
     };
     let env = ptr::addr_of_mut!(state.prefix);
     let invoke = Invoke { unused: [null_mut(); 6], get_env: Some(get_env) };
     let mut vm = GuestVm { prefix: Vm { slots: &invoke }, env };
-    let asset_mode = match decimal() {
-        Some(1) => false,
+    let (asset_mode, installed) = match decimal() {
+        Some(1) => (false, false),
+        Some(3) => (false, true),
         #[cfg(authored_assets)]
-        Some(2) => true,
+        Some(2) => (true, false),
         _ => return 9,
     };
-    // Only the authored, signature-verified fixture library from test staging is mounted.
+    state.installed = installed;
+    // Only the admitted, signature-verified developer module from trusted staging is mounted.
     let library = unsafe { dlopen(b"/fixture/libddb_admitted_module.so\0".as_ptr(), 2) };
     if library.is_null() { return 5; }
     let Some(class_len) = read_name(&mut state.admitted_class) else { return 11; };
     if !abi::valid_class(&state.admitted_class[..class_len]) { return 11; }
     for (slot, method) in state.admitted_methods.iter_mut().enumerate() {
         let Some(len) = read_name(method) else { return 11; };
-        if !(abi::valid_identifier(&method[..len]) || (slot != 0 && &method[..len] == b"-")) {
+        if !(abi::valid_identifier(&method[..len]) || ((slot != 0 || installed) && &method[..len] == b"-")) {
             return 11;
         }
     }
+    if installed && (state.admitted_methods[0][0] != b'-' ||
+        state.admitted_methods[1..].iter().all(|name| name[0] == b'-')) { return 11; }
     let symbol = unsafe { dlsym(library, b"JNI_OnLoad\0".as_ptr()) };
     if symbol.is_null() { return 6; }
     let on_load: OnLoadFn = unsafe { core::mem::transmute(symbol) };
     if unsafe { on_load(ptr::addr_of_mut!(vm.prefix), null_mut()) } != abi::VERSION { return 7; }
-    if state.native[0].is_null() { return 8; }
     state.ready = true;
+    if installed {
+        if !state.native[0].is_null() || state.native[1..].iter().all(|p| p.is_null()) { return 8; }
+        return if emit(b"INSTALLED_READY\n") && installed_scalar_session(env).is_some() { 0 } else { 12 };
+    }
+    if state.native[0].is_null() { return 8; }
     let method: BridgeFn = unsafe { core::mem::transmute(state.native[0]) };
     if asset_mode {
         #[cfg(authored_assets)]

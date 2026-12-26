@@ -69,7 +69,7 @@ pub(super) fn run(
     let mut session = RuntimeSession::default();
     let mut frames = Vec::with_capacity(4);
 
-    let mask = register_native(&mut jvm.reader, &mut jvm.writer, &mut guest.reader, &mut guest.writer, with_assets)?;
+    let mask = register_native(&mut jvm.reader, &mut jvm.writer, &mut guest.reader, &mut guest.writer, with_assets, false)?;
     for Step { ticket, event, operations } in STEPS {
         scalar_before_event(&mut jvm.reader, &mut jvm.writer, &mut guest.reader, &mut guest.writer, mask, *ticket)?;
         session.apply(*event).map_err(|e| format!("managed lifecycle transition rejected: {e:?}"))?;

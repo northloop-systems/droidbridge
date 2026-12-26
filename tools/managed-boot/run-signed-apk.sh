@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Bounded developer-owned signed APK entrypoint. No generated APK or native fallback.
+set -euo pipefail
+umask 077
+ulimit -c 0
+export LC_ALL=C
+native=false
+entry=
+abi=
+if [[ ${1:-} == --installed-native ]]; then
+    [[ $# -ge 17 ]] || { echo 'Missing explicit installed-native parameters' >&2; exit 1; }
+    native=true
+    entry=$2
+    [[ "$entry" =~ ^lib[A-Za-z0-9_]{1,96}\.so$ ]]
+    runtime_tools=$(realpath -- "$3")
+    guest_args=("$4" "$5" "$6" "$7")
+    bionic=$(realpath -- "$8")
+    shift 8
+    abi=arm64-v8a
+fi
+if [[ $# -lt 9 || $# -gt 16 ]]; then
+    echo "Usage: $0 [--installed-native ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
+    exit 1
+fi
+sdk=$(realpath -- "$1")
+platform=$(realpath -- "$2")
+translator=$(realpath -- "$3")
+reader=$(realpath -- "$4")
+renderer=$(realpath -- "$5")
+pkg=$6
+cert=$7
+output=$(realpath -m -- "$(dirname -- "$8")")/$(basename -- "$8")
+shift 8
+[[ "$pkg" =~ ^[A-Za-z_][A-Za-z_0-9]*(\.[A-Za-z_][A-Za-z_0-9]*)+$ && "$cert" =~ ^[0-9a-f]{64}$ ]]
+[[ ! -e "$output" && ! -L "$output" ]]
+here=$(cd -- "$(dirname -- "$0")" && pwd)
+bridge="$here/../live-jni-bridge"
+java_bin=$(realpath -- "$(command -v java)")
+java_home=$(cd -- "$(dirname -- "$java_bin")/.." && pwd)
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+mkdir "$stage/"{snapshot,convert-in,convert-out,compat,boot-in,boot-out,broker,verified}
+pin() {
+    echo "$2  $1" | sha256sum -c --status || { echo "DDB tool digest mismatch: $1" >&2; return 1; }
+}
+pin "$sdk/aapt2" d1096e11aba9c974644369ee3c50d239acac3f3428ffa928e5b9c14dfb7a57de
+pin "$sdk/lib/apksigner.jar" 00ef9948f843fe395d2440ae3ef41405b8040a6d5d46493bd1902ac0ee6deae7
+pin "$sdk/lib64/libc++.so" 71c9f5d2e9d6e3e1875340c20a2f6b750c2c7f54f730f5fb7f1fd1d0877c8d6f
+pin "$platform" 4566663c3876e022b4fa4ced8c8697c4ab1688267f090114fd92d027b32e619b
+pin "$translator" 19fd457fe30929d6c49f9868a1d3bb19c73bc4b13b76f190bb073dde6d274ed4
+host_java() {
+    unshare -Urn -- timeout --kill-after=2s 35s "$java_bin" -XX:ActiveProcessorCount=1 -Xmx256m -Djava.awt.headless=true "$@"
+}
+members=()
+paths=()
+for apk in "$@"; do
+    name=member-${#members[@]}.apk
+    copy="$stage/snapshot/$name"
+    unshare -Urn -- python3 -I "$here/launch-files.py" snapshot "$apk" "$copy"
+    host_java -jar "$sdk/lib/apksigner.jar" verify --min-sdk-version 24 --verbose --print-certs "$copy" > "$stage/verified/$name"
+    # Both modern schemes are required by this deliberately narrow launch path.
+    grep -Fxq 'Verified using v2 scheme (APK Signature Scheme v2): true' "$stage/verified/$name"
+    grep -Fxq 'Verified using v3 scheme (APK Signature Scheme v3): true' "$stage/verified/$name"
+    [[ $(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' "$stage/verified/$name") == "$cert" ]] || {
+        echo "DDB APK signer does not match expected certificate" >&2; exit 1;
+    }
+    members+=("$name")
+    paths+=("$copy")
+done
+base=${paths[0]}
+if [[ $native == true ]]; then
+    unshare -Urn -- python3 -I "$here/inspect-managed-input.py" apk-native "$stage/classes.txt" "$entry" "$stage/boot-in/native-owner.txt" "${paths[@]}"
+else
+    unshare -Urn -- python3 -I "$here/inspect-managed-input.py" apk "$stage/classes.txt" "${paths[@]}"
+fi
+# Assets-only splits: refuse split resources rather than silently ignoring them.
+for split in "${paths[@]:1}"; do
+    unshare -Urn -- "$sdk/aapt2" dump resources "$split" > "$stage/split-resources"
+    if grep -Eq '^[[:space:]]*(resource|type) ' "$stage/split-resources"; then
+        echo 'DDB unsupported split resource table' >&2; exit 1
+    fi
+done
+unshare -Urn -- "$sdk/aapt2" dump xmltree "$base" --file AndroidManifest.xml > "$stage/boot-in/AndroidManifest.dump"
+unshare -Urn -- "$sdk/aapt2" dump resources "$base" > "$stage/boot-in/resources.dump"
+find "$here/api" "$here/../../runtime/android-threading/src" "$here/../../runtime/android-package-assets/src" -name '*.java' | sort > "$stage/api-sources"
+host_java -m jdk.compiler/com.sun.tools.javac.Main -source 8 -target 8 -Xlint:all,-options -Werror -d "$stage/compat" "@$stage/api-sources"
+host_java -m jdk.jartool/sun.tools.jar.Main --create --file "$stage/boot-in/compat.jar" -C "$stage/compat" .
+cp "$translator" "$stage/convert-in/converter.jar"
+cp "$stage/boot-in/compat.jar" "$stage/convert-in/compat.jar"
+cp "$base" "$stage/convert-in/base.apk"
+bash "$bridge/jvm-child.sh" "$java_home" "$stage/convert-in" "$stage/convert-out" \
+    -jar /input/converter.jar /input/base.apk /out/guest.jar --classpath /input/compat.jar --threads 1 >&2
+unshare -Urn -- python3 -I "$here/inspect-managed-input.py" jar "$stage/classes.txt" "$stage/convert-out/guest.jar"
+cp "$stage/convert-out/guest.jar" "$stage/boot-in/"
+host_java -m jdk.compiler/com.sun.tools.javac.Main -Xlint:all -Werror -cp "$sdk/lib/apksigner.jar" \
+    -d "$stage/broker" "$here/../nested-apk-proof/src/"{VerifyNestedApk,InstallIdentity,SignedAssetService,StageInstalledNative}.java
+unshare -Urn -- python3 -I - "$stage/snapshot" "${members[@]}" <<'PY'
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+import sys
+root = Path(sys.argv[1])
+with ZipFile(root / "selected.apkm", "x", compression=ZIP_DEFLATED) as bundle:
+    for member in sys.argv[2:]:
+        bundle.write(root / member, member)
+(root / "selected.apkm").chmod(0o400)
+PY
+# The broker independently checks exact selected signed members' identity before executing Activity.
+# Runtime binaries are trusted DDB tools, separately built; module bytes must
+# come exclusively from the explicitly selected signed package snapshot.
+jvm_args=("$bridge/jvm-child.sh" "$java_home" "$stage/boot-in" "$stage/boot-out"
+    -Xverify:all -Dddb.dataRoot=/out/data -cp /input/compat.jar ddb.runtime.InstalledLauncher "$pkg")
+if [[ $native == true ]]; then
+    mkdir -m 700 "$stage/guest-in"
+    host_java -cp "$stage/broker:$sdk/lib/apksigner.jar" StageInstalledNative \
+        "$reader" "$stage/snapshot/selected.apkm" "$pkg" "$cert" "$entry" "$stage/guest-in" "${members[@]}"
+    if [[ "$entry" != libddb_admitted_module.so ]]; then
+        mv -T -- "$stage/guest-in/$entry" "$stage/guest-in/libddb_admitted_module.so"
+    fi
+    cp "$runtime_tools/libddb_live_jni.so" "$stage/boot-in/"
+    cp "$runtime_tools/bionic_jni_harness" "$stage/guest-in/"
+    # Only the exact signed staged module is mounted under the conventional entry name.
+    supervisor=("$runtime_tools/supervisor" --asset-pipes --installed-native "${jvm_args[@]}" --installed-native
+        -- "$bridge/guest-child.sh" "${guest_args[@]}" "$stage/guest-in" "$bionic")
+else
+    # Close the unused native peer; only Java inherits its channels.
+    supervisor=(bash -c 'exec 5>&- 6>&-; exec "$@"' ddb bash "${jvm_args[@]}")
+fi
+unshare -Urn -- python3 -I "$here/run-with-signed-assets.py" --broker \
+    "$java_bin" -XX:ActiveProcessorCount=1 -Xmx128m -Djava.awt.headless=true -Xverify:all \
+    -cp "$stage/broker:$sdk/lib/apksigner.jar" SignedAssetService --pipes \
+    "$reader" "$stage/snapshot/selected.apkm" "$pkg" "$abi" "${members[@]}" \
+    --supervisor "${supervisor[@]}" > "$stage/frame.commands"
+unshare -Urn -- "$renderer" render "$stage/frame.commands" "$stage/frame.ppm"
+unshare -Urn -- python3 -I "$here/launch-files.py" publish "$stage" "$output"
+echo "DDB completed admitted managed Activity and bounded software frame: $pkg"

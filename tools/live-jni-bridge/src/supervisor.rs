@@ -31,7 +31,7 @@ fn read(reader: &mut impl BufRead, expected: &str) -> io::Result<()> {
 
 fn register_native(
     jr: &mut impl BufRead, jw: &mut impl Write,
-    gr: &mut impl BufRead, gw: &mut impl Write, with_assets: bool,
+    gr: &mut impl BufRead, gw: &mut impl Write, with_assets: bool, installed: bool,
 ) -> io::Result<u8> {
     let mut bootstrap = String::new();
     (&mut *jr).take(520).read_line(&mut bootstrap)?;
@@ -41,12 +41,12 @@ fn register_native(
     };
     let fields: Vec<_> = declarations.split(',').collect();
     if !ddb_fixture_jni::valid_class(class.as_bytes()) || fields.len() != ddb_fixture_jni::MAX_RECORDS
-        || fields[0] == "-" || fields.iter().any(|name| *name != "-" &&
+        || (fields[0] == "-") != installed || fields.iter().all(|&name| name == "-") || fields.iter().any(|name| *name != "-" &&
             (!ddb_fixture_jni::valid_identifier(name.as_bytes()) || fields.iter().filter(|other| *other == name).count() != 1)) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported JNI declaration"));
     }
     let mut mask = 0u8;
-    gw.write_all(if with_assets { b"2\n" } else { b"1\n" })?;
+    gw.write_all(if installed { b"3\n" } else if with_assets { b"2\n" } else { b"1\n" })?;
     writeln!(gw, "{class}")?;
     for (slot, name) in fields.iter().enumerate() {
         writeln!(gw, "{name}")?;
@@ -60,6 +60,7 @@ fn register_native(
     if with_assets { read(jr, "JVM_ASSET_REF_READY\n")?; }
     gw.write_all(b"1\n")?;
     if with_assets { read(gr, "GUEST_ASSET_REF_VERIFIED\n")?; }
+    if installed { read(gr, "INSTALLED_READY\n")?; }
     jw.write_all(b"REGISTER_ACK\n")?;
     for (slot, name) in fields.iter().enumerate() {
         if *name != "-" {
@@ -80,25 +81,80 @@ fn scalar_before_event(
         let mut line = String::new();
         (&mut *jr).take(80).read_line(&mut line)?;
         if line == format!("JVM_REQUEST {ticket}\n") { return Ok(()); }
-        let parts: Vec<_> = line.strip_suffix('\n').unwrap_or("").split(' ').collect();
-        let ["JVM_SCALAR", slot, value] = parts.as_slice() else {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid native call"));
-        };
-        let slot = slot.parse::<usize>().ok().filter(|s| (1..ddb_fixture_jni::MAX_RECORDS).contains(s) && mask & (1 << s) != 0);
-        let value = value.parse::<i32>().ok();
-        let (Some(slot), Some(value)) = (slot, value) else {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "unadmitted scalar declaration"));
-        };
-        if slot != 2 && value != 0 { return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected scalar argument")); }
-        writeln!(gw, "S {slot} {value}")?;
-        let mut reply = String::new();
-        (&mut *gr).take(80).read_line(&mut reply)?;
-        let result = reply.strip_suffix('\n').and_then(|line| line.strip_prefix("SCALAR_RESULT "))
-            .and_then(|value| value.parse::<i32>().ok()).filter(|result| slot != 3 || *result == 0)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid scalar result"))?;
-        writeln!(jw, "SCALAR_RETURN {result}")?;
+        scalar_call(&line, jw, gr, gw, mask)?;
     }
     Err(io::Error::new(io::ErrorKind::InvalidData, "scalar call limit exceeded"))
+}
+
+fn scalar_call(
+    line: &str, jw: &mut impl Write, gr: &mut impl BufRead, gw: &mut impl Write,
+    mask: u8,
+) -> io::Result<()> {
+    let parts: Vec<_> = line.strip_suffix('\n').unwrap_or("").split(' ').collect();
+    let ["JVM_SCALAR", slot, value] = parts.as_slice() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid native call"));
+    };
+    let slot = slot.parse::<usize>().ok().filter(|s| (1..ddb_fixture_jni::MAX_RECORDS).contains(s) && mask & (1 << s) != 0);
+    let value = value.parse::<i32>().ok();
+    let (Some(slot), Some(value)) = (slot, value) else {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unadmitted scalar declaration"));
+    };
+    if slot != 2 && value != 0 { return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected scalar argument")); }
+    writeln!(gw, "S {slot} {value}")?;
+    let mut reply = String::new();
+    (&mut *gr).take(80).read_line(&mut reply)?;
+    let result = reply.strip_suffix('\n').and_then(|line| line.strip_prefix("SCALAR_RESULT "))
+        .and_then(|value| value.parse::<i32>().ok()).filter(|result| slot != 3 || *result == 0)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid scalar result"))?;
+    writeln!(jw, "SCALAR_RETURN {result}")?;
+    Ok(())
+}
+
+/// Direct admitted package startup: actual app determines native call order
+/// and draws its own supported Canvas output. No fixture frame oracle.
+fn installed_native(
+    java_args: &[OsString], guest_args: &[OsString],
+    endpoints: (Option<asset_pipes::Endpoints>, Option<asset_pipes::Endpoints>),
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (jvm_assets, unused_native_assets) = endpoints;
+    if jvm_assets.is_none() { return Err("installed native launch requires admitted Java asset service".into()); }
+    // Installed scalar ABI has no AAsset access. Do not expose native asset
+    // pipe endpoints to this process.
+    drop(unused_native_assets);
+    let mut jvm = spawn(java_args, jvm_assets)?;
+    let mut guest = spawn(guest_args, None)?;
+    let mut jr = BufReader::new(jvm.0.stdout.take().ok_or("JVM output")?);
+    let mut gr = BufReader::new(guest.0.stdout.take().ok_or("guest output")?);
+    let mut jw = jvm.0.stdin.take().ok_or("JVM input")?;
+    let mut gw = guest.0.stdin.take().ok_or("guest input")?;
+    let mask = register_native(&mut jr, &mut jw, &mut gr, &mut gw, false, true)?;
+    for count in 0..=128 {
+        let mut line = String::new();
+        (&mut jr).take(80).read_line(&mut line)?;
+        if line == "JVM_DONE\n" {
+            if count == 0 { return Err("no installed native call executed".into()); }
+            gw.write_all(b"END\n")?;
+            read(&mut gr, "INSTALLED_END\n")?;
+            drop(gw);
+            let mut extra = [0u8; 1];
+            if gr.read(&mut extra)? != 0 || !guest.0.wait()?.success() {
+                return Err("installed ARM64 process did not finish cleanly".into());
+            }
+            jw.write_all(b"INSTALLED_ACK\n")?;
+            drop(jw);
+            let mut frame = Vec::new();
+            jr.take(4097).read_to_end(&mut frame)?;
+            if frame.is_empty() || frame.len() > 4096 || !jvm.0.wait()?.success() {
+                return Err("installed JVM did not complete bounded managed frame".into());
+            }
+            eprintln!("DDB installed native session: {count} completed ARM64 calls; managed Canvas output");
+            io::stdout().write_all(&frame)?;
+            return Ok(());
+        }
+        if count == 128 { return Err("installed native call limit exceeded".into()); }
+        scalar_call(&line, &mut jw, &mut gr, &mut gw, mask)?;
+    }
+    unreachable!()
 }
 
 fn native_callbacks(
@@ -139,6 +195,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let with_assets = args.first().is_some_and(|arg| arg == "--asset-pipes");
     let args = &args[usize::from(with_assets)..];
+    let installed = args.first().is_some_and(|arg| arg == "--installed-native");
+    let args = &args[usize::from(installed)..];
     let endpoints = if with_assets {
         let (jvm, guest) = asset_pipes::take_inherited()?;
         (Some(jvm), Some(guest))
@@ -148,6 +206,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let separator = args.iter().position(|arg| arg == "--").ok_or("missing fixture command separator")?;
     let (java_args, right) = args.split_at(separator);
     let right = &right[1..];
+    if installed { return installed_native(java_args, right, endpoints); }
     if let Some(mark) = right.iter().position(|arg| {
         arg == "--interaction-graphics" || arg == "--interaction-audio" || arg == "--interaction-audio-nack"
     }) {
@@ -178,7 +237,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut gr = BufReader::new(guest.0.stdout.take().ok_or("guest output")?);
     let mut jw = jvm.0.stdin.take().ok_or("JVM input")?;
     let mut gw = guest.0.stdin.take().ok_or("guest input")?;
-    let mask = register_native(&mut jr, &mut jw, &mut gr, &mut gw, with_assets)?;
+    let mask = register_native(&mut jr, &mut jw, &mut gr, &mut gw, with_assets, false)?;
     scalar_before_event(&mut jr, &mut jw, &mut gr, &mut gw, mask, 17)?;
     gw.write_all(b"17\n")?;
     native_callbacks(&mut jr, &mut jw, &mut gr, &mut gw, 17)?;
