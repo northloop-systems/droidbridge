@@ -32,6 +32,7 @@ struct State {
     utf_borrowed: bool,
     arrays: arrays::Arrays,
     strings: strings::Strings,
+    second: strings::SecondInput,
     ready: bool,
     failed: bool,
 }
@@ -109,6 +110,12 @@ unsafe fn identity(state: &mut State, reference: Handle) -> Option<(u8, usize)> 
     if state.argument_live && reference == ptr::addr_of_mut!(state.argument_tokens[state.call]).cast() {
         return Some((1, if state.packet.alias { 0 } else { 1 }));
     }
+    if state.second.live && reference == ptr::addr_of_mut!(state.second.token[state.call]).cast() {
+        return Some((1, if state.second.header.alias { 1 } else { 4 }));
+    }
+    if state.second.class_live && reference == ptr::addr_of_mut!(state.second.class_token[state.call]).cast() {
+        return Some((2, g::NO_OWNER));
+    }
     if state.class_live && reference == ptr::addr_of_mut!(state.local_class_tokens[state.call]).cast() {
         return Some((2, method.owner));
     }
@@ -153,6 +160,11 @@ unsafe extern "system" fn object_class(env: *mut Env, object: Handle) -> Handle 
         state.class_live = true;
         return ptr::addr_of_mut!(state.local_class_tokens[state.call]).cast();
     }
+    if state.second.live && !state.second.class_live
+        && object == ptr::addr_of_mut!(state.second.token[state.call]).cast() {
+        state.second.class_live = true;
+        return ptr::addr_of_mut!(state.second.class_token[state.call]).cast();
+    }
     if state.strings.live && !state.strings.class_live
         && object == ptr::addr_of_mut!(state.strings.token[state.call]).cast() {
         state.strings.class_live = true;
@@ -184,6 +196,13 @@ unsafe extern "system" fn delete_local(env: *mut Env, reference: Handle) {
         if state.class_live && reference == ptr::addr_of_mut!(state.local_class_tokens[state.call]).cast() {
             state.class_live = false; return;
         }
+        if state.second.class_live && reference == ptr::addr_of_mut!(state.second.class_token[state.call]).cast() {
+            state.second.class_live = false; return;
+        }
+        if state.second.live && reference == ptr::addr_of_mut!(state.second.token[state.call]).cast()
+            && !state.second.chars_borrowed && !state.second.utf_borrowed {
+            state.second.live = false; return;
+        }
         if state.strings.class_live && reference == ptr::addr_of_mut!(state.strings.class_token[state.call]).cast() {
             state.strings.class_live = false; return;
         }
@@ -211,14 +230,17 @@ unsafe extern "system" fn delete_local(env: *mut Env, reference: Handle) {
     state.failed = true;
 }
 
-/// False identifies the current input String, true the separately created
-/// current local String. A stale/foreign/null token is a fatal refusal.
-unsafe fn string_location(state: &mut State, string: Handle) -> Option<bool> {
+#[derive(Clone, Copy)]
+enum StringLocation { First, Second, Created }
+/// A stale/foreign/null token is a fatal refusal.
+unsafe fn string_location(state: &mut State, string: Handle) -> Option<StringLocation> {
     if state.active_method.is_some() {
         if state.packet.kind == g::REF_STRING && state.argument_live
-            && string == ptr::addr_of_mut!(state.argument_tokens[state.call]).cast() { return Some(false); }
-        if state.strings.live && string == ptr::addr_of_mut!(state.strings.token[state.call]).cast() { return Some(true); }
+            && string == ptr::addr_of_mut!(state.argument_tokens[state.call]).cast() { return Some(StringLocation::First); }
+        if state.second.live && string == ptr::addr_of_mut!(state.second.token[state.call]).cast() { return Some(StringLocation::Second); }
+        if state.strings.live && string == ptr::addr_of_mut!(state.strings.token[state.call]).cast() { return Some(StringLocation::Created); }
     }
+    unsafe { super::write(2, b"DDB JNI String argument refused: stale or wrong local reference\n".as_ptr(), b"DDB JNI String argument refused: stale or wrong local reference\n".len()); }
     state.failed = true;
     None
 }
@@ -226,20 +248,21 @@ unsafe fn string_location(state: &mut State, string: Handle) -> Option<bool> {
 unsafe extern "system" fn string_length(env: *mut Env, string: Handle) -> i32 {
     let Some(state) = owner_state(env) else { return -1; };
     match string_location(state, string) {
-        Some(false) => state.packet.utf16 as i32, Some(true) => state.strings.unit_len as i32, None => -1,
+        Some(StringLocation::First) => state.packet.utf16 as i32, Some(StringLocation::Second) => state.second.header.utf16 as i32, Some(StringLocation::Created) => state.strings.unit_len as i32, None => -1,
     }
 }
 unsafe extern "system" fn string_utf_length(env: *mut Env, string: Handle) -> i32 {
     let Some(state) = owner_state(env) else { return -1; };
     match string_location(state, string) {
-        Some(false) => state.packet.utf8 as i32, Some(true) => state.strings.byte_len as i32, None => -1,
+        Some(StringLocation::First) => state.packet.utf8 as i32, Some(StringLocation::Second) => state.second.header.utf8 as i32, Some(StringLocation::Created) => state.strings.byte_len as i32, None => -1,
     }
 }
 unsafe extern "system" fn string_chars(env: *mut Env, string: Handle, copy: *mut u8) -> *const u16 {
     let Some(state) = owner_state(env) else { return ptr::null(); };
     let (borrowed, chars) = match string_location(state, string) {
-        Some(false) => (&mut state.chars_borrowed, state.utf16.as_ptr()),
-        Some(true) => (&mut state.strings.chars_borrowed, state.strings.units.as_ptr()),
+        Some(StringLocation::First) => (&mut state.chars_borrowed, state.utf16.as_ptr()),
+        Some(StringLocation::Second) => (&mut state.second.chars_borrowed, state.second.units.as_ptr()),
+        Some(StringLocation::Created) => (&mut state.strings.chars_borrowed, state.strings.units.as_ptr()),
         None => return ptr::null(),
     };
     if *borrowed { state.failed = true; return ptr::null(); }
@@ -250,8 +273,9 @@ unsafe extern "system" fn string_chars(env: *mut Env, string: Handle, copy: *mut
 unsafe extern "system" fn string_utf_chars(env: *mut Env, string: Handle, copy: *mut u8) -> *const c_char {
     let Some(state) = owner_state(env) else { return ptr::null(); };
     let (borrowed, chars) = match string_location(state, string) {
-        Some(false) => (&mut state.utf_borrowed, state.utf8.as_ptr()),
-        Some(true) => (&mut state.strings.utf_borrowed, state.strings.bytes.as_ptr()),
+        Some(StringLocation::First) => (&mut state.utf_borrowed, state.utf8.as_ptr()),
+        Some(StringLocation::Second) => (&mut state.second.utf_borrowed, state.second.bytes.as_ptr()),
+        Some(StringLocation::Created) => (&mut state.strings.utf_borrowed, state.strings.bytes.as_ptr()),
         None => return ptr::null(),
     };
     if *borrowed { state.failed = true; return ptr::null(); }
@@ -262,38 +286,46 @@ unsafe extern "system" fn string_utf_chars(env: *mut Env, string: Handle, copy: 
 unsafe extern "system" fn release_chars(env: *mut Env, string: Handle, chars: *const u16) {
     let Some(state) = owner_state(env) else { return; };
     let (borrowed, expected) = match string_location(state, string) {
-        Some(false) => (&mut state.chars_borrowed, state.utf16.as_ptr()),
-        Some(true) => (&mut state.strings.chars_borrowed, state.strings.units.as_ptr()),
+        Some(StringLocation::First) => (&mut state.chars_borrowed, state.utf16.as_ptr()),
+        Some(StringLocation::Second) => (&mut state.second.chars_borrowed, state.second.units.as_ptr()),
+        Some(StringLocation::Created) => (&mut state.strings.chars_borrowed, state.strings.units.as_ptr()),
         None => return,
     };
-    if !*borrowed || chars != expected { state.failed = true; return; }
+    if !*borrowed || chars != expected { string_release_failure(state); return; }
     *borrowed = false;
 }
 unsafe extern "system" fn release_utf_chars(env: *mut Env, string: Handle, chars: *const c_char) {
     let Some(state) = owner_state(env) else { return; };
     let (borrowed, expected) = match string_location(state, string) {
-        Some(false) => (&mut state.utf_borrowed, state.utf8.as_ptr()),
-        Some(true) => (&mut state.strings.utf_borrowed, state.strings.bytes.as_ptr()),
+        Some(StringLocation::First) => (&mut state.utf_borrowed, state.utf8.as_ptr()),
+        Some(StringLocation::Second) => (&mut state.second.utf_borrowed, state.second.bytes.as_ptr()),
+        Some(StringLocation::Created) => (&mut state.strings.utf_borrowed, state.strings.bytes.as_ptr()),
         None => return,
     };
-    if !*borrowed || chars != expected.cast() { state.failed = true; return; }
+    if !*borrowed || chars != expected.cast() { string_release_failure(state); return; }
     *borrowed = false;
 }
 
-fn string_payload(state: &mut State) -> Option<()> {
+fn string_release_failure(state: &mut State) {
+    let message = b"DDB JNI String release refused: wrong reference or borrowed pointer\n";
+    unsafe { super::write(2, message.as_ptr(), message.len()); }
+    state.failed = true;
+}
+
+fn string_payload(units: &mut [u16; g::MAX_UTF16], bytes: &mut [u8; g::MAX_UTF8+1], unit_len: usize, byte_len: usize) -> Option<()> {
     let mut hex = [0u8; g::MAX_HEX + 1];
     let len = read_name(&mut hex)?;
-    if len != state.packet.utf16 * 4 { return None; }
+    if len != unit_len * 4 { return None; }
     for (i, pair) in hex[..len].chunks_exact(4).enumerate() {
-        state.utf16[i] = (u16::from(g::hex_byte(&pair[..2])?) << 8) | u16::from(g::hex_byte(&pair[2..])?);
+        units[i] = (u16::from(g::hex_byte(&pair[..2])?) << 8) | u16::from(g::hex_byte(&pair[2..])?);
     }
     let len = read_name(&mut hex)?;
-    if len != state.packet.utf8 * 2 { return None; }
+    if len != byte_len * 2 { return None; }
     for (i, pair) in hex[..len].chunks_exact(2).enumerate() {
-        state.utf8[i] = g::hex_byte(pair)?;
+        bytes[i] = g::hex_byte(pair)?;
     }
-    state.utf8[state.packet.utf8] = 0;
-    g::representations_match(&state.utf16[..state.packet.utf16], &state.utf8[..state.packet.utf8]).then_some(())
+    bytes[byte_len] = 0;
+    g::representations_match(&units[..unit_len], &bytes[..byte_len]).then_some(())
 }
 
 fn write_result(value: i64) -> bool {
@@ -313,7 +345,7 @@ fn write_result(value: i64) -> bool {
 
 /// The type of every invocation is selected from the same validated
 /// descriptor as registration and comes from the actual ARM64 callback.
-unsafe fn call(function: Handle, env: *mut Env, receiver: Handle, signature: usize, packet: g::Call, reference: Handle) -> Option<i64> {
+unsafe fn call(function: Handle, env: *mut Env, receiver: Handle, signature: usize, packet: g::Call, reference: Handle, second: Handle) -> Option<i64> {
     let [value, b, c] = packet.args;
     if signature >= 16 {
         match signature {
@@ -322,6 +354,9 @@ unsafe fn call(function: Handle, env: *mut Env, receiver: Handle, signature: usi
             18 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i32, i32)>(function)(env, receiver, value as i32, b as i32),
             19 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i64, i64)>(function)(env, receiver, value, b),
             20 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i64, i64, u8)>(function)(env, receiver, value, b, c as u8),
+            32 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i64, i64, i64, Handle)>(function)(env, receiver, value, b, c, reference),
+            33 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i64, i64, Handle)>(function)(env, receiver, value, b, reference),
+            34 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i32, Handle, Handle, i64)>(function)(env, receiver, value as i32, reference, second, b),
             22 | 29 => return Some(i64::from(core::mem::transmute::<Handle,
                 unsafe extern "system" fn(*mut Env, Handle, Handle) -> i32>(function)(env, receiver, reference))),
             _ => return None,
@@ -420,14 +455,28 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
         if fields.next()? != b"C" { return None; }
         let id = g::index(fields.next()?)?;
         let packet = g::Call::parse(fields)?;
-        let (function, receiver, signature, reference) = unsafe {
+        let (function, receiver, signature, reference, second) = unsafe {
             let state = &mut *env.cast::<State>();
             if id >= state.plan.method_count || state.native[id].is_null() || state.failed { return None; }
             let method = state.plan.methods[id];
             if !packet.valid(method.signature, state.plan.class_count)
                 || (packet.alias && (method.is_static || packet.owner != method.owner)) { return None; }
             state.packet = packet;
-            if packet.kind == g::REF_STRING { string_payload(state)?; }
+            if packet.kind == g::REF_STRING { string_payload(&mut state.utf16, &mut state.utf8, packet.utf16, packet.utf8)?; }
+            if method.signature == 34 {
+                let mut line = [0u8; 80];
+                let len = read_name(&mut line)?;
+                let fields = line[..len].strip_prefix(b"SECOND_STRING ")?;
+                let header = g::SecondString::parse(fields.split(|&b| b == b' '))?;
+                if !header.valid(packet) { return None; }
+                state.second.header = header;
+                state.second.live = header.kind == g::REF_STRING;
+                if state.second.live {
+                    string_payload(&mut state.second.units, &mut state.second.bytes, header.utf16, header.utf8)?;
+                    if header.alias && (state.second.units[..header.utf16] != state.utf16[..packet.utf16]
+                        || state.second.bytes[..header.utf8] != state.utf8[..packet.utf8]) { return None; }
+                }
+            }
             if matches!(packet.kind, g::REF_BYTE_ARRAY | g::REF_INT_ARRAY) { arrays::read_input(state)?; }
             state.call = call_index;
             state.active_method = Some(id);
@@ -436,7 +485,9 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             let receiver = ptr::addr_of_mut!(state.receiver_tokens[call_index]).cast();
             let reference = if state.argument_live { ptr::addr_of_mut!(state.argument_tokens[call_index]).cast() }
                 else { null_mut() };
-            (state.native[id], receiver, method.signature, reference)
+            let second = if state.second.live { ptr::addr_of_mut!(state.second.token[call_index]).cast() }
+                else { null_mut() };
+            (state.native[id], receiver, method.signature, reference, second)
         };
         if !threads::begin_call(signature) { return None; }
         if matches!(signature, 30 | 31) {
@@ -484,19 +535,19 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             if unsafe { (scope.begin)(env.cast(), reference, generation as u32, width as i32, height as i32) } != 0 {
                 return None;
             }
-            let result = unsafe { call(function, env, receiver, signature, packet, reference) };
+            let result = unsafe { call(function, env, receiver, signature, packet, reference, second) };
             // End is mandatory even if the typed call reports a failure.
             if unsafe { (scope.end)(env.cast(), reference) } != 0 { return None; }
             result?
         } else if packet.kind == g::REF_ASSET {
             let assets = assets?;
             if unsafe { (assets.begin)(env.cast(), reference) } != 0 { return None; }
-            let result = unsafe { call(function, env, receiver, signature, packet, reference) };
+            let result = unsafe { call(function, env, receiver, signature, packet, reference, second) };
             if unsafe { (assets.end)(env.cast(), reference) } != 0 { return None; }
             asset_calls += 1;
             result?
         } else {
-            unsafe { call(function, env, receiver, signature, packet, reference)? }
+            unsafe { call(function, env, receiver, signature, packet, reference, second)? }
         };
         if !threads::finish_call() { return None; }
         unsafe {
@@ -509,9 +560,10 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             state.argument_live = false;
             state.utf16.fill(0);
             state.utf8.fill(0);
-            if state.failed || state.chars_borrowed || state.utf_borrowed || !g::result_valid(signature, result) {
+            if state.failed || state.chars_borrowed || state.utf_borrowed || state.second.chars_borrowed || state.second.utf_borrowed || !g::result_valid(signature, result) {
                 return None;
             }
+            state.second.reset();
         }
         if !write_result(result) { return None; }
         call_index += 1;
@@ -557,7 +609,7 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread
         argument_tokens: [0; MAX_CALLS], argument_class_tokens: [0; MAX_CALLS],
         local_class_tokens: [0; MAX_CALLS], active_method: None, call: 0, class_live: false,
         argument_class_live: false, receiver_live: false, argument_live: false, packet: g::Call::primitives([0; 3]),
-        utf16: [0; g::MAX_UTF16], utf8: [0; g::MAX_UTF8 + 1], chars_borrowed: false, utf_borrowed: false, arrays: arrays::Arrays::new(), strings: strings::Strings::new(),
+        utf16: [0; g::MAX_UTF16], utf8: [0; g::MAX_UTF8 + 1], chars_borrowed: false, utf_borrowed: false, arrays: arrays::Arrays::new(), strings: strings::Strings::new(), second: strings::SecondInput::new(),
         ready: false, failed: false };
     let env = ptr::addr_of_mut!(state.prefix);
     let invoke = Invoke { reserved: [null_mut(); 3], destroy_vm: None, attach_current_thread: Some(threads::attach),

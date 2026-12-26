@@ -67,7 +67,7 @@ final class NativeBootstrap {
                 int flags = method.getModifiers();
                 if (!Modifier.isNative(flags)) continue;
                 Class<?>[] args = method.getParameterTypes();
-                if (args.length > 3) throw new IllegalArgumentException("unsupported JNI argument list");
+                if (args.length > 4) throw new IllegalArgumentException("unsupported JNI argument list");
                 StringBuilder descriptor = new StringBuilder("(");
                 for (Class<?> arg : args) descriptor.append(typeDescriptor(arg, false));
                 String signature = descriptor.append(')').append(typeDescriptor(method.getReturnType(), true)).toString();
@@ -98,6 +98,8 @@ final class NativeBootstrap {
             case "([B)V": case "([I)V": case "()[B": case "()[I": case "([B)[B": case "([I)[I":
             case "(Landroid/content/res/AssetManager;)I":
             case "()Ljava/lang/String;": case "(Ljava/lang/String;)Ljava/lang/String;":
+            case "(JJJLjava/lang/String;)V": case "(JJLjava/lang/String;)V":
+            case "(ILjava/lang/String;Ljava/lang/String;J)V":
                 return true;
             default: return false;
         }

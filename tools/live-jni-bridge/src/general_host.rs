@@ -130,7 +130,7 @@ unsafe fn admitted_asset_manager(env: *mut Env, reference: Handle) -> Option<()>
     (admitted == 1 && no_exception(table, env)).then_some(())
 }
 
-unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3], reference: Option<Handle>) -> Outcome {
+unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3], reference: Option<Handle>, second: Option<Handle>) -> Outcome {
     let outcome = enter(|| SESSION.with(|slot| {
         if BOOT_OWNER.get() != Some(&thread::current().id()) || FINISHED.load(Ordering::Acquire) || receiver.is_null() {
             return None;
@@ -161,7 +161,7 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
         let mut array = None;
         if let Some(reference) = reference {
             match method.signature {
-                16 | 17 | 31 => if reference.is_null() { packet.kind = g::REF_NULL; } else {
+                16 | 17 | 31 | 32 | 33 | 34 => if reference.is_null() { packet.kind = g::REF_NULL; } else {
                     let Some(data) = string_data(env, reference) else {
                         eprintln!("DDB unsupported JNI String argument: exceeds bounds or actual JNI conversion failed");
                         return None;
@@ -216,6 +216,28 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
                 _ => return None,
             }
         }
+        let second = match (method.signature, second) {
+            (34, Some(second)) => {
+                let mut header = g::SecondString::absent();
+                let mut data = None;
+                if !second.is_null() {
+                    let Some(value) = string_data(env, second) else {
+                        eprintln!("DDB unsupported JNI second String argument: exceeds bounds or actual JNI conversion failed");
+                        return None;
+                    };
+                    header.kind = g::REF_STRING;
+                    header.utf16 = value.0.len();
+                    header.utf8 = value.1.len();
+                    let first = reference?;
+                    header.alias = !first.is_null() && same(env, first, second) != 0;
+                    data = Some(value);
+                }
+                if !header.valid(packet) { return None; }
+                Some((header, data))
+            }
+            (34, None) | (_, Some(_)) => return None,
+            _ => None,
+        };
         if !packet.valid(method.signature, session.plan.class_count) || !no_exception(table, env) { return None; }
         let mut reader = io::stdin().lock();
         let mut writer = io::stdout().lock();
@@ -227,6 +249,15 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
             writer.write_all(b"\n").ok()?;
             for byte in bytes { write!(writer, "{byte:02x}").ok()?; }
             writer.write_all(b"\n").ok()?;
+        }
+        if let Some((header, data)) = second {
+            writeln!(writer, "SECOND_STRING {} {} {} {}", header.kind, u8::from(header.alias), header.utf16, header.utf8).ok()?;
+            if let Some((units, bytes)) = data {
+                for unit in units { write!(writer, "{unit:04x}").ok()?; }
+                writer.write_all(b"\n").ok()?;
+                for byte in bytes { write!(writer, "{byte:02x}").ok()?; }
+                writer.write_all(b"\n").ok()?;
+            }
         }
         if let Some(values) = array { arrays::write_payload(&mut writer, packet.kind, &values)?; }
         writer.flush().ok()?;
@@ -257,13 +288,13 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
 }
 
 unsafe fn invoke(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3], reference: Option<Handle>) -> i64 {
-    match invoke_any(env, receiver, id, args, reference) {
+    match invoke_any(env, receiver, id, args, reference, None) {
         Outcome::Scalar(value) => value,
         Outcome::Reference(_) => std::process::abort(),
     }
 }
 unsafe fn invoke_ref(env: *mut Env, receiver: Handle, id: usize, reference: Option<Handle>) -> Handle {
-    match invoke_any(env, receiver, id, [0; 3], reference) {
+    match invoke_any(env, receiver, id, [0; 3], reference, None) {
         Outcome::Reference(handle) => handle,
         Outcome::Scalar(_) => std::process::abort(),
     }
@@ -347,6 +378,16 @@ unsafe extern "system" fn call_reference_return<const ID: usize>(env: *mut Env, 
     invoke_ref(env, receiver, ID, Some(array))
 }
 
+unsafe extern "system" fn call_jjjs<const ID: usize>(env: *mut Env, receiver: Handle, a: i64, b: i64, c: i64, string: Handle) {
+    let _ = invoke(env, receiver, ID, [a, b, c], Some(string));
+}
+unsafe extern "system" fn call_jjs<const ID: usize>(env: *mut Env, receiver: Handle, a: i64, b: i64, string: Handle) {
+    let _ = invoke(env, receiver, ID, [a, b, 0], Some(string));
+}
+unsafe extern "system" fn call_issj<const ID: usize>(env: *mut Env, receiver: Handle, a: i32, first: Handle, second: Handle, b: i64) {
+    let _ = invoke_any(env, receiver, ID, [i64::from(a), b, 0], Some(first), Some(second));
+}
+
 fn trampoline(signature: usize, id: usize) -> Option<Handle> {
     macro_rules! slots {
         ($name:ident) => {{
@@ -397,6 +438,9 @@ fn trampoline(signature: usize, id: usize) -> Option<Handle> {
         23 | 24 => slots!(call_string), // primitive array and object handle same ABI; true array transport selected by exact descriptor.
         25 | 26 | 30 => slots!(call_new_reference),
         27 | 28 | 31 => slots!(call_reference_return),
+        32 => slots!(call_jjjs),
+        33 => slots!(call_jjs),
+        34 => slots!(call_issj),
         _ => None,
     }
 }

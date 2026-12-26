@@ -308,3 +308,85 @@ Null AssetManager, null Surface, leaked audio, wrong mode and existing output
 are refused without publishing. This is a bounded developer-app integration,
 not arbitrary JNI concurrency, persistent engine windows, multiple audio
 players, unrestricted native imports, or game launch.
+
+### Opt-in larger managed class inventory
+
+Managed-only developer APKs with more than 20,000 DEX classes can explicitly
+request `--managed-class-budget=N` as a leading option to
+`run-signed-apk.sh`, where 20,001 ≤ N ≤ 50,000. The same cap is enforced both
+per DEX and across all selected DEX class definitions, with a shared
+2,000,000 encoded field/method parse-work cap, duplicate and
+reserved class rejection and exact translated JAR inventory matching.
+The opt-in Python APK and JAR preflight each runs with 512 MiB address space,
+20 CPU seconds, 30 wall seconds and 128 MiB single output limit. Only the
+trusted converter receives a bounded expanded resources profile:
+512 MiB heap, 2 GiB address-space cap, 90 CPU seconds, 120 wall seconds,
+128 MiB single output file cap. The actual app JVM keeps its original
+limits; APK raw and expanded entry caps, signature checks, native admission
+and asset broker bounds are unchanged. Native launch modes explicitly reject
+this option. Large raw pack admission is a separate problem from DEX count.
+
+The independently signed `tests/external-large/run.sh` witness generates
+30,052 classes across two DEX files, loads a class from the second DEX through
+the actual translated app classloader and renders signed split asset color.
+The default 20,000 aggregate cap, insufficient explicit cap, hard-max
+overflow, incompatible native mode and wrong signer all refuse publication.
+A small intentionally malformed synthetic DEX with repeatedly aliased class
+data verifies the aggregate parse-work rejection. The fixture is developer
+owned and does not contain any third-party app code or data.
+### Explicit large asset-only split budget
+
+The optional leading `--asset-split-budget=BYTES` permits a larger set of
+**asset-only** non-base members, not a larger executable or DEX budget.
+The integer must be greater than 128 MiB and at most 1792 MiB. The selected
+raw APK set stays below the 1792 MiB classic-archive bound; both the total
+raw asset-member bytes and total declared expanded asset-member bytes must
+fit the explicit budget. Each individual asset remains limited to 128 MiB.
+Existing native/base size, expanded, graph and module byte limits are unchanged.
+
+A private disk-backed stage is made beside the new output directory (not
+the potentially RAM-backed default temporary directory). It checks enough
+free space for the two exact raw copies, scratch allowance and 2 GiB reserve.
+The private wrapper stores already-compressed APKs without an outer
+Deflate pass. Each original selected member is v2/v3 verified and must match
+the expected certificate. The trusted native stager and asset broker also
+verify and classify the same immutable exact signed view: manifest,
+optional pinned empty resources table and bounded assets only. A positive
+strict asset-only role has no DEX, native libraries or split resources; the
+package, version and split identity still have to agree before admission.
+No large raw file is copied into the native staging path; no asset content
+is expanded to disk. The existing broker still has bounded chunk, handle,
+replay, aggregate work and catalog limits. This is not support for arbitrary
+large code-bearing APKs or arbitrary resource tables.
+
+The independently signed `tests/external-large-assets/run.sh` exercises two
+70 MiB generated assets, exact streaming-byte checks, actual ARM64 native
+calls and an exact managed frame, plus default budget, undersized budget,
+wrong signer, large base, malformed path and mixed-code refusals. The
+original test APKs are not changed.
+
+
+### Opt-in larger native scalar app class inventory
+
+A separately built developer-owned APK can explicitly select
+`--native-class-budget=N --installed-general` (20,001–50,000 classes),
+with no NDK registry or additional installed services. This option only
+raises the bounded DEX/JAR class inventory and conversion/relink work limits;
+it retains the managed preflight CPU/address/file limits, unchanged native
+module and method admission, verified signer, exact local class inventory,
+native declaration registration and JNI call bounds. The existing
+`--managed-class-budget` remains managed-only. The actual application
+JVM still runs with the original resource caps.
+
+The signed `tests/external-large-native/run.sh` fixture has 30,053
+developer-authored classes in two DEX files. Its Activity loads the final
+class using its own translated classloader; an admitted ARM64 module
+processes signed split asset color and draws the expected frame. Default,
+too-small, excess, wrong profile, wrong signer and unsupported native
+descriptor controls refuse publication. This is not a general native-game
+or expanded native dependency admission profile.
+
+The class and asset budgets may both be explicitly selected before other
+launch arguments, in either order. Each option is accepted at most once;
+neither implicitly raises the other. The native large-class fixture checks
+both orders against the same signed package and rejects duplicate options.

@@ -179,6 +179,18 @@ The scoped argument token, local Class token and borrowed copies do not
 survive a method return. Unknown, stale or mismatched tokens and missing
 releases fail the session without publishing a frame.
 
+Three further void signatures are admitted: `(JJJLjava/lang/String;)V`,
+`(JJLjava/lang/String;)V`, and
+`(ILjava/lang/String;Ljava/lang/String;J)V`. Long values stay signed
+64-bit values, and the int stays a checked signed 32-bit value. The
+two-String signature uses independent per-call reference tokens, JNI
+UTF-16 and modified UTF-8 payloads, and borrow/release obligations
+for each nullable String (the same bounds per argument). The host
+checks actual JVM IsSameObject identity, not content equality. Alias
+references still get distinct local handles; equal content need not
+imply identity. Both argument and class handles expire at return.
+Other four-argument or arbitrary reference signatures are unsupported.
+
 Object arguments are intentionally narrower than full JNI: null or an
 actual object whose exact JVM class appears in the admitted declaring
 class plan. The host checks the real receiver and argument classes

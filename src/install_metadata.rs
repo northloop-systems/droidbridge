@@ -57,3 +57,42 @@ impl InstallMetadata {
         Ok(Self { manifest, abis })
     }
 }
+
+/// A positive extent means the exact verified member contains only a bounded
+/// manifest, optional pinned empty resource table, and assets. No code or
+/// arbitrary non-asset records are admitted under the larger split budget.
+/// The caller must still verify signing and the selected manifest role.
+pub fn asset_only_extent<R: Read + Seek>(source: R, length: u64) -> io::Result<Option<u64>> {
+    const ASSET_MAX: u64 = 128 * 1024 * 1024;
+    const EXPANDED_MAX: u64 = 1792 * 1024 * 1024;
+    // Exact empty resources table emitted by the pinned SDK aapt2.
+    const EMPTY_TABLE: [u8; 40] = [
+        2,0,12,0,40,0,0,0,0,0,0,0,1,0,28,0,28,0,0,0,0,0,0,0,
+        0,0,0,0,0,1,0,0,28,0,0,0,0,0,0,0,
+    ];
+    let mut archive = Archive::open(source, length, MAX_PACKAGE_READ)?;
+    if archive.entries.len() > 10_000 { return Ok(None); }
+    let mut manifest = false;
+    let mut assets = false;
+    let mut sum = 0u64;
+    for entry in archive.entries.clone() {
+        sum = match sum.checked_add(entry.size) {
+            Some(n) if n <= EXPANDED_MAX => n,
+            _ => return Ok(None),
+        };
+        if entry.name == "AndroidManifest.xml" && !entry.directory && (1..=MAX_MANIFEST).contains(&entry.size) {
+            manifest = true;
+        } else if entry.name == "resources.arsc" && !entry.directory && entry.size == 40 {
+            if archive.bounded_bytes(&entry, 40)? != EMPTY_TABLE { return Ok(None); }
+        } else if entry.name.starts_with("assets/") && entry.size <= ASSET_MAX {
+            let name = entry.name.trim_end_matches('/').to_ascii_lowercase();
+            if [".so", ".dex", ".class", ".apk", ".jar"].iter().any(|suffix| name.ends_with(suffix)) {
+                return Ok(None);
+            }
+            assets |= !entry.directory;
+        } else {
+            return Ok(None);
+        }
+    }
+    Ok((manifest && assets && sum > 0).then_some(sum))
+}

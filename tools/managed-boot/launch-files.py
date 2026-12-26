@@ -1,4 +1,5 @@
 """Bounded acquisition and no-clobber publication for the developer launcher."""
+import contextlib
 import ctypes
 import os
 import re
@@ -28,6 +29,45 @@ def snapshot(source, destination):
                     raise ValueError("APK source exceeded acquisition bound")
                 out.write(chunk)
             os.fchmod(out.fileno(), 0o400)
+
+MAX_ASSET_SET = 1792 * 1024 * 1024
+
+def snapshot_set(directory, budget, *sources):
+    budget = int(budget)
+    if not MAX_APK < budget <= MAX_ASSET_SET or not 1 <= len(sources) <= 8:
+        raise ValueError("invalid explicit asset-only split snapshot budget")
+    directory = Path(directory)
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOFOLLOW
+    with contextlib.ExitStack() as stack:
+        inputs = []
+        total = 0
+        for index, source in enumerate(sources):
+            fd = os.open(source, flags)
+            stream = stack.enter_context(os.fdopen(fd, "rb"))
+            info = os.fstat(stream.fileno())
+            ceiling = MAX_APK if index == 0 else budget
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= ceiling:
+                raise ValueError("member raw size exceeds snapshot budget")
+            total += info.st_size
+            if total > MAX_ASSET_SET:
+                raise ValueError("selected raw package set exceeds classic archive bound")
+            inputs.append((stream, info.st_size))
+        # Two bounded raw copies (private snapshot + stored wrapper), up to
+        # base/native/converter scratch (1 GiB reserve), and 2 GiB free space.
+        if shutil.disk_usage(directory).free < 2 * total + 1024**3 + 2 * 1024**3:
+            raise ValueError("insufficient disk reserve for explicit signed asset set")
+        for index, (stream, expected) in enumerate(inputs):
+            with (directory / f"member-{index}.apk").open("xb") as out:
+                remaining = expected
+                while remaining:
+                    chunk = stream.read(min(128 * 1024, remaining))
+                    if not chunk:
+                        raise ValueError("APK source truncated during snapshot")
+                    out.write(chunk)
+                    remaining -= len(chunk)
+                if stream.read(1):
+                    raise ValueError("APK source grew during snapshot")
+                os.fchmod(out.fileno(), 0o400)
 
 def surface_receipts(stage):
     root = Path(stage)
@@ -115,6 +155,8 @@ if __name__ == "__main__":
         operation, *args = sys.argv[1:]
         if operation == "snapshot":
             snapshot(*args)
+        elif operation == "snapshot-set":
+            snapshot_set(*args)
         elif operation == "publish":
             publish(*args)
         elif operation == "publish-surface":

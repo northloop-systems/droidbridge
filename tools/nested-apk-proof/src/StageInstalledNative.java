@@ -25,6 +25,7 @@ import java.util.zip.ZipFile;
 public final class StageInstalledNative {
     private static final long MAX_APK = 128L * 1024 * 1024;
     private static final long MAX_TOTAL_APK = 512L * 1024 * 1024;
+    private static final long MAX_ASSET_SPLIT = 1792L * 1024 * 1024;
     private static final long MAX_MODULE = 128L * 1024 * 1024;
     private static final long MAX_MODULE_TOTAL = 256L * 1024 * 1024;
     private static final int MAX_MODULES = 32;
@@ -277,6 +278,7 @@ public final class StageInstalledNative {
         Set<String> runtimeProfile = Set.of();
         long budget = MAX_MODULE_TOTAL;
         boolean budgetSet = false;
+        long assetBudget = 0;
         int first = 0;
         while (first < args.length && args[first].startsWith("--")) {
             String option = args[first++];
@@ -284,6 +286,13 @@ public final class StageInstalledNative {
             else if (option.equals("--ndk-audio-v1") && runtimeProfile.isEmpty()) runtimeProfile = AUDIO_RUNTIME;
             else if (option.equals("--ndk-surface-v1") && runtimeProfile.isEmpty()) runtimeProfile = SURFACE_RUNTIME;
             else if (option.equals("--ndk-combined-v1") && runtimeProfile.isEmpty()) runtimeProfile = COMBINED_RUNTIME;
+            else if (option.startsWith("--asset-split-budget=") && assetBudget == 0) {
+                String number = option.substring("--asset-split-budget=".length());
+                require(number.matches("[1-9][0-9]{0,9}"), "invalid asset-only split byte budget");
+                assetBudget = Long.parseLong(number);
+                require(assetBudget > MAX_APK && assetBudget <= MAX_ASSET_SPLIT,
+                        "asset-only split byte budget outside bounds");
+            }
             else if (option.startsWith("--native-budget=") && !budgetSet) {
                 String number = option.substring("--native-budget=".length());
                 require(number.matches("[1-9][0-9]{0,8}"), "invalid installed native byte budget");
@@ -294,7 +303,7 @@ public final class StageInstalledNative {
         }
         args = java.util.Arrays.copyOfRange(args, first, args.length);
         require(args.length >= 7 && args.length <= 14,
-                "[--ndk-scalar-v1|--ndk-surface-v1|--ndk-audio-v1|--ndk-combined-v1] [--native-budget=BYTES] reader bundle expected-package expected-cert-sha256 entry-basename private-stage exact-members required");
+                "[--ndk-scalar-v1|--ndk-surface-v1|--ndk-audio-v1|--ndk-combined-v1] [--native-budget=BYTES] [--asset-split-budget=BYTES] reader bundle expected-package expected-cert-sha256 entry-basename private-stage exact-members required");
         Path bundle = Path.of(args[1]), out = Path.of(args[5]);
         require(args[3].matches("[0-9a-f]{64}") && basename(args[4]) && !RESERVED_RUNTIME.contains(args[4]),
                 "invalid expected signer or installed entry basename");
@@ -317,15 +326,36 @@ public final class StageInstalledNative {
             List<InstallIdentity.Member> identities = new ArrayList<>();
             Map<String, Module> modules = new LinkedHashMap<>();
             Set<String> selected = new HashSet<>();
-            long total = 0;
+            long total = 0, assetRaw = 0, assetExpanded = 0;
             for (int i = 6; i < args.length; i++) {
                 require(args[i].matches("[A-Za-z0-9_.-]{1,128}\\.apk") && selected.add(args[i]),
                         "invalid or duplicate selected APK member");
                 try (var view = new VerifyNestedApk.Bridge(args[0], args[1], args[i])) {
+                    // Large input is eligible only for an explicitly selected
+                    // non-base asset role. Code-bearing caps remain unchanged.
+                    require(view.size <= MAX_APK || (i != 6 && assetBudget != 0 && view.size <= assetBudget),
+                            "installed native APK snapshot exceeds staging bound");
+                    verifySigner(view, expected);
+                    if (i != 6 && assetBudget != 0) {
+                        long expanded = view.assetOnlyExtent();
+                        if (expanded > 0) {
+                            require(view.size <= assetBudget - assetRaw && expanded <= assetBudget - assetExpanded,
+                                    "verified asset-only split aggregate exceeds budget");
+                            var identity = view.identity();
+                            require(!identity.split().isEmpty() && !identity.feature() && identity.config().isEmpty()
+                                    && identity.uses().isEmpty() && identity.abis().isEmpty(),
+                                    "unsupported verified asset-only split identity");
+                            identities.add(identity);
+                            assetRaw += view.size;
+                            assetExpanded += expanded;
+                            System.out.println("DDB verified asset-only split: raw=" + view.size + " expanded=" + expanded
+                                    + " native-staged-bytes=0");
+                            continue;
+                        }
+                    }
                     require(view.size <= MAX_APK && view.size <= MAX_TOTAL_APK - total,
                             "installed native APK snapshot exceeds staging bound");
                     total += view.size;
-                    verifySigner(view, expected);
                     // Copy the exact verified view to a bounded temporary file in
                     // the trusted owner-only directory before the irreversible
                     // raw-to-identity transition. ZipFile uses the central directory.

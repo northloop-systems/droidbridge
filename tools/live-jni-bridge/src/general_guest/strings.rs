@@ -31,6 +31,31 @@ impl Strings {
     }
 }
 
+/// Independent, call-scoped second String parameter. Equal JVM identity
+/// never implies equal local handles, buffers, or release obligations.
+pub(super) struct SecondInput {
+    pub header: g::SecondString,
+    pub units: [u16; g::MAX_UTF16],
+    pub bytes: [u8; g::MAX_UTF8+1],
+    pub token: [u8; MAX_CALLS],
+    pub class_token: [u8; MAX_CALLS],
+    pub live: bool,
+    pub class_live: bool,
+    pub chars_borrowed: bool,
+    pub utf_borrowed: bool,
+}
+impl SecondInput {
+    pub const fn new() -> Self {
+        Self { header: g::SecondString::absent(), units: [0; g::MAX_UTF16],
+            bytes: [0; g::MAX_UTF8+1], token: [0; MAX_CALLS], class_token: [0; MAX_CALLS],
+            live: false, class_live: false, chars_borrowed: false, utf_borrowed: false }
+    }
+    pub fn reset(&mut self) {
+        self.header = g::SecondString::absent(); self.units.fill(0); self.bytes.fill(0);
+        self.live = false; self.class_live = false; self.chars_borrowed = false; self.utf_borrowed = false;
+    }
+}
+
 fn diagnostic(message: &[u8]) { unsafe { write(2, message.as_ptr(), message.len()); } }
 
 fn available(state: &State) -> bool {

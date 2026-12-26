@@ -8,6 +8,7 @@ payload=false
 arrays=false
 strings=false
 threads=false
+multi_string=false
 case "${1:-}" in
     --normal-load) normal=true; shift ;;
     --general) normal=true; general=true; shift ;;
@@ -15,6 +16,7 @@ case "${1:-}" in
     --payload) normal=true; general=true; payload=true; shift ;;
     --arrays) normal=true; general=true; arrays=true; shift ;;
     --strings) normal=true; general=true; strings=true; shift ;;
+    --multi-string) normal=true; general=true; multi_string=true; shift ;;
     --threads) normal=true; general=true; threads=true; shift ;;
 esac
 sdk=$(realpath "$1")
@@ -40,7 +42,12 @@ if [[ $normal == true ]]; then
     app_java=("$app_source/NativeActivity.java" "$app_source/NativeApplication.java")
     mode_flag=--installed-native-load
 fi
-if [[ $threads == true ]]; then
+if [[ $multi_string == true ]]; then
+    app_source="$here/../external-multi-string"
+    app_java=("$app_source/MultiStringActivity.java" "$app_source/MultiStringBridge.java" "$here/../normal-load/NativeApplication.java")
+    native_source="$app_source/native.rs"
+    mode_flag=--installed-general
+elif [[ $threads == true ]]; then
     app_source="$here/../external-vm-threads"
     app_java=("$app_source/ThreadActivity.java" "$app_source/ThreadBridge.java" "$here/../normal-load/NativeApplication.java")
     native_source="$app_source/native.rs"
@@ -82,7 +89,7 @@ bash "$bridge/build-installed-native.sh" "$cross" "$llvm" "$lld" "$rustc" "$stag
 "$rustc" --edition=2021 -D warnings -C panic=abort --target=aarch64-linux-android -C relocation-model=pic -C opt-level=2 \
     --crate-name external_native --crate-type lib --emit=obj --extern ddb_fixture_jni=libdeveloperjni.rlib "$native_source" -o native.o
 link_args=()
-if [[ $strings == true || $threads == true ]]; then link_args+=("$bionic/lib64/bionic/libc.so"); fi
+if [[ $strings == true || $threads == true || $multi_string == true ]]; then link_args+=("$bionic/lib64/bionic/libc.so"); fi
 if [[ $ndk == true ]]; then
     bash "$bridge/build-installed-ndk.sh" "$rustc" "$lld" "$bionic" "$stage/ndk"
     "$rustc" --edition=2021 -D warnings -C panic=abort --target=aarch64-linux-android -C relocation-model=pic -C opt-level=2 \
@@ -135,7 +142,7 @@ mode=("$mode_flag" libexternal_entry.so "$stage/runtime" "$qemu" "$cross" "$llvm
 if [[ $ndk == true ]]; then mode=(--ndk-scalar-v1 "$stage/ndk" 16777216 "${mode[@]}"); fi
 bash "$launch" "${mode[@]}" "${args[@]}" out "${members[@]}" 2>launch.stderr || { cat launch.stderr >&2; exit 1; }
 cat launch.stderr >&2
-python3 - "$normal" "$general" "$ndk" "$payload" "$arrays" "$strings" "$threads" <<'PY'
+python3 - "$normal" "$general" "$ndk" "$payload" "$arrays" "$strings" "$threads" "$multi_string" <<'PY'
 from pathlib import Path
 import sys
 rgb = (134,35,48) if sys.argv[3] == "true" else (16,32,48)
@@ -158,6 +165,9 @@ if sys.argv[6] == "true":
 if sys.argv[7] == "true":
     expected = ["dev/ddb/external/" + x + ".class" for x in
         ("ThreadActivity", "ThreadActivity$1", "NativeApplication", "ThreadBridge")]
+if sys.argv[8] == "true":
+    expected = ["dev/ddb/external/" + x + ".class" for x in
+        ("MultiStringActivity", "MultiStringActivity$1", "NativeApplication", "MultiStringBridge")]
 assert Path("out/classes.txt").read_text().splitlines() == sorted(expected)
 PY
 if bash "$launch" "${args[@]}" refused "${members[@]}" 2>refused.err; then exit 1; fi
@@ -186,7 +196,7 @@ PY2
     done
     echo 'Verified ordinary Application System.loadLibrary, Activity initializer native call, duplicate idempotence and invalid/missing load refusal.'
 fi
-if [[ $general == true && $payload != true && $arrays != true && $strings != true && $threads != true ]]; then
+if [[ $general == true && $payload != true && $arrays != true && $strings != true && $threads != true && $multi_string != true ]]; then
     mkdir extra-classes extra-dex
     javac -source 8 -target 8 -Xlint:all,-options -Werror -cp "$platform" -d extra-classes "$app_source/Unregistered.java"
     cp input.jar extra.jar
@@ -274,6 +284,29 @@ PY2
         fi
     done
     echo 'Verified actual JNI NewString/NewStringUTF real JVM references, input alias, null return, strict modified UTF8 and wrong/stale reference refusal.'
+fi
+if [[ $multi_string == true ]]; then
+    for rejected in oversize stale wrong-pointer; do
+        sed "s/android:value=\"normal\"/android:value=\"$rejected\"/" "$app_source/AndroidManifest.xml" > "$rejected.xml"
+        "$sdk/aapt2" link -I "$platform" --manifest "$rejected.xml" -o "$rejected.apk"
+        python3 -I - "$rejected.apk" <<'PY2'
+from zipfile import ZipFile
+import sys
+with ZipFile(sys.argv[1], "a") as archive:
+    archive.write("dex/classes.dex", "classes.dex")
+    archive.write("libexternal_entry.so", "lib/arm64-v8a/libexternal_entry.so")
+PY2
+        "${signer[@]}" sign --ks test.p12 --ks-pass pass:fixture --min-sdk-version 24 --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --out "$rejected.signed.apk" "$rejected.apk"
+        if bash "$launch" "${mode[@]}" "${args[@]}" "$rejected-out" "$rejected.signed.apk" unsigned-split.signed.apk 2>"$rejected.err"; then exit 1; fi
+        [[ ! -e "$rejected-out" ]]
+        ! grep -Eq 'oversized second String accepted|stale String accepted|wrong String pointer accepted' "$rejected.err"
+        case "$rejected" in
+            oversize) grep -Fq 'DDB unsupported JNI second String argument: exceeds bounds or actual JNI conversion failed' "$rejected.err" ;;
+            stale) grep -Fq 'DDB JNI String argument refused: stale or wrong local reference' "$rejected.err" ;;
+            wrong-pointer) grep -Fq 'DDB JNI String release refused: wrong reference or borrowed pointer' "$rejected.err" ;;
+        esac
+    done
+    echo 'Verified actual multi-argument signed JNI long extrema, two independent UTF16/MUTF8 Strings, same and different identities, null and oversize/stale/wrong-pointer refusals.'
 fi
 if [[ $threads == true ]]; then
     [[ $(grep -Fc 'DDB attached real HotSpot native worker thread' launch.stderr) == 2 &&
