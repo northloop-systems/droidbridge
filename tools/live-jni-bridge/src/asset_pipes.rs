@@ -12,6 +12,7 @@ const O_WRONLY: i32 = 1;
 
 extern "C" {
     fn fcntl(fd: i32, command: i32, ...) -> i32;
+    fn pipe2(fds: *mut i32, flags: i32) -> i32;
     fn dup2(old: i32, new: i32) -> i32;
 }
 
@@ -62,6 +63,23 @@ pub fn take_inherited() -> io::Result<(Endpoints, Endpoints)> {
     let arm = Endpoints { request: duplicate(&ar)?, reply: duplicate(&ap)? };
     drop((jr, jp, ar, ap));
     Ok((jvm, arm))
+}
+
+/// One private service peer created by the trusted supervisor. The child
+/// only inherits request-write/reply-read; the host owns the opposite pair.
+pub fn create_service() -> io::Result<(Endpoints, fs::File, fs::File)> {
+    fn pipe() -> io::Result<[OwnedFd; 2]> {
+        let mut pair = [-1; 2];
+        // Linux O_CLOEXEC means no ambient descriptor inheritance.
+        if unsafe { pipe2(pair.as_mut_ptr(), 0x80000) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { pair.map(|fd| OwnedFd::from_raw_fd(fd)) })
+    }
+    let [read_request, write_request] = pipe()?;
+    let [read_reply, write_reply] = pipe()?;
+    let peer = Endpoints { request: duplicate(&write_request)?, reply: duplicate(&read_reply)? };
+    Ok((peer, fs::File::from(read_request), fs::File::from(write_reply)))
 }
 
 impl Endpoints {

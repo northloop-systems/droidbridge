@@ -33,13 +33,14 @@ struct State {
     objects: [u32; 3], play: u32, capacity: usize, head: usize, count: usize, index: u32,
     consumed_frames: u32, sequence:u32, packets: [Packet; MAX_BUFFERS],
     callback: Option<BufferCallback>, context: *mut c_void,
+    #[cfg(installed_audio)] admitted: bool,
     worker: usize, epoch: u64, busy: bool, failed: bool, waiters: usize, joining: bool,
 }
 impl State {
     const fn new()->Self {
         Self { objects: [ABSENT; 3], play: STOPPED, capacity: 0, head:0, count:0, index:0,
             consumed_frames:0, sequence:0, packets:[Packet::EMPTY; MAX_BUFFERS], callback:None,
-            context:ptr::null_mut(), worker:0, epoch:0, busy:false, failed:false, waiters:0, joining:false }
+            context:ptr::null_mut(), #[cfg(installed_audio)] admitted:false, worker:0, epoch:0, busy:false, failed:false, waiters:0, joining:false }
     }
     fn clear(&mut self) {
         self.epoch=self.epoch.wrapping_add(1);
@@ -93,6 +94,8 @@ pub unsafe extern "C" fn slCreateEngine(out:*mut Object, options:u32, _opts:*con
     out.write(ptr::null());
     if options!=0 || interfaces!=0 {return UNSUPPORTED;}
     with_state(|s|{
+        #[cfg(installed_audio)]
+        if !s.admitted { return PRECONDITIONS; }
         if s.worker!=0 || s.objects[ENGINE_OBJECT]!=ABSENT {return PRECONDITIONS;}
         s.objects[ENGINE_OBJECT]=UNREALIZED;
         out.write(engine_object()); SUCCESS
@@ -229,7 +232,7 @@ unsafe extern "C" fn register_callback(queue:Queue,callback:Option<BufferCallbac
         s.callback=callback;s.context=context;SUCCESS
     })
 }
-extern "C" { fn write(fd:i32,data:*const u8,count:usize)->isize; fn read(fd:i32,data:*mut u8,count:usize)->isize; }
+extern "C" { fn write(fd:i32,data:*const c_void,count:usize)->isize; fn read(fd:i32,data:*mut c_void,count:usize)->isize; }
 // The session uses pipes with one outstanding audio transaction. Bound each
 // wait even if the peer stays alive without reading or acknowledging.
 #[repr(C)]
@@ -239,10 +242,48 @@ fn ready(fd:i32,events:i16)->bool {
     let mut p=PollFd{fd,events,revents:0};
     unsafe { poll(&mut p,1,1000)==1 && p.revents & events!=0 }
 }
+#[cfg(installed_audio)]
+const OUT_FD: i32 = 3;
+#[cfg(installed_audio)]
+const IN_FD: i32 = 4;
+#[cfg(not(installed_audio))]
+const OUT_FD: i32 = 1;
+#[cfg(not(installed_audio))]
+const IN_FD: i32 = 0;
+
+#[cfg(installed_audio)]
+#[no_mangle]
+pub extern "C" fn ddb_installed_audio_start() -> i32 {
+    if with_state(|s| {
+        if s.admitted || s.failed || s.sequence != 0 { return PRECONDITIONS; }
+        s.admitted = true;
+        SUCCESS
+    }) != SUCCESS { return -1; }
+    if write_all(&wire::AUDIO_START.to_le_bytes()) && acknowledge() { return 0; }
+    with_state(|s| { s.admitted = false; s.failed = true; SUCCESS });
+    -1
+}
+
+#[cfg(installed_audio)]
+#[no_mangle]
+pub extern "C" fn ddb_installed_audio_finish() -> i32 {
+    if with_state(|s| {
+        // Never report success while an application owns a live object or
+        // worker. Destroy waits for every callback and transport transaction.
+        if !s.admitted || s.failed || s.sequence == 0 || s.worker != 0 || s.busy
+            || s.joining || s.objects != [ABSENT; 3] { return PRECONDITIONS; }
+        s.admitted = false;
+        SUCCESS
+    }) != SUCCESS { return -1; }
+    if write_all(&wire::AUDIO_END.to_le_bytes()) && acknowledge() { return 0; }
+    with_state(|s| { s.failed = true; SUCCESS });
+    -1
+}
+
 fn write_all(mut bytes:&[u8])->bool {
     while !bytes.is_empty(){
-        if !ready(1,4){return false;}
-        let n=unsafe{write(1,bytes.as_ptr(),bytes.len())};
+        if !ready(OUT_FD,4){return false;}
+        let n=unsafe{write(OUT_FD,bytes.as_ptr().cast(),bytes.len())};
         if n<=0{return false;} let Some(rest)=bytes.get(n as usize..) else{return false;}; bytes=rest;
     }
     true
@@ -251,8 +292,8 @@ fn acknowledge()->bool {
     let mut word=[0u8;4];
     let mut rest=&mut word[..];
     while !rest.is_empty() {
-        if !ready(0,1){return false;}
-        let n=unsafe{read(0,rest.as_mut_ptr(),rest.len())};
+        if !ready(IN_FD,1){return false;}
+        let n=unsafe{read(IN_FD,rest.as_mut_ptr().cast(),rest.len())};
         if n<=0{return false;}
         let Some(next)=rest.get_mut(n as usize..) else{return false;};
         rest=next;

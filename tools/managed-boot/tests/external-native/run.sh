@@ -6,12 +6,14 @@ general=false
 ndk=false
 payload=false
 arrays=false
+strings=false
 case "${1:-}" in
     --normal-load) normal=true; shift ;;
     --general) normal=true; general=true; shift ;;
     --ndk) normal=true; ndk=true; shift ;;
     --payload) normal=true; general=true; payload=true; shift ;;
     --arrays) normal=true; general=true; arrays=true; shift ;;
+    --strings) normal=true; general=true; strings=true; shift ;;
 esac
 sdk=$(realpath "$1")
 platform=$(realpath "$2")
@@ -36,7 +38,12 @@ if [[ $normal == true ]]; then
     app_java=("$app_source/NativeActivity.java" "$app_source/NativeApplication.java")
     mode_flag=--installed-native-load
 fi
-if [[ $arrays == true ]]; then
+if [[ $strings == true ]]; then
+    app_source="$here/../external-string-returns"
+    app_java=("$app_source/StringReturnActivity.java" "$app_source/StringBridge.java" "$here/../normal-load/NativeApplication.java")
+    native_source="$app_source/native.rs"
+    mode_flag=--installed-general
+elif [[ $arrays == true ]]; then
     app_source="$here/../external-arrays"
     app_java=("$app_source/ArrayActivity.java" "$app_source/ArrayBridge.java" "$here/../normal-load/NativeApplication.java")
     native_source="$app_source/native.rs"
@@ -68,12 +75,13 @@ bash "$bridge/build-installed-native.sh" "$cross" "$llvm" "$lld" "$rustc" "$stag
 "$rustc" --edition=2021 -D warnings -C panic=abort --target=aarch64-linux-android -C relocation-model=pic -C opt-level=2 \
     --crate-name external_native --crate-type lib --emit=obj --extern ddb_fixture_jni=libdeveloperjni.rlib "$native_source" -o native.o
 link_args=()
+if [[ $strings == true ]]; then link_args+=("$bionic/lib64/bionic/libc.so"); fi
 if [[ $ndk == true ]]; then
     bash "$bridge/build-installed-ndk.sh" "$rustc" "$lld" "$bionic" "$stage/ndk"
     "$rustc" --edition=2021 -D warnings -C panic=abort --target=aarch64-linux-android -C relocation-model=pic -C opt-level=2 \
         --crate-name external_color --crate-type lib --emit=obj "$here/../external-ndk/helper.rs" -o helper.o
     "$lld" -flavor gnu -m aarch64linux --no-undefined -shared --soname libexternal_color.so -o libexternal_color.so helper.o
-    link_args=(-rpath '$ORIGIN' libexternal_color.so "$stage/ndk/libandroid.so" "$stage/ndk/liblog.so")
+    link_args=(-rpath '$ORIGIN' libexternal_color.so "$stage/ndk/libandroid.so" "$stage/ndk/liblog.so" "$bionic/lib64/bionic/libc.so")
 fi
 "$lld" -flavor gnu -m aarch64linux --no-undefined -shared -z noexecstack --soname libexternal_entry.so -o libexternal_entry.so native.o "${link_args[@]}"
 readelf -h libexternal_entry.so | grep 'Machine:.*AArch64'
@@ -120,7 +128,7 @@ mode=("$mode_flag" libexternal_entry.so "$stage/runtime" "$qemu" "$cross" "$llvm
 if [[ $ndk == true ]]; then mode=(--ndk-scalar-v1 "$stage/ndk" 16777216 "${mode[@]}"); fi
 bash "$launch" "${mode[@]}" "${args[@]}" out "${members[@]}" 2>launch.stderr || { cat launch.stderr >&2; exit 1; }
 cat launch.stderr >&2
-python3 - "$normal" "$general" "$ndk" "$payload" "$arrays" <<'PY'
+python3 - "$normal" "$general" "$ndk" "$payload" "$arrays" "$strings" <<'PY'
 from pathlib import Path
 import sys
 rgb = (134,35,48) if sys.argv[3] == "true" else (16,32,48)
@@ -137,6 +145,9 @@ if sys.argv[4] == "true":
 if sys.argv[5] == "true":
     expected = ["dev/ddb/external/" + x + ".class" for x in
         ("ArrayActivity", "ArrayActivity$1", "NativeApplication", "ArrayBridge")]
+if sys.argv[6] == "true":
+    expected = ["dev/ddb/external/" + x + ".class" for x in
+        ("StringReturnActivity", "StringReturnActivity$1", "NativeApplication", "StringBridge")]
 assert Path("out/classes.txt").read_text().splitlines() == sorted(expected)
 PY
 if bash "$launch" "${args[@]}" refused "${members[@]}" 2>refused.err; then exit 1; fi
@@ -165,7 +176,7 @@ PY2
     done
     echo 'Verified ordinary Application System.loadLibrary, Activity initializer native call, duplicate idempotence and invalid/missing load refusal.'
 fi
-if [[ $general == true && $payload != true && $arrays != true ]]; then
+if [[ $general == true && $payload != true && $arrays != true && $strings != true ]]; then
     mkdir extra-classes extra-dex
     javac -source 8 -target 8 -Xlint:all,-options -Werror -cp "$platform" -d extra-classes "$app_source/Unregistered.java"
     cp input.jar extra.jar
@@ -231,8 +242,32 @@ PY2
     done
     echo 'Verified actual JNI byte/int array mutation and writeback, new/alias/null real reference returns, bounded input and invalid region/return refusal.'
 fi
+if [[ $strings == true ]]; then
+    for rejected in invalid wrong stale; do
+        sed "s/android:value=\"normal\"/android:value=\"$rejected\"/" "$app_source/AndroidManifest.xml" > "$rejected.xml"
+        "$sdk/aapt2" link -I "$platform" --manifest "$rejected.xml" -o "$rejected.apk"
+        python3 -I - "$rejected.apk" <<'PY2'
+from zipfile import ZipFile
+import sys
+with ZipFile(sys.argv[1], "a") as archive:
+    archive.write("dex/classes.dex", "classes.dex")
+    archive.write("libexternal_entry.so", "lib/arm64-v8a/libexternal_entry.so")
+PY2
+        "${signer[@]}" sign --ks test.p12 --ks-pass pass:fixture --min-sdk-version 24 --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --out "$rejected.signed.apk" "$rejected.apk"
+        if bash "$launch" "${mode[@]}" "${args[@]}" "$rejected-out" "$rejected.signed.apk" unsigned-split.signed.apk 2>"$rejected.err"; then exit 1; fi
+        [[ ! -e "$rejected-out" ]]
+        ! grep -Eq 'invalid UTF8 accepted|wrong reference accepted|stale reference accepted' "$rejected.err"
+        if [[ $rejected == invalid ]]; then
+            grep -Fq 'DDB JNI NewStringUTF refused: malformed modified UTF-8 or bounds' "$rejected.err"
+        else
+            grep -Fq 'DDB JNI String return refused: stale or wrong local reference' "$rejected.err"
+        fi
+    done
+    echo 'Verified actual JNI NewString/NewStringUTF real JVM references, input alias, null return, strict modified UTF8 and wrong/stale reference refusal.'
+fi
 if [[ $ndk == true ]]; then
     grep -Fq '[DDB android log 4] DDB-external-ndk: native helper and configuration accepted' launch.stderr
+    grep -Fq '[DDB android log 4] DDB-external-ndk: native Looper poll/callback/thread wake accepted' launch.stderr
     if bash "$launch" "${mode[@]}" "${args[@]}" missing-helper unsigned.signed.apk unsigned-split.signed.apk 2>missing-helper.err; then exit 1; fi
     grep -Fq 'unsupported or missing installed native dependency: libexternal_color.so' missing-helper.err
     [[ ! -e missing-helper ]]

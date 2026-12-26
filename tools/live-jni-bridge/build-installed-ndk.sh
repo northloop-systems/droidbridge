@@ -26,6 +26,7 @@ unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_installed_log "$here/src
 unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_installed_config "$repo/compat/configuration/src/lib.rs" -o "$scratch/config.o"
 unshare -Urn -- "$lld" "${shared[@]}" --version-script="$repo/tools/liblog-probe/src/exports.map" \
     --soname liblog.so -o "$out/liblog.so" "$scratch/log.o" "$bionic/lib64/bionic/libc.so"
+unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_installed_looper "$repo/compat/looper/src/lib.rs" -o "$scratch/looper.o"
 # AAsset symbols use the installed general worker's independently inherited
 # authenticated pipe and exact validated Java reference. Without that scope,
 # conversion returns NULL; older scalar calls cannot fabricate a manager.
@@ -38,13 +39,14 @@ import re, sys
 repo, out = map(Path, sys.argv[1:])
 configuration = re.findall(r"^\s+([A-Za-z][A-Za-z0-9_]*);$", (repo/"tools/configuration-probe/src/exports.map").read_text(), re.M)
 assets = (repo/"tools/live-jni-bridge/src/installed_assets.exports").read_text().splitlines()
-symbols = configuration + assets
-assert len(assets) == 22 and len(symbols) == len(set(symbols)) == 32
+looper = re.findall(r"^\s+([A-Za-z][A-Za-z0-9_]*);$", (repo/"compat/looper/exports.map").read_text(), re.M)
+symbols = configuration + assets + looper
+assert len(assets) == 22 and len(looper) == 9 and len(symbols) == len(set(symbols)) == 41
 assert all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) for name in symbols)
 out.write_text("{\n  global:\n" + "".join("    "+name+";\n" for name in sorted(symbols)) + "  local: *;\n};\n")
 PY2
 unshare -Urn -- "$lld" "${shared[@]}" --version-script="$scratch/android.map" \
-    --soname libandroid.so -o "$out/libandroid.so" "$scratch/config.o" \
+    --soname libandroid.so -o "$out/libandroid.so" "$scratch/config.o" "$scratch/looper.o" \
     --whole-archive "$scratch/assets.a" --no-whole-archive "$bionic/lib64/bionic/libc.so"
 for module in liblog.so libandroid.so; do
     readelf -h "$out/$module" | grep -E 'Machine:.*AArch64' >/dev/null
@@ -52,4 +54,4 @@ for module in liblog.so libandroid.so; do
 done
 (cd "$out"; sha256sum -- libandroid.so liblog.so > ndk-scalar-v1.sha256)
 chmod 400 "$out/"{libandroid.so,liblog.so,ndk-scalar-v1.sha256}
-echo 'DDB installed scalar NDK registry built: liblog (bounded stderr), libandroid (AConfiguration and scoped installed AAsset)'
+echo 'DDB installed scalar NDK registry built: liblog (bounded stderr), libandroid (AConfiguration, ALooper and scoped installed AAsset)'

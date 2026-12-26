@@ -1,6 +1,8 @@
 //! Runtime audio multiplex format. All words are little-endian.
 //! The fixed AUDIO discriminator precedes the 16-byte packet header.
 pub const AUDIO_MAGIC: u32 = 0x41554431;
+pub const AUDIO_START: u32 = 0x41555331;
+pub const AUDIO_END: u32 = 0x41554531;
 pub const PCM_TAG: u32 = 1;
 pub const ACK: u32 = 1;
 pub const NACK: u32 = 0;

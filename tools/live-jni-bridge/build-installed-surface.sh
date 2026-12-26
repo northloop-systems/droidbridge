@@ -28,6 +28,7 @@ for component in native-window configuration; do
     unshare -Urn -- "$rustc" "${guest[@]}" --crate-name "ddb_${component//-/_}" \
         "$repo/compat/$component/src/lib.rs" -o "$scratch/$component.o"
 done
+unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_installed_looper "$repo/compat/looper/src/lib.rs" -o "$scratch/looper.o"
 unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_installed_surface "$here/src/installed_surface.rs" -o "$scratch/surface.o"
 unshare -Urn -- "$rustc" --edition=2021 --target=aarch64-linux-android --crate-type staticlib \
     --cfg installed_asset_lib -D warnings -C panic=abort -C relocation-model=pic -C opt-level=2 \
@@ -46,12 +47,15 @@ symbols.extend(("ANativeWindow_fromSurface","ddb_surface_scope_begin","ddb_surfa
                 "ddb_surface_egl_acquire","ddb_surface_egl_release","ddb_surface_egl_post"))
 assets = (repo/"tools/live-jni-bridge/src/installed_assets.exports").read_text().splitlines()
 assert len(assets) == 22 and all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) for name in assets)
+looper = re.findall(r"^\s+([A-Za-z][A-Za-z0-9_]*);$", (repo/"compat/looper/exports.map").read_text(), re.M)
+assert len(looper) == 9
 symbols.extend(assets)
-assert len(symbols) == len(set(symbols)) == 46
+symbols.extend(looper)
+assert len(symbols) == len(set(symbols)) == 55
 out.write_text("{\n  global:\n" + "".join("    "+s+";\n" for s in sorted(symbols)) + "  local: *;\n};\n")
 PY
 unshare -Urn -- "$lld" "${shared[@]}" --version-script="$scratch/android.map" --soname libandroid.so \
-    -o "$out/libandroid.so" "$scratch/native-window.o" "$scratch/configuration.o" "$scratch/surface.o" \
+    -o "$out/libandroid.so" "$scratch/native-window.o" "$scratch/configuration.o" "$scratch/surface.o" "$scratch/looper.o" \
     --whole-archive "$scratch/assets.a" --no-whole-archive "$bionic/lib64/bionic/libc.so"
 gles="$repo/tools/gles-probe"
 unshare -Urn -- "$rustc" "${guest[@]}" --cfg installed_surface --crate-name ddb_egl_guest "$gles/src/egl_guest.rs" -o "$scratch/egl.o"

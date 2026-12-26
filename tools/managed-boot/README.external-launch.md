@@ -212,3 +212,34 @@ reads/rewinds/ranges/listings through two actual native AssetManager scopes,
 intentionally leaves handles for scope teardown, checks stale tokens,
 and independently verifies the same bytes through Java AssetManager before
 drawing its frame. Signed null/closed controls fail without output.
+
+General JNI also supports exact `()Ljava/lang/String;` and
+`(Ljava/lang/String;)Ljava/lang/String;`. Guest NewString/NewStringUTF
+constructs bounded UTF-16 or canonical modified UTF-8; host JNI creates an
+actual Java String and verifies both representations. Results can be null,
+the actual input alias, or a current valid new local string; malformed
+modified UTF-8 and wrong/retired local return references are refused.
+The independent `external-native/run.sh --strings` acceptance checks
+embedded NUL, surrogate pairs, alias and fresh object identity, nullable
+returns, and three separately signed invalid-reference/encoding controls.
+The distinct `--ndk-audio-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET` and
+`--installed-general-audio` profiles enable actual signed app OpenSL ES
+through a dedicated inherited PCM/acknowledgment transport and bounded
+asynchronous capture worker. Build the registry with:
+
+```sh
+bash tools/live-jni-bridge/build-installed-audio.sh RUSTC LLD BIONIC TRUSTED_NDK_DIR
+```
+
+The signed graph must request libOpenSLES.so; no audio device or
+audio playback is opened. A successful run publishes actual `audio.wav`
+(stereo PCM16 48k, up to 512 packets) with the managed Canvas receipt.
+The app must create/use/retire actual supported OpenSL queue/player/mix/engine
+objects, the capture worker must finish and ACK, and the guest/session must
+complete cleanly. Unsupported format, missing runtime dependency, absent
+PCM, or live audio objects refuse publication. The independent
+`tools/managed-boot/tests/external-audio/run.sh` builds and signs an app
+that queues six arithmetic-test 480-frame packets with genuine asynchronous
+worker callbacks, exact count/index/60ms position, actual object teardown
+and a sample-by-sample PCM oracle, followed by signed no-audio/leak and
+missing-registry controls.
