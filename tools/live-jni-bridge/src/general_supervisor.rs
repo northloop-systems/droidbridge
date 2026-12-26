@@ -12,8 +12,8 @@ fn line_into(reader: &mut impl BufRead, buf: &mut [u8]) -> Option<usize> {
     Some(bytes.len())
 }
 
-fn send_plan(plan: &Plan, writer: &mut impl Write, surface_mode: bool, asset_mode: bool) -> io::Result<()> {
-    writeln!(writer, "{}\n{} {}", if asset_mode { 6 } else if surface_mode { 5 } else { 4 }, plan.class_count, plan.method_count)?;
+fn send_plan(plan: &Plan, writer: &mut impl Write, surface_mode: bool, asset_mode: bool, audio_mode: bool) -> io::Result<()> {
+    writeln!(writer, "{}\n{} {}", if audio_mode { 7 } else if asset_mode { 6 } else if surface_mode { 5 } else { 4 }, plan.class_count, plan.method_count)?;
     for class in &plan.classes[..plan.class_count] {
         writer.write_all(class.bytes())?;
         writer.write_all(b"\n")?;
@@ -49,7 +49,7 @@ pub(super) struct SurfaceGraphics<'a> {
 
 pub(super) fn run(
     java_args: &[OsString], guest_args: &[OsString], endpoints: (Option<Endpoints>, Option<Endpoints>),
-    graphics: Option<SurfaceGraphics<'_>>, native_asset_mode: bool,
+    graphics: Option<SurfaceGraphics<'_>>, native_asset_mode: bool, audio_output: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (jvm_assets, native_assets) = endpoints;
     if jvm_assets.is_none() { return Err("multi-class installed launch requires admitted Java asset service".into()); }
@@ -71,16 +71,26 @@ pub(super) fn run(
     // Only the explicit native asset profile can inherit the authenticated
     // native peer, after validating the actual reflected declaration plan.
     // No native endpoints are inherited in scalar/graphics profiles.
+    if audio_output.is_some_and(|path| path.exists() || path.is_symlink()) {
+        return Err("installed audio output already exists".into());
+    }
+    let mut audio_worker = None;
     let guest_assets = if native_asset_mode {
         Some(native_assets.ok_or("missing admitted native asset peer")?)
     } else {
         drop(native_assets);
-        None
+        if audio_output.is_some() {
+            let (peer, request, reply) = super::asset_pipes::create_service()?;
+            audio_worker = Some(std::thread::Builder::new().name("installed-audio".into()).spawn(
+                move || super::audio_transport::capture_installed(request, reply)
+            )?);
+            Some(peer)
+        } else { None }
     };
     let mut guest = spawn(guest_args, guest_assets)?;
     let mut gr = BufReader::new(guest.0.stdout.take().ok_or("guest output")?);
     let mut gw = guest.0.stdin.take().ok_or("guest input")?;
-    send_plan(&plan, &mut gw, graphics.is_some(), native_asset_mode)?;
+    send_plan(&plan, &mut gw, graphics.is_some(), native_asset_mode, audio_output.is_some())?;
     read(&mut gr, "GENERAL_READY\n").map_err(|_| io::Error::new(
         io::ErrorKind::InvalidData, "multi-class guest JNI_OnLoad registration not accepted",
     ))?;
@@ -104,12 +114,17 @@ pub(super) fn run(
                 read(&mut gr, "ASSET_END_ACK\n")?;
                 eprintln!("DDB installed native asset scopes: {native_asset_calls} calls, authenticated broker END acknowledged");
             }
+            if audio_output.is_some() { read(&mut gr, "AUDIO_END_ACK\n")?; }
             read(&mut gr, "GENERAL_END\n")?;
             drop(gw);
             let mut extra = [0u8; 1];
             if gr.read(&mut extra)? != 0 || !guest.0.wait()?.success() {
                 return Err("multi-class ARM64 process did not finish cleanly".into());
             }
+            let captured_audio = match audio_worker.take() {
+                Some(worker) => Some(worker.join().map_err(|_| "installed audio worker panicked")??),
+                None => None,
+            };
             jw.write_all(b"INSTALLED_ACK\n")?;
             drop(jw);
             let mut frame = Vec::new();
@@ -130,6 +145,11 @@ pub(super) fn run(
                 let mut geometry = fs::OpenOptions::new().create_new(true).write(true).open(config.output.join("surface.txt"))?;
                 writeln!(geometry, "{generation} {width} {height}")?;
                 eprintln!("DDB actual installed native Surface frame retained after clean managed and ARM64 completion");
+            }
+            if let (Some(path), Some(audio)) = (audio_output, captured_audio) {
+                let mut output = fs::OpenOptions::new().create_new(true).write(true).open(path)?;
+                audio.write_wav(&mut output)?;
+                eprintln!("DDB installed OpenSL audio: {} captured PCM frames, worker teardown and END acknowledged", audio.frames());
             }
             eprintln!("DDB installed multi-class native session: {count} completed ARM64 calls; managed Canvas output");
             io::stdout().write_all(&frame)?;
@@ -160,6 +180,26 @@ pub(super) fn run(
                 gw.write_all(b"\n")?;
                 hex[..len].fill(0);
             }
+        }
+        if matches!(method.signature, 30 | 31) {
+            let length = line_into(&mut gr, &mut buf).ok_or("JNI String call failed before a valid return receipt")?;
+            let receipt = buf[..length].strip_prefix(b"GENERAL_STRING_RESULT ")
+                .and_then(|fields| g::StringReceipt::parse(fields.split(|&b| b == b' ')))
+                .filter(|&r| r.valid(method.signature, packet)).ok_or("invalid JNI String return receipt")?;
+            writeln!(jw, "GENERAL_STRING_RETURN {} {} {}", receipt.kind, receipt.utf16, receipt.utf8)?;
+            if matches!(receipt.kind, g::STRING_NEW_UTF16 | g::STRING_NEW_UTF8) {
+                let mut hex = [0u8; g::MAX_HEX + 1];
+                for expected in [receipt.utf16 * 4, receipt.utf8 * 2] {
+                    let len = line_into(&mut gr, &mut hex).ok_or("invalid JNI String return payload")?;
+                    if len != expected || hex[..len].iter().any(|&b| g::hex_value(b).is_none()) {
+                        return Err("invalid JNI String return payload".into());
+                    }
+                    jw.write_all(&hex[..len])?;
+                    jw.write_all(b"\n")?;
+                    hex[..len].fill(0);
+                }
+            }
+            continue;
         }
         if let Some((input, output)) = g::array_signature(method.signature) {
             if input != 0 && packet.kind == input {

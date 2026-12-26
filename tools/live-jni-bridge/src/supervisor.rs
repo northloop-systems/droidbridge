@@ -201,7 +201,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let general = args.first().is_some_and(|arg| arg == "--installed-general");
     let surface = args.first().is_some_and(|arg| arg == "--installed-general-surface");
     let native_assets = args.first().is_some_and(|arg| arg == "--installed-general-assets");
-    let args = &args[usize::from(installed || general || surface || native_assets)..];
+    let audio = args.first().is_some_and(|arg| arg == "--installed-general-audio");
+    let args = &args[usize::from(installed || general || surface || native_assets || audio)..];
     let endpoints = if with_assets {
         let (jvm, guest) = asset_pipes::take_inherited()?;
         (Some(jvm), Some(guest))
@@ -218,10 +219,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let graphics = general_supervisor::SurfaceGraphics {
             command: &graphics[1..3], output: Path::new(&graphics[3]),
         };
-        return general_supervisor::run(java_args, guest, endpoints, Some(graphics), false);
+        return general_supervisor::run(java_args, guest, endpoints, Some(graphics), false, None);
     }
-    if native_assets { return general_supervisor::run(java_args, right, endpoints, None, true); }
-    if general { return general_supervisor::run(java_args, right, endpoints, None, false); }
+    if audio {
+        let marker = right.iter().position(|arg| arg == "--installed-audio").ok_or("missing installed audio output")?;
+        let (guest, output) = right.split_at(marker);
+        if guest.is_empty() || output.len() != 2 { return Err("invalid installed audio output".into()); }
+        return general_supervisor::run(java_args, guest, endpoints, None, false, Some(Path::new(&output[1])));
+    }
+    if native_assets { return general_supervisor::run(java_args, right, endpoints, None, true, None); }
+    if general { return general_supervisor::run(java_args, right, endpoints, None, false, None); }
     if installed { return installed_native(java_args, right, endpoints); }
     if let Some(mark) = right.iter().position(|arg| {
         arg == "--interaction-graphics" || arg == "--interaction-audio" || arg == "--interaction-audio-nack"

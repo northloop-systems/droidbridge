@@ -10,13 +10,15 @@ general=false
 ndk=false
 surface=false
 native_assets=false
+audio=false
+registry_audio=false
 registry_surface=false
 registry_names=()
 dependency_mode=single
 ndk_args=()
 entry=
 abi=
-if [[ ${1:-} == --ndk-scalar-v1 || ${1:-} == --ndk-surface-v1 ]]; then
+if [[ ${1:-} == --ndk-scalar-v1 || ${1:-} == --ndk-surface-v1 || ${1:-} == --ndk-audio-v1 ]]; then
     [[ $# -ge 4 ]]
     ndk=true
     profile=$1
@@ -26,6 +28,9 @@ if [[ ${1:-} == --ndk-scalar-v1 || ${1:-} == --ndk-surface-v1 ]]; then
     if [[ $profile == --ndk-surface-v1 ]]; then
         registry_surface=true
         registry_names+=(libEGL.so libGLESv3.so host-egl)
+    elif [[ $profile == --ndk-audio-v1 ]]; then
+        registry_audio=true
+        registry_names+=(libOpenSLES.so)
     fi
     [[ -f "$registry_manifest" && ! -L "$registry_manifest" && $(stat -c %s -- "$registry_manifest") -le 512 ]]
     [[ $(wc -l < "$registry_manifest") == "${#registry_names[@]}" ]]
@@ -38,11 +43,12 @@ if [[ ${1:-} == --ndk-scalar-v1 || ${1:-} == --ndk-surface-v1 ]]; then
     dependency_mode=dependencies
     shift 3
 fi
-if [[ ${1:-} == --installed-native || ${1:-} == --installed-native-load || ${1:-} == --installed-general || ${1:-} == --installed-general-surface || ${1:-} == --installed-general-assets ]]; then
-    if [[ $1 == --installed-native-load || $1 == --installed-general || $1 == --installed-general-surface || $1 == --installed-general-assets ]]; then normal_load=true; fi
-    if [[ $1 == --installed-general || $1 == --installed-general-surface || $1 == --installed-general-assets ]]; then general=true; fi
+if [[ ${1:-} == --installed-native || ${1:-} == --installed-native-load || ${1:-} == --installed-general || ${1:-} == --installed-general-surface || ${1:-} == --installed-general-assets || ${1:-} == --installed-general-audio ]]; then
+    if [[ $1 == --installed-native-load || $1 == --installed-general || $1 == --installed-general-surface || $1 == --installed-general-assets || $1 == --installed-general-audio ]]; then normal_load=true; fi
+    if [[ $1 == --installed-general || $1 == --installed-general-surface || $1 == --installed-general-assets || $1 == --installed-general-audio ]]; then general=true; fi
     if [[ $1 == --installed-general-surface ]]; then surface=true; fi
     if [[ $1 == --installed-general-assets ]]; then native_assets=true; fi
+    if [[ $1 == --installed-general-audio ]]; then audio=true; fi
     [[ $# -ge 17 ]] || { echo 'Missing explicit installed-native parameters' >&2; exit 1; }
     native=true
     dependency_mode=dependencies
@@ -55,10 +61,11 @@ if [[ ${1:-} == --installed-native || ${1:-} == --installed-native-load || ${1:-
     abi=arm64-v8a
 fi
 if [[ $native_assets == true && $ndk != true ]]; then echo "Native assets require explicit scalar NDK registry" >&2; exit 1; fi
+if [[ $registry_audio != "$audio" ]]; then echo "Audio launch requires --ndk-audio-v1 and --installed-general-audio together" >&2; exit 1; fi
 if [[ $registry_surface != "$surface" ]]; then echo "Surface launch requires explicit --ndk-surface-v1 and --installed-general-surface together" >&2; exit 1; fi
 if [[ $ndk == true && $native != true ]]; then echo "NDK profile requires explicit installed-native mode" >&2; exit 1; fi
 if [[ $# -lt 9 || $# -gt 16 ]]; then
-    echo "Usage: $0 [--ndk-scalar-v1|--ndk-surface-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET] [--installed-native|--installed-native-load|--installed-general|--installed-general-surface|--installed-general-assets ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
+    echo "Usage: $0 [--ndk-scalar-v1|--ndk-surface-v1|--ndk-audio-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET] [--installed-native|--installed-native-load|--installed-general|--installed-general-surface|--installed-general-assets|--installed-general-audio ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
     exit 1
 fi
 sdk=$(realpath -- "$1")
@@ -169,7 +176,8 @@ if [[ $native == true ]]; then
     # come from the explicitly selected, separately built runtime registry.
     while IFS= read -r dependency; do
         [[ $ndk == true && ( "$dependency" == liblog.so || "$dependency" == libandroid.so ||
-            ( $surface == true && ( "$dependency" == libEGL.so || "$dependency" == libGLESv3.so ) ) ) ]]
+            ( $surface == true && ( "$dependency" == libEGL.so || "$dependency" == libGLESv3.so ) ) ||
+            ( $audio == true && "$dependency" == libOpenSLES.so ) ) ]]
         digest=$(awk -v dep="$dependency" '$2 == dep {print $1}' "$registry_manifest")
         [[ "$digest" =~ ^[a-f0-9]{64}$ && ! -e "$stage/guest-in/$dependency" && ! -L "$stage/guest-in/$dependency" ]]
         cp -- "$ndk_dir/$dependency" "$stage/guest-in/$dependency"
@@ -196,6 +204,10 @@ if [[ $native == true ]]; then
         transport=--installed-general-assets
         jvm_args+=(--installed-general-assets "$entry")
         [[ -f "$stage/guest-in/libandroid.so" ]] || { echo "Native AssetManager profile requires admitted libandroid.so" >&2; exit 1; }
+    elif [[ $audio == true ]]; then
+        transport=--installed-general-audio
+        jvm_args+=(--installed-general "$entry")
+        [[ -f "$stage/guest-in/libOpenSLES.so" ]] || { echo "Native audio requires admitted libOpenSLES.so" >&2; exit 1; }
     elif [[ $general == true ]]; then
         transport=--installed-general
         jvm_args+=(--installed-general "$entry")
@@ -208,6 +220,8 @@ if [[ $native == true ]]; then
         -- "$bridge/guest-child.sh" "${guest_args[@]}" "$stage/guest-in" "$bionic")
     if [[ $surface == true ]]; then
         supervisor+=(--installed-graphics "$here/../gles-probe/installed-host-child.sh" "$stage/host-egl" "$stage/native-frame")
+    elif [[ $audio == true ]]; then
+        supervisor+=(--installed-audio "$stage/native-audio.wav")
     fi
 else
     # Close the unused native peer; only Java inherits its channels.
@@ -223,6 +237,11 @@ if [[ $surface == true ]]; then
     echo "DDB completed admitted Activity and real native Surface EGL frame: $pkg"
 else
     unshare -Urn -- "$renderer" render "$stage/frame.commands" "$stage/frame.ppm"
-    unshare -Urn -- python3 -I "$here/launch-files.py" publish "$stage" "$output"
-    echo "DDB completed admitted managed Activity and bounded software frame: $pkg"
+    if [[ $audio == true ]]; then
+        unshare -Urn -- python3 -I "$here/launch-files.py" publish-audio "$stage" "$output"
+        echo "DDB completed admitted Activity and actual native OpenSL PCM capture: $pkg"
+    else
+        unshare -Urn -- python3 -I "$here/launch-files.py" publish "$stage" "$output"
+        echo "DDB completed admitted managed Activity and bounded software frame: $pkg"
+    fi
 fi

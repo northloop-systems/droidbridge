@@ -11,3 +11,6 @@ path = "src/lib.rs"
 [features]
 default = ["host"]
 host = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(installed_audio)"] }

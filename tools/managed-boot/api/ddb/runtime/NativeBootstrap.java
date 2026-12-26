@@ -97,6 +97,7 @@ final class NativeBootstrap {
             case "(Landroid/view/Surface;)I":
             case "([B)V": case "([I)V": case "()[B": case "()[I": case "([B)[B": case "([I)[I":
             case "(Landroid/content/res/AssetManager;)I":
+            case "()Ljava/lang/String;": case "(Ljava/lang/String;)Ljava/lang/String;":
                 return true;
             default: return false;
         }
@@ -109,7 +110,7 @@ final class NativeBootstrap {
         if (result && type == void.class) return "V";
         if (type == byte[].class) return "[B";
         if (type == int[].class) return "[I";
-        if (!result && type == String.class) return "Ljava/lang/String;";
+        if (type == String.class) return "Ljava/lang/String;";
         if (!result && type == Object.class) return "Ljava/lang/Object;";
         if (!result && type == android.view.Surface.class) return "Landroid/view/Surface;";
         if (!result && type == android.content.res.AssetManager.class) return "Landroid/content/res/AssetManager;";

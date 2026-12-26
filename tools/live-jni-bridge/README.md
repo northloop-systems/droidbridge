@@ -271,3 +271,27 @@ to an app-supplied AssetManager backend.
 This initial native-asset profile is independent of the scoped
 Surface presentation profile; combined streaming/render sessions and
 arbitrary Java object/AssetManager methods remain unsupported.
+
+### Actual String reference returns
+
+The installed multi-class declaration profile also admits
+`()Ljava/lang/String;` and `(Ljava/lang/String;)Ljava/lang/String;`.
+The guest can construct one bounded current-call local String through
+JNI NewString (UTF-16) or NewStringUTF (modified UTF-8). Both encodings
+are strictly checked, preserving embedded U+0000, surrogate pairs and
+individual UTF-16 code units while refusing malformed/overlong or
+ordinary four-byte UTF-8 encodings. Bounded copy/release APIs apply to
+both input and created Strings; local Class and object identity tokens
+are separate. The native return must be null, the actual still-live
+incoming String token, or the still-live guest-created String token.
+Borrowed characters must be released before return; stale and unrelated
+references fail the session.
+
+The isolated supervisor transfers the actual checked new String's
+UTF-16 and modified UTF-8 representations without logging content.
+HotSpot returns the actual incoming JNI reference for alias or actual
+null, or constructs a new real JVM String with JNI NewString or
+NewStringUTF respectively. The runtime checks both actual JNI
+representations of that new object before returning it to the Java
+caller. This does not provide arbitrary Java objects, global
+guest references, or additional JNI callbacks.

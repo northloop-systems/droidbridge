@@ -10,7 +10,7 @@ MAX_CLASSES = 20000
 DEX_NAME = re.compile(r"classes(?:[2-9]|[1-9][0-9]+)?\.dex\Z")
 RESERVED = ("java/", "javax/", "jdk/", "sun/", "com/sun/", "android/", "ddb/")
 GENERAL_EXTRA = frozenset(("(Ljava/lang/String;)V", "(ILjava/lang/String;J)V", "(II)V",
-                           "(JJ)V", "(JJZ)V", "(Ljava/lang/Object;)V", "([B)V", "([I)V", "()[B", "()[I", "([B)[B", "([I)[I"))
+                           "(JJ)V", "(JJZ)V", "(Ljava/lang/Object;)V", "([B)V", "([I)V", "()[B", "()[I", "([B)[B", "([I)[I", "()Ljava/lang/String;", "(Ljava/lang/String;)Ljava/lang/String;"))
 
 def fail(message):
     raise ValueError(message)

@@ -242,7 +242,7 @@ mod general_guest;
 #[no_mangle]
 pub extern "C" fn ddb_fixture_main(_: i32, _: Handle, _: Handle) -> i32 {
     let mode = decimal();
-    if matches!(mode, Some(4) | Some(5) | Some(6)) { return general_guest::run(mode == Some(5), mode == Some(6)); }
+    if matches!(mode, Some(4) | Some(5) | Some(6) | Some(7)) { return general_guest::run(mode == Some(5), mode == Some(6), mode == Some(7)); }
     #[cfg(authored_interaction)]
     const CALLS: usize = 10;
     #[cfg(not(authored_interaction))]
@@ -253,7 +253,7 @@ pub extern "C" fn ddb_fixture_main(_: i32, _: Handle, _: Handle) -> i32 {
         is_same_object: None, slots25_30: [null_mut(); 6], get_object_class: Some(get_object_class), is_instance_of: None,
         get_method_id: Some(get_method), slots34_35: [null_mut(); 2], call_object_method_a: None,
         slots37_50: [null_mut(); 14], call_int_method_a: Some(call_int),
-        slots52_53: [null_mut(); 2], call_long_method_a: None, slots55_112: [null_mut(); 58], get_static_method_id: None, slots114_118: [null_mut(); 5], call_static_boolean_method_a: None, slots120_163: [null_mut(); 44], get_string_length: None, get_string_chars: None, release_string_chars: None, slot167: null_mut(),
+        slots52_53: [null_mut(); 2], call_long_method_a: None, slots55_112: [null_mut(); 58], get_static_method_id: None, slots114_118: [null_mut(); 5], call_static_boolean_method_a: None, slots120_162: [null_mut(); 43], new_string: None, get_string_length: None, get_string_chars: None, release_string_chars: None, new_string_utf: None,
         get_string_utf_length: None, get_string_utf_chars: None, release_string_utf_chars: None,
         get_array_length: None, slot172: null_mut(), get_object_array_element: None, slots174_175: [null_mut(); 2], new_byte_array: None, slots177_178: [null_mut(); 2], new_int_array: None,
         slots180_199: [null_mut(); 20], get_byte_array_region: None, slots201_202: [null_mut(); 2],

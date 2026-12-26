@@ -4,6 +4,7 @@ use abi::general::{self as g, Plan, MAX_CLASSES, MAX_PLAN_BYTES};
 use std::{cell::RefCell, io::{self, Write}, ptr, sync::atomic::Ordering, thread};
 
 mod arrays;
+mod strings;
 enum Outcome { Scalar(i64), Reference(Handle) }
 
 struct Session {
@@ -158,7 +159,7 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
         let mut array = None;
         if let Some(reference) = reference {
             match method.signature {
-                16 | 17 => if reference.is_null() { packet.kind = g::REF_NULL; } else {
+                16 | 17 | 31 => if reference.is_null() { packet.kind = g::REF_NULL; } else {
                     let Some(data) = string_data(env, reference) else {
                         eprintln!("DDB unsupported JNI String argument: exceeds bounds or actual JNI conversion failed");
                         return None;
@@ -227,6 +228,9 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
         }
         if let Some(values) = array { arrays::write_payload(&mut writer, packet.kind, &values)?; }
         writer.flush().ok()?;
+        if matches!(method.signature, 30 | 31) {
+            return strings::finish(env, method.signature, packet, reference, &mut reader);
+        }
         if g::array_signature(method.signature).is_some() {
             return arrays::finish(env, method.signature, packet, reference, &mut reader);
         }
@@ -334,10 +338,10 @@ unsafe extern "system" fn call_surface<const ID: usize>(env: *mut Env, receiver:
     invoke(env, receiver, ID, [0, 0, 0], Some(surface)) as i32
 }
 
-unsafe extern "system" fn call_new_array<const ID: usize>(env: *mut Env, receiver: Handle) -> Handle {
+unsafe extern "system" fn call_new_reference<const ID: usize>(env: *mut Env, receiver: Handle) -> Handle {
     invoke_ref(env, receiver, ID, None)
 }
-unsafe extern "system" fn call_array_return<const ID: usize>(env: *mut Env, receiver: Handle, array: Handle) -> Handle {
+unsafe extern "system" fn call_reference_return<const ID: usize>(env: *mut Env, receiver: Handle, array: Handle) -> Handle {
     invoke_ref(env, receiver, ID, Some(array))
 }
 
@@ -389,8 +393,8 @@ fn trampoline(signature: usize, id: usize) -> Option<Handle> {
         20 => slots!(call_jjz),
         22 | 29 => slots!(call_surface), // same typed jobject -> jint ABI, distinct admission rules.
         23 | 24 => slots!(call_string), // primitive array and object handle same ABI; true array transport selected by exact descriptor.
-        25 | 26 => slots!(call_new_array),
-        27 | 28 => slots!(call_array_return),
+        25 | 26 | 30 => slots!(call_new_reference),
+        27 | 28 | 31 => slots!(call_reference_return),
         _ => None,
     }
 }

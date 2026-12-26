@@ -1,0 +1,10 @@
+{
+    global:
+        slCreateEngine;
+        SL_IID_ENGINE;
+        SL_IID_PLAY;
+        SL_IID_ANDROIDSIMPLEBUFFERQUEUE;
+        ddb_installed_audio_start;
+        ddb_installed_audio_finish;
+    local: *;
+};

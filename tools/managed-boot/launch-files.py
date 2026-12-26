@@ -6,6 +6,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import struct
 from pathlib import Path
 
 MAX_APK = 128 * 1024 * 1024
@@ -59,7 +60,21 @@ def surface_receipts(stage):
         "classes.txt": root / "classes.txt",
     }
 
-def publish(stage, destination, surface=False):
+def audio_receipt(stage):
+    # Only the private trusted supervisor capture, not app-provided audio.
+    path = Path(stage) / "native-audio.wav"
+    if not path.is_file() or path.is_symlink() or not 44 < path.stat().st_size <= 44 + 512 * 1920:
+        raise ValueError("native WAV receipt absent or out of bounds")
+    data = path.read_bytes()
+    riff, size, wave, fmt, fmt_len, tag, channels, rate, byte_rate, align, bits, marker, pcm_len = struct.unpack_from("<4sI4s4sIHHIIHH4sI", data)
+    if (riff, wave, fmt, fmt_len, tag, channels, rate, byte_rate, align, bits, marker) != (
+            b"RIFF", b"WAVE", b"fmt ", 16, 1, 2, 48000, 192000, 4, 16, b"data"):
+        raise ValueError("unexpected native PCM WAV format")
+    if size != len(data) - 8 or pcm_len != len(data) - 44 or pcm_len % 4:
+        raise ValueError("native PCM WAV length mismatch")
+    return path
+
+def publish(stage, destination, surface=False, audio=False):
     target = Path(destination).absolute()
     # Only the newly owned sibling is ever removed. Rename atomically without
     # clobbering an existing output (even an empty directory or symlink).
@@ -68,6 +83,8 @@ def publish(stage, destination, surface=False):
         receipts = surface_receipts(stage) if surface else {
             name: Path(stage) / name for name in ("frame.ppm", "frame.commands", "classes.txt")
         }
+        if audio:
+            receipts["audio.wav"] = audio_receipt(stage)
         for name, receipt in receipts.items():
             with (temporary / name).open("xb") as out, receipt.open("rb") as src:
                 shutil.copyfileobj(src, out)
@@ -91,6 +108,8 @@ if __name__ == "__main__":
             publish(*args)
         elif operation == "publish-surface":
             publish(*args, surface=True)
+        elif operation == "publish-audio":
+            publish(*args, audio=True)
         else:
             raise ValueError("unknown launch file operation")
     except (OSError, ValueError) as error:

@@ -4,14 +4,14 @@ pub const MAX_CLASSES: usize = 32;
 pub const MAX_METHODS: usize = 128;
 pub const MAX_CALLS: usize = 256;
 pub const MAX_PLAN_BYTES: usize = 32768;
-pub const SIGNATURES: [&[u8]; 30] = [
+pub const SIGNATURES: [&[u8]; 32] = [
     b"()V\0", b"()I\0", b"()J\0", b"()Z\0",
     b"(I)V\0", b"(I)I\0", b"(I)J\0", b"(I)Z\0",
     b"(J)V\0", b"(J)I\0", b"(J)J\0", b"(J)Z\0",
     b"(Z)V\0", b"(Z)I\0", b"(Z)J\0", b"(Z)Z\0",
     b"(Ljava/lang/String;)V\0", b"(ILjava/lang/String;J)V\0",
     b"(II)V\0", b"(JJ)V\0", b"(JJZ)V\0", b"(Ljava/lang/Object;)V\0", b"(Landroid/view/Surface;)I\0",
-    b"([B)V\0", b"([I)V\0", b"()[B\0", b"()[I\0", b"([B)[B\0", b"([I)[I\0", b"(Landroid/content/res/AssetManager;)I\0",
+    b"([B)V\0", b"([I)V\0", b"()[B\0", b"()[I\0", b"([B)[B\0", b"([I)[I\0", b"(Landroid/content/res/AssetManager;)I\0", b"()Ljava/lang/String;\0", b"(Ljava/lang/String;)Ljava/lang/String;\0",
 ];
 
 #[derive(Clone, Copy)]
@@ -142,6 +142,8 @@ impl Call {
             25 | 26 => no_ref && a == 0 && b == 0 && c == 0,
             29 => self.kind == REF_ASSET && self.owner == NO_OWNER && !self.alias
                 && self.utf16 == 0 && self.utf8 == 0 && a == 0 && b == 0 && c == 0,
+            30 => no_ref && a == 0 && b == 0 && c == 0,
+            31 => string && a == 0 && b == 0 && c == 0,
             _ => false,
         }
     }
@@ -208,6 +210,87 @@ pub fn array_value(kind: usize, bytes: &[u8]) -> Option<i32> {
         }
         _ => None,
     }
+}
+
+pub const STRING_NULL: usize = 1;
+pub const STRING_INPUT: usize = 2;
+pub const STRING_NEW_UTF16: usize = 3;
+pub const STRING_NEW_UTF8: usize = 4;
+
+#[derive(Clone, Copy)]
+pub struct StringReceipt {
+    pub kind: usize,
+    pub utf16: usize,
+    pub utf8: usize,
+}
+impl StringReceipt {
+    pub fn parse<'a>(mut fields: impl Iterator<Item=&'a [u8]>) -> Option<Self> {
+        let result = Self { kind: index(fields.next()?)?, utf16: index(fields.next()?)?, utf8: index(fields.next()?)? };
+        fields.next().is_none().then_some(result)
+    }
+    pub fn valid(self, signature: usize, packet: Call) -> bool {
+        if !matches!(signature, 30 | 31) || self.utf16 > MAX_UTF16 || self.utf8 > MAX_UTF8 {
+            return false;
+        }
+        match self.kind {
+            STRING_NULL => self.utf16 == 0 && self.utf8 == 0,
+            STRING_INPUT => signature == 31 && packet.kind == REF_STRING
+                && self.utf16 == packet.utf16 && self.utf8 == packet.utf8,
+            STRING_NEW_UTF16 | STRING_NEW_UTF8 => self.utf8 >= self.utf16 && self.utf8 <= self.utf16 * 3,
+            _ => false,
+        }
+    }
+}
+
+/// JNI modified UTF-8 encodes UTF-16 code units, including unpaired
+/// surrogate halves and U+0000 (C0 80), not Unicode scalar UTF-8.
+pub fn encode_mutf8(units: &[u16], out: &mut [u8]) -> Option<usize> {
+    let mut pos = 0;
+    for &unit in units {
+        let mut bytes = [0u8; 3];
+        let n = match unit {
+            1..=0x7f => { bytes[0] = unit as u8; 1 },
+            0..=0x7ff => { bytes[0] = 0xc0 | (unit >> 6) as u8; bytes[1] = 0x80 | (unit & 63) as u8; 2 },
+            _ => { bytes[0] = 0xe0 | (unit >> 12) as u8; bytes[1] = 0x80 | ((unit >> 6) & 63) as u8;
+                bytes[2] = 0x80 | (unit & 63) as u8; 3 },
+        };
+        out.get_mut(pos..pos+n)?.copy_from_slice(&bytes[..n]);
+        pos += n;
+    }
+    Some(pos)
+}
+
+pub fn decode_mutf8(bytes: &[u8], out: &mut [u16]) -> Option<usize> {
+    let mut pos = 0;
+    let mut count = 0;
+    while pos < bytes.len() {
+        let lead = bytes[pos];
+        let rest = |offset: usize| {
+            let byte = *bytes.get(pos + offset)?;
+            (byte & 0xc0 == 0x80).then_some(u16::from(byte & 63))
+        };
+        let (unit, n) = match lead {
+            1..=0x7f => (u16::from(lead), 1),
+            0xc0 if bytes.get(pos+1) == Some(&0x80) => (0, 2),
+            0xc2..=0xdf => ((u16::from(lead & 31) << 6) | rest(1)?, 2),
+            0xe0..=0xef => {
+                let unit = (u16::from(lead & 15) << 12) | (rest(1)? << 6) | rest(2)?;
+                if unit < 0x800 { return None; }
+                (unit, 3)
+            },
+            _ => return None,
+        };
+        *out.get_mut(count)? = unit;
+        count += 1;
+        pos += n;
+    }
+    Some(count)
+}
+
+pub fn representations_match(units: &[u16], bytes: &[u8]) -> bool {
+    if units.len() > MAX_UTF16 || bytes.len() > MAX_UTF8 { return false; }
+    let mut encoded = [0u8; MAX_UTF8];
+    matches!(encode_mutf8(units, &mut encoded), Some(n) if &encoded[..n] == bytes)
 }
 
 pub fn hex_value(byte: u8) -> Option<u8> {
