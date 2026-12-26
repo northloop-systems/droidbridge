@@ -34,8 +34,12 @@ machine = api("CreateTargetMachine", p, p, s, s, s, i, i, i)(
     target, triple, b"generic", b"", 2, 2, 0
 )
 try:
-    for name in ("probe", "companion", "linux_guest_harness"):
-        source = (root / "src" / f"{name}.ll").read_bytes()
+    sources = [Path(arg) for arg in sys.argv[3:]]
+    if not sources:
+        sources = [root / "src" / f"{name}.ll" for name in ("probe", "companion", "linux_guest_harness")]
+    for file in sources:
+        name = file.stem
+        source = file.read_bytes()
         buffer = api("CreateMemoryBufferWithMemoryRangeCopy", p, s, C.c_size_t, s)(
             source, len(source), name.encode()
         )
