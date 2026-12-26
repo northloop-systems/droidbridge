@@ -31,16 +31,73 @@ fn read(reader: &mut impl BufRead, expected: &str) -> io::Result<()> {
 fn register_native(
     jr: &mut impl BufRead, jw: &mut impl Write,
     gr: &mut impl BufRead, gw: &mut impl Write, with_assets: bool,
-) -> io::Result<()> {
-    read(jr, "JVM_BOOTSTRAP\n")?;
+) -> io::Result<u8> {
+    let mut bootstrap = String::new();
+    (&mut *jr).take(520).read_line(&mut bootstrap)?;
+    let parts: Vec<_> = bootstrap.strip_suffix('\n').unwrap_or("").split(' ').collect();
+    let ["JVM_BOOTSTRAP", class, declarations] = parts.as_slice() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid JNI bootstrap declaration"));
+    };
+    let fields: Vec<_> = declarations.split(',').collect();
+    if !ddb_fixture_jni::valid_class(class.as_bytes()) || fields.len() != ddb_fixture_jni::MAX_RECORDS
+        || fields[0] == "-" || fields.iter().any(|name| *name != "-" &&
+            (!ddb_fixture_jni::valid_identifier(name.as_bytes()) || fields.iter().filter(|other| *other == name).count() != 1)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "unsupported JNI declaration"));
+    }
+    let mut mask = 0u8;
     gw.write_all(if with_assets { b"2\n" } else { b"1\n" })?;
-    read(gr, "GUEST_REGISTER nativeBridge (ILjava/lang/String;)I\n")?;
+    writeln!(gw, "{class}")?;
+    for (slot, name) in fields.iter().enumerate() {
+        writeln!(gw, "{name}")?;
+        if *name != "-" { mask |= 1 << slot; }
+    }
+    read(gr, "GUEST_REGISTER\n").map_err(|_| io::Error::new(
+        io::ErrorKind::InvalidData, "guest JNI registration not accepted",
+    ))?;
     jw.write_all(if with_assets { b"REGISTER_GO_ASSETS\n" } else { b"REGISTER_GO\n" })?;
-    read(jr, "JVM_REGISTERED nativeBridge (ILjava/lang/String;)I\n")?;
+    read(jr, "JVM_REGISTERED\n")?;
     if with_assets { read(jr, "JVM_ASSET_REF_READY\n")?; }
     gw.write_all(b"1\n")?;
     if with_assets { read(gr, "GUEST_ASSET_REF_VERIFIED\n")?; }
-    jw.write_all(b"REGISTER_ACK\n")
+    jw.write_all(b"REGISTER_ACK\n")?;
+    for (slot, name) in fields.iter().enumerate() {
+        if *name != "-" {
+            let sig = ddb_fixture_jni::DESCRIPTORS[slot];
+            eprintln!("DDB admitted JNI binding: {class}.{name} {}", std::str::from_utf8(&sig[..sig.len()-1]).expect("fixed ASCII descriptor"));
+        }
+    }
+    Ok(mask)
+}
+
+/// Route scalar calls by validated descriptor slot until the authored frame
+/// event begins. Actual results from ARM64 are returned unchanged to HotSpot.
+fn scalar_before_event(
+    jr: &mut impl BufRead, jw: &mut impl Write,
+    gr: &mut impl BufRead, gw: &mut impl Write, mask: u8, ticket: i32,
+) -> io::Result<()> {
+    for _ in 0..64 {
+        let mut line = String::new();
+        (&mut *jr).take(80).read_line(&mut line)?;
+        if line == format!("JVM_REQUEST {ticket}\n") { return Ok(()); }
+        let parts: Vec<_> = line.strip_suffix('\n').unwrap_or("").split(' ').collect();
+        let ["JVM_SCALAR", slot, value] = parts.as_slice() else {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid native call"));
+        };
+        let slot = slot.parse::<usize>().ok().filter(|s| (1..ddb_fixture_jni::MAX_RECORDS).contains(s) && mask & (1 << s) != 0);
+        let value = value.parse::<i32>().ok();
+        let (Some(slot), Some(value)) = (slot, value) else {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "unadmitted scalar declaration"));
+        };
+        if slot != 2 && value != 0 { return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected scalar argument")); }
+        writeln!(gw, "S {slot} {value}")?;
+        let mut reply = String::new();
+        (&mut *gr).take(80).read_line(&mut reply)?;
+        let result = reply.strip_suffix('\n').and_then(|line| line.strip_prefix("SCALAR_RESULT "))
+            .and_then(|value| value.parse::<i32>().ok()).filter(|result| slot != 3 || *result == 0)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid scalar result"))?;
+        writeln!(jw, "SCALAR_RETURN {result}")?;
+    }
+    Err(io::Error::new(io::ErrorKind::InvalidData, "scalar call limit exceeded"))
 }
 
 fn native_callbacks(
@@ -120,8 +177,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut gr = BufReader::new(guest.0.stdout.take().ok_or("guest output")?);
     let mut jw = jvm.0.stdin.take().ok_or("JVM input")?;
     let mut gw = guest.0.stdin.take().ok_or("guest input")?;
-    register_native(&mut jr, &mut jw, &mut gr, &mut gw, with_assets)?;
-    read(&mut jr, "JVM_REQUEST 17\n")?;
+    let mask = register_native(&mut jr, &mut jw, &mut gr, &mut gw, with_assets)?;
+    scalar_before_event(&mut jr, &mut jw, &mut gr, &mut gw, mask, 17)?;
     gw.write_all(b"17\n")?;
     native_callbacks(&mut jr, &mut jw, &mut gr, &mut gw, 17)?;
     let graphics_frame = if let Some((command, path, bad_draw)) = graphics_args {

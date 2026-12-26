@@ -9,15 +9,36 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut Vm, _: Handle) -> i32 {
     let Some(table) = abi::table(env) else { return -1; };
     let Some(find) = table.find_class else { return -1; };
     let Some(register) = table.register_natives else { return -1; };
-    let class = find(env, abi::BOOT_CLASS.as_ptr().cast());
+    let class = find(env, concat!(env!("DDB_FIXTURE_CLASS"), "\0").as_ptr().cast());
     if class.is_null() { return -1; }
     let bridge: BridgeFn = native_bridge;
-    let method = NativeMethod {
-        name: abi::BRIDGE_NAME.as_ptr().cast(),
-        signature: abi::BRIDGE_SIG.as_ptr().cast(),
-        function: bridge as Handle,
-    };
-    if register(env, class, &method, 1) == 0 { abi::VERSION } else { -1 }
+    let methods = [
+        NativeMethod { name: concat!(env!("DDB_FIXTURE_METHOD"), "\0").as_ptr().cast(),
+            signature: abi::DESCRIPTORS[0].as_ptr().cast(), function: bridge as Handle },
+        NativeMethod { name: concat!(env!("DDB_FIXTURE_METHOD"), "Read\0").as_ptr().cast(),
+            signature: abi::DESCRIPTORS[1].as_ptr().cast(), function: read_value as abi::NoArgIntFn as Handle },
+        NativeMethod { name: concat!(env!("DDB_FIXTURE_METHOD"), "Transform\0").as_ptr().cast(),
+            signature: abi::DESCRIPTORS[2].as_ptr().cast(), function: transform as abi::IntFn as Handle },
+        NativeMethod { name: concat!(env!("DDB_FIXTURE_METHOD"), "Reset\0").as_ptr().cast(),
+            signature: abi::DESCRIPTORS[3].as_ptr().cast(), function: reset as abi::NoArgVoidFn as Handle },
+    ];
+    if register(env, class, methods.as_ptr(), methods.len() as i32) == 0 { abi::VERSION } else { -1 }
+
+}
+
+// Mutable state exists only within this signed authored fixture and tests
+// the actual ARM64 typed function pointer result, not a fixed host return.
+static VALUE: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(11);
+unsafe extern "system" fn read_value(_: *mut Env, _: Handle) -> i32 {
+    VALUE.load(core::sync::atomic::Ordering::Relaxed)
+}
+unsafe extern "system" fn transform(_: *mut Env, _: Handle, input: i32) -> i32 {
+    let next = input.rotate_left(5) ^ 0x51;
+    VALUE.store(next, core::sync::atomic::Ordering::Relaxed);
+    next
+}
+unsafe extern "system" fn reset(_: *mut Env, _: Handle) {
+    VALUE.store(-17, core::sync::atomic::Ordering::Relaxed);
 }
 
 #[cfg(all(authored_gles, not(authored_interaction)))]
@@ -34,6 +55,11 @@ extern "C" {
 }
 
 
+#[cfg(authored_native_deps)]
+extern "C" {
+    fn ddb_fixture_helper(input: i32, length: i32) -> i32;
+}
+
 /// Called only via the dynamically registered pointer, not a JNI symbol lookup.
 unsafe extern "system" fn native_bridge(env: *mut Env, class: Handle, input: i32, string: Handle) -> i32 {
     if class.is_null() || string.is_null() { return -1; }
@@ -43,6 +69,11 @@ unsafe extern "system" fn native_bridge(env: *mut Env, class: Handle, input: i32
     let (Some(get_class), Some(get_method), Some(call), Some(delete)) = (
         table.get_object_class, table.get_method_id, table.call_int_method_a, table.delete_local_ref,
     ) else { return -8; };
+    // Deliberately exercise stale guest-side tokens on successive calls.
+    // Never transmit a real JVM reference outside the host native frame.
+    static PREVIOUS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    let previous = PREVIOUS.swap(string as usize, core::sync::atomic::Ordering::Relaxed);
+    if previous != 0 && !get_class(env, previous as Handle).is_null() { return -11; }
     let string_class = get_class(env, string);
     if string_class.is_null() { return -9; }
     let method = get_method(
@@ -50,7 +81,14 @@ unsafe extern "system" fn native_bridge(env: *mut Env, class: Handle, input: i32
     );
     let length = if method.is_null() { -1 } else { call(env, string, method, ptr::null()) };
     delete(env, string_class);
+    if !get_method(env, string_class, abi::LENGTH_NAME.as_ptr().cast(), abi::LENGTH_SIG.as_ptr().cast()).is_null() {
+        return -12;
+    }
     if length != 3 + (input & 1) { return -10; }
+    #[cfg(authored_native_deps)]
+    if ddb_fixture_helper(input, length) != input.checked_add(25).unwrap_or(-1) {
+        return -13;
+    }
     #[cfg(all(authored_gles, not(authored_interaction)))]
     if ddb_draw_fixture_triangle() != 0 { return -6; }
     #[cfg(authored_interaction)]

@@ -33,6 +33,26 @@ pub fn fixture_activity(badging: &str) -> io::Result<&'static str> {
     Ok(ACTIVITY)
 }
 
+/// Parse exactly one admitted launcher identity from a pinned badging report.
+pub fn admitted_activity(badging: &str) -> io::Result<(&str, &str)> {
+    if badging.len() > 16 * 1024 { return Err(invalid("badging exceeds budget")); }
+    let package = one_report_field(badging, "package: name='")?;
+    let activity = one_report_field(badging, "launchable-activity: name='")?;
+    fn identifier(s: &str) -> bool {
+        let b = s.as_bytes();
+        !b.is_empty() && b.len() <= 64
+            && (b[0].is_ascii_alphabetic() || matches!(b[0], b'_' | b'$'))
+            && b.iter().all(|&x| x.is_ascii_alphanumeric() || matches!(x, b'_' | b'$'))
+    }
+    if package.len() > 192 || activity.len() > 240 || !package.contains('.')
+        || !package.split('.').all(identifier) || !activity.split('.').all(identifier)
+        || !activity.starts_with(package) || activity.as_bytes().get(package.len()) != Some(&b'.')
+    {
+        return Err(invalid("unsupported package or launcher name"));
+    }
+    Ok((package, activity))
+}
+
 fn rgb(raw: &str) -> io::Result<[u8; 3]> {
     if raw.len() != 6 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(invalid("expected one opaque six-digit RGB color"));

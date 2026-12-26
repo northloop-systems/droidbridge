@@ -41,17 +41,39 @@ unsafe fn equals(c: *const c_char, literal: &[u8]) -> bool {
     true
 }
 
+fn read_name(dst: &mut [u8]) -> Option<usize> {
+    for i in 0..dst.len() {
+        let mut byte = 0;
+        if unsafe { read(0, &mut byte, 1) } != 1 { return None; }
+        if byte == b'\n' { return Some(i); }
+        if byte == 0 || i + 1 == dst.len() { return None; }
+        dst[i] = byte;
+    }
+    None
+}
+
+unsafe fn matches_name(c: *const c_char, name: &[u8]) -> bool {
+    let Some(end) = name.iter().position(|&b| b == 0) else { return false; };
+    equals(c, &name[..=end])
+}
+
 #[repr(C)]
 struct GuestEnv {
     prefix: Env,
-    native: Option<BridgeFn>,
+    native: [Handle; abi::MAX_RECORDS],
     class: u8,
-    string: u8,
-    object_class: u8,
-    length_method: u8,
+    admitted_class: [u8; 241],
+    admitted_methods: [[u8; 65]; abi::MAX_RECORDS],
+    // Dedicated token addresses for each permitted frame call. Old local
+    // witnesses cannot alias a subsequent call's active tokens.
+    strings: [u8; 10],
+    object_classes: [u8; 10],
+    length_methods: [u8; 10],
+    call_index: usize,
     #[cfg(authored_assets)]
     bound_asset: u8,
     class_live: bool,
+    ready: bool,
     active: bool,
     callbacks: u32,
 }
@@ -78,7 +100,7 @@ unsafe extern "system" fn guest_get_version(env: *mut Env) -> i32 {
 
 unsafe extern "system" fn find_class(env: *mut Env, name: *const c_char) -> Handle {
     let state = &mut *env.cast::<GuestEnv>();
-    if state.active || !equals(name, abi::BOOT_CLASS) { return null_mut(); }
+    if state.ready || state.active || !matches_name(name, &state.admitted_class) { return null_mut(); }
     ptr::addr_of_mut!(state.class).cast()
 }
 
@@ -86,54 +108,110 @@ unsafe extern "system" fn register(
     env: *mut Env, class: Handle, methods: *const NativeMethod, count: i32,
 ) -> i32 {
     let state = &mut *env.cast::<GuestEnv>();
-    if state.active || state.native.is_some() || class != ptr::addr_of_mut!(state.class).cast() || count != 1 {
+    if state.active || state.native.iter().any(|p| !p.is_null()) || class != ptr::addr_of_mut!(state.class).cast() {
         return -1;
     }
-    let Some(method) = methods.as_ref() else { return -1; };
-    if method.function.is_null() || !equals(method.name, abi::BRIDGE_NAME)
-        || !equals(method.signature, abi::BRIDGE_SIG)
-        || !emit(b"GUEST_REGISTER nativeBridge (ILjava/lang/String;)I\n") || decimal() != Some(1)
-    {
-        return -1;
+    let expected = state.admitted_methods.iter().filter(|name| name[0] != b'-').count();
+    if methods.is_null() || count != expected as i32 || expected == 0 { return -1; }
+    let mut accepted: [Handle; abi::MAX_RECORDS] = [null_mut(); abi::MAX_RECORDS];
+    for index in 0..expected {
+        let method = &*methods.add(index);
+        let Some(slot) = abi::DESCRIPTORS.iter().position(|sig| equals(method.signature, sig)) else { return -1; };
+        if state.admitted_methods[slot][0] == b'-' || !accepted[slot].is_null()
+            || !matches_name(method.name, &state.admitted_methods[slot]) || method.function.is_null() {
+            return -1;
+        }
+        accepted[slot] = method.function;
     }
-    // This pointer is selected by the admitted guest library, never by the host.
-    state.native = Some(core::mem::transmute::<Handle, BridgeFn>(method.function));
+    if !emit(b"GUEST_REGISTER\n") || decimal() != Some(1) { return -1; }
+    // Commit only after the full declaration set has been validated and acknowledged.
+    state.native = accepted;
     0
 }
 
 unsafe extern "system" fn get_object_class(env: *mut Env, object: Handle) -> Handle {
     let state = &mut *env.cast::<GuestEnv>();
-    if !state.active || state.class_live || object != ptr::addr_of_mut!(state.string).cast()
+    if !state.active || state.class_live || object != ptr::addr_of_mut!(state.strings[state.call_index]).cast()
         || !emit(b"GET_OBJECT_CLASS\n") || decimal() != Some(1)
     { return null_mut(); }
     state.class_live = true;
-    ptr::addr_of_mut!(state.object_class).cast()
+    ptr::addr_of_mut!(state.object_classes[state.call_index]).cast()
 }
 
 unsafe extern "system" fn get_method(
     env: *mut Env, class: Handle, name: *const c_char, signature: *const c_char,
 ) -> Handle {
     let state = &mut *env.cast::<GuestEnv>();
-    if !state.active || !state.class_live || class != ptr::addr_of_mut!(state.object_class).cast()
+    if !state.active || !state.class_live || class != ptr::addr_of_mut!(state.object_classes[state.call_index]).cast()
         || !equals(name, abi::LENGTH_NAME) || !equals(signature, abi::LENGTH_SIG)
         || !emit(b"GET_METHOD_ID length ()I\n") || decimal() != Some(1)
     { return null_mut(); }
-    ptr::addr_of_mut!(state.length_method).cast()
+    ptr::addr_of_mut!(state.length_methods[state.call_index]).cast()
 }
 
 unsafe extern "system" fn call_int(env: *mut Env, object: Handle, method: Handle, args: *const c_void) -> i32 {
     let state = &mut *env.cast::<GuestEnv>();
-    if !state.active || !state.class_live || !args.is_null() || object != ptr::addr_of_mut!(state.string).cast()
-        || method != ptr::addr_of_mut!(state.length_method).cast() || !emit(b"CALL_INT_METHOD_A\n")
+    if !state.active || !state.class_live || !args.is_null() || object != ptr::addr_of_mut!(state.strings[state.call_index]).cast()
+        || method != ptr::addr_of_mut!(state.length_methods[state.call_index]).cast() || !emit(b"CALL_INT_METHOD_A\n")
     { return -1; }
     decimal().unwrap_or(-1)
 }
 
 unsafe extern "system" fn delete_local(env: *mut Env, object: Handle) {
     let state = &mut *env.cast::<GuestEnv>();
-    if state.active && object == ptr::addr_of_mut!(state.object_class).cast() {
+    if state.active && object == ptr::addr_of_mut!(state.object_classes[state.call_index]).cast() {
         state.class_live = false;
     }
+}
+
+fn integer(bytes: &[u8]) -> Option<i32> {
+    core::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+fn emit_scalar(value: i32) -> bool {
+    let mut digits = [0u8; 12];
+    let mut pos = digits.len() - 1;
+    digits[pos] = b'\n';
+    let mut magnitude = value.unsigned_abs();
+    loop {
+        pos -= 1;
+        digits[pos] = b'0' + (magnitude % 10) as u8;
+        magnitude /= 10;
+        if magnitude == 0 { break; }
+    }
+    if value < 0 { pos -= 1; digits[pos] = b'-'; }
+    emit(b"SCALAR_RESULT ") && emit(&digits[pos..])
+}
+
+fn scalar_until_bridge(env: *mut Env) -> Option<i32> {
+    for _ in 0..64 {
+        let mut line = [0u8; 64];
+        let len = read_name(&mut line)?;
+        let line = &line[..len];
+        let Some(rest) = line.strip_prefix(b"S ") else { return integer(line); };
+        let mut parts = rest.split(|&b| b == b' ');
+        let slot = usize::try_from(integer(parts.next()?)?).ok()?;
+        let value = integer(parts.next()?)?;
+        if parts.next().is_some() || !(1..abi::MAX_RECORDS).contains(&slot)
+            || (slot != 2 && value != 0) { return None; }
+        let (function, class) = unsafe {
+            let state = &mut *env.cast::<GuestEnv>();
+            (state.native[slot], ptr::addr_of_mut!(state.class).cast())
+        };
+        if function.is_null() { return None; }
+        // Scalar functions have no string reference. Guest JNI object
+        // operations remain unavailable during these typed calls.
+        let result = unsafe {
+            match slot {
+                1 => core::mem::transmute::<Handle, abi::NoArgIntFn>(function)(env, class),
+                2 => core::mem::transmute::<Handle, abi::IntFn>(function)(env, class, value),
+                3 => { core::mem::transmute::<Handle, abi::NoArgVoidFn>(function)(env, class); 0 },
+                _ => return None,
+            }
+        };
+        if !emit_scalar(result) { return None; }
+    }
+    None
 }
 
 #[no_mangle]
@@ -148,16 +226,18 @@ pub extern "C" fn ddb_fixture_main(_: i32, _: Handle, _: Handle) -> i32 {
         slots24_30: [null_mut(); 7], get_object_class: Some(get_object_class), is_instance_of: None,
         get_method_id: Some(get_method), slots34_35: [null_mut(); 2], call_object_method_a: None,
         slots37_50: [null_mut(); 14], call_int_method_a: Some(call_int),
-        slots52_112: [null_mut(); 61], get_static_method_id: None, slots114_214: [null_mut(); 101],
+        slots52_112: [null_mut(); 61], get_static_method_id: None, slots114_167: [null_mut(); 54],
+        get_string_utf_length: None, get_string_utf_chars: None, release_string_utf_chars: None,
+        slots171_214: [null_mut(); 44],
         register_natives: Some(register), unregister_natives: None, slots217_227: [null_mut(); 11],
         exception_check: None,
     };
     let mut state = GuestEnv {
-        prefix: Env { slots: &functions }, class: 0, string: 0, object_class: 0,
-        length_method: 0,
+        prefix: Env { slots: &functions }, class: 0, admitted_class: [0; 241], admitted_methods: [[0; 65]; abi::MAX_RECORDS], strings: [0; 10], object_classes: [0; 10],
+        length_methods: [0; 10], call_index: 0,
         #[cfg(authored_assets)]
         bound_asset: 0,
-        class_live: false, native: None, active: false, callbacks: 0,
+        class_live: false, ready: false, native: [null_mut(); abi::MAX_RECORDS], active: false, callbacks: 0,
     };
     let env = ptr::addr_of_mut!(state.prefix);
     let invoke = Invoke { unused: [null_mut(); 6], get_env: Some(get_env) };
@@ -169,13 +249,23 @@ pub extern "C" fn ddb_fixture_main(_: i32, _: Handle, _: Handle) -> i32 {
         _ => return 9,
     };
     // Only the authored, signature-verified fixture library from test staging is mounted.
-    let library = unsafe { dlopen(b"/fixture/libddb_fixture_jni.so\0".as_ptr(), 2) };
+    let library = unsafe { dlopen(b"/fixture/libddb_admitted_module.so\0".as_ptr(), 2) };
     if library.is_null() { return 5; }
+    let Some(class_len) = read_name(&mut state.admitted_class) else { return 11; };
+    if !abi::valid_class(&state.admitted_class[..class_len]) { return 11; }
+    for (slot, method) in state.admitted_methods.iter_mut().enumerate() {
+        let Some(len) = read_name(method) else { return 11; };
+        if !(abi::valid_identifier(&method[..len]) || (slot != 0 && &method[..len] == b"-")) {
+            return 11;
+        }
+    }
     let symbol = unsafe { dlsym(library, b"JNI_OnLoad\0".as_ptr()) };
     if symbol.is_null() { return 6; }
     let on_load: OnLoadFn = unsafe { core::mem::transmute(symbol) };
     if unsafe { on_load(ptr::addr_of_mut!(vm.prefix), null_mut()) } != abi::VERSION { return 7; }
-    let Some(method) = state.native else { return 8; };
+    if state.native[0].is_null() { return 8; }
+    state.ready = true;
+    let method: BridgeFn = unsafe { core::mem::transmute(state.native[0]) };
     if asset_mode {
         #[cfg(authored_assets)]
         if !unsafe { probe_bound_asset(library, env, ptr::addr_of_mut!(state.bound_asset).cast()) } {
@@ -185,10 +275,11 @@ pub extern "C" fn ddb_fixture_main(_: i32, _: Handle, _: Handle) -> i32 {
         return 10;
     }
     for index in 0..CALLS {
-        let Some(input) = decimal() else { return 2; };
+        let Some(input) = scalar_until_bridge(env) else { return 2; };
+        state.call_index = index;
         state.active = true;
         let result = unsafe {
-            method(env, ptr::addr_of_mut!(state.class).cast(), input, ptr::addr_of_mut!(state.string).cast())
+            method(env, ptr::addr_of_mut!(state.class).cast(), input, ptr::addr_of_mut!(state.strings[state.call_index]).cast())
         };
         state.active = false;
         if result != 42 || state.class_live || state.callbacks as usize != index + 1 || !emit(b"GUEST_RESULT 42\n") {

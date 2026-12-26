@@ -8,7 +8,7 @@ use std::{
     path::Path,
 };
 use ddb_runtime_session::{Event, Phase, RuntimeSession, Surface, Touch};
-use super::{Peer, asset_pipes::Endpoints, audio_transport::{AudioStream, next_record}, read, spawn, native_callbacks, register_native};
+use super::{Peer, asset_pipes::Endpoints, audio_transport::{AudioStream, next_record}, read, spawn, native_callbacks, register_native, scalar_before_event};
 
 type AnyError = Box<dyn std::error::Error>;
 const INIT: &[u32] = &[1, 2, 3, 4, 5, 6];
@@ -76,9 +76,9 @@ pub(super) fn run(
     let mut session = RuntimeSession::default();
     let mut frames = Vec::with_capacity(4);
 
-    register_native(&mut jvm.reader, &mut jvm.writer, &mut guest.reader, &mut guest.writer, with_assets)?;
+    let mask = register_native(&mut jvm.reader, &mut jvm.writer, &mut guest.reader, &mut guest.writer, with_assets)?;
     for Step { ticket, event, operations } in STEPS {
-        read(&mut jvm.reader, &format!("JVM_REQUEST {ticket}\n"))?;
+        scalar_before_event(&mut jvm.reader, &mut jvm.writer, &mut guest.reader, &mut guest.writer, mask, *ticket)?;
         session.apply(*event).map_err(|e| format!("managed lifecycle transition rejected: {e:?}"))?;
         if *event == Event::Create {
             let surface = Surface { width: 32, height: 24 };
