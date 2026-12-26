@@ -8,10 +8,13 @@ import android.os.Bundle;
 import android.os.Looper;
 import android.view.ContextThemeWrapper;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
 import android.view.MotionEvent;
 
 public class Activity extends ContextThemeWrapper {
-    private View content;
+    private Window window;
     private Application application;
     private Intent intent;
 
@@ -25,6 +28,7 @@ public class Activity extends ContextThemeWrapper {
         application = owner;
         intent = initialIntent;
         attachBaseContext(context);
+        window = new Window(this);
         if (getBaseContext() != context) throw new IllegalStateException("activity did not attach its context");
     }
 
@@ -45,22 +49,43 @@ public class Activity extends ContextThemeWrapper {
         return onTouchEvent(event);
     }
 
-    public void setContentView(View view) {
-        if (view == null || view.getContext() != this) throw new IllegalArgumentException("wrong view context");
-        content = view;
+    public Window getWindow() { return window; }
+    public WindowManager getWindowManager() { return window.getWindowManager(); }
+    @Override public Object getSystemService(String name) {
+        return WINDOW_SERVICE.equals(name) ? getWindowManager() : super.getSystemService(name);
     }
+    public void setContentView(View view) { window.setContentView(view); }
+    public void addContentView(View view, ViewGroup.LayoutParams params) { window.addContentView(view, params); }
 
     public final String ddbBootOnce() {
         requireMainThread();
-        launch();
-        String frame = finishCanvas();
-        finish();
-        return frame;
+        return drive(false);
     }
 
     public final String ddbDriveInteraction() {
         requireMainThread();
+        return drive(true);
+    }
+
+    private String drive(boolean interactive) {
         launch();
+        try {
+            window.ddbShow();
+            if (interactive) interact();
+            return finishCanvas();
+        } finally {
+            running = false;
+            try {
+                onPause();
+                onStop();
+            } finally {
+                window.ddbHide();
+            }
+            onDestroy();
+        }
+    }
+
+    private void interact() {
         if (!dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 8, 12))
             || !dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 24, 9))
             || !dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 24, 9))) {
@@ -74,13 +99,8 @@ public class Activity extends ContextThemeWrapper {
         System.err.println("DDB Activity refused input while paused");
         running = true;
         onResume();
-        Configuration config = new Configuration();
-        config.screenWidthDp = 40;
-        config.screenHeightDp = 30;
-        onConfigurationChanged(config);
-        String frame = finishCanvas();
-        finish();
-        return frame;
+        window.ddbResize(40, 30);
+        onConfigurationChanged(getResources().getConfiguration());
     }
 
     private static void requireMainThread() {
@@ -97,15 +117,9 @@ public class Activity extends ContextThemeWrapper {
         onResume();
     }
 
-    private void finish() {
-        running = false;
-        onPause();
-        onStop();
-        onDestroy();
-    }
-
     private String finishCanvas() {
-        if (content == null) throw new IllegalStateException("fixture Activity did not set a view");
+        ViewGroup content = (ViewGroup) window.getDecorView();
+        if (content.getChildCount() == 0) throw new IllegalStateException("fixture Activity did not set a view");
         Canvas frame = new Canvas();
         content.draw(frame);
         return frame.ddbFinish();

@@ -1,11 +1,40 @@
 package android.content.res;
 
+import android.util.DisplayMetrics;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 
 /** Immutable snapshot of admitted scalar resources for the package's default configuration. */
 public class Resources {
+    private int width = 32, height = 24;
+
+    public void ddbResize(int w, int h) {
+        if (w < 1 || h < 1 || w > 128 || h > 128) throw new IllegalArgumentException("display bounds");
+        width = w;
+        height = h;
+    }
+
+    public DisplayMetrics getDisplayMetrics() {
+        DisplayMetrics metrics = new DisplayMetrics();
+        metrics.widthPixels = width;
+        metrics.heightPixels = height;
+        metrics.densityDpi = DisplayMetrics.DENSITY_DEFAULT;
+        metrics.xdpi = metrics.ydpi = metrics.densityDpi;
+        metrics.density = metrics.scaledDensity = 1f;
+        return metrics;
+    }
+
+    public Configuration getConfiguration() {
+        Configuration config = new Configuration();
+        config.densityDpi = DisplayMetrics.DENSITY_DEFAULT;
+        config.screenWidthDp = width;
+        config.screenHeightDp = height;
+        config.smallestScreenWidthDp = Math.min(width, height);
+        config.orientation = width > height ? Configuration.ORIENTATION_LANDSCAPE : Configuration.ORIENTATION_PORTRAIT;
+        return config;
+    }
+
     private final String packageName;
     private final Map<Integer, Entry> entries;
     private final Map<String, Integer> names;
