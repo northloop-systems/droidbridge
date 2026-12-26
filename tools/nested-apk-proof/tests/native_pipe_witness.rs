@@ -31,7 +31,9 @@ fn main() {
     assert!(unsafe { AAssetManager_openDir(manager, std::ptr::null()) }.is_null());
     let root = open_dir(b"\0");
     assert_eq!(next(root).as_deref(), Some(b"base.txt".as_slice()));
-    assert_eq!(next(root).as_deref(), Some(b"split".as_slice()));
+    assert_eq!(next(root), None);
+    AAssetDir_rewind(root);
+    assert_eq!(next(root).as_deref(), Some(b"base.txt".as_slice()));
     assert_eq!(next(root), None);
     unsafe { AAssetDir_close(root) };
     let split = open_dir(b"split\0");

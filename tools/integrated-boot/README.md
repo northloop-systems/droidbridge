@@ -47,8 +47,10 @@ no external APK input and never binds a user's library or home directory.
    Activity frame.
 4. The Activity opens the split-only sentinel and the base palette through the
    same adapter-backed AssetManager, then draws only after JNI succeeds.
-   Java and the signed ARM64 module each require the root child `fixture`
-   and its ordered children `palette.rgb` (base) and `signed-split.txt` (split).
+   Java requires the root child `fixture` and its ordered children `palette.rgb`
+   (base) and `signed-split.txt` (split). The signed ARM64 directory cursor
+   returns EOF at the root (no direct regular files) and the two ordered
+   file names in `fixture`.
    The module also checks independent cursors, EOF, rewind, mixed handle
    exhaustion, wrong-kind calls and stale tokens after slot reuse.
    A separately brokered base-only control must be refused before frame output;

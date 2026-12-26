@@ -110,7 +110,10 @@ u32 length and returns u32 count followed by that many bytes; count zero is
 EOF or a zero-length read. Close sends u32 handle and returns byte 1. List
 returns u32 child count (all ones = missing) and length-prefixed child names.
 Directory open (5) takes the same path as list, including the empty root,
-and returns a u32 cursor ID (zero for missing or a file). Next (6), rewind
+and returns a u32 cursor ID (zero for missing or a file). Unlike Java list (4),
+the native cursor emits only direct regular file basenames; a directory with no
+direct files yields EOF, including after rewind. Both views retain the
+verified catalog’s deterministic order. Next (6), rewind
 (7) and directory close (8) take that ID on the originating pipe. Next returns
 one u16-length UTF-8 immediate child in Java list order, with zero length
 at EOF until rewind. Rewind and close acknowledge with byte 1. Cursors

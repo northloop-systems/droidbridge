@@ -101,11 +101,13 @@ pub unsafe extern "C" fn ddb_verify_fixture_assets(
     (calls.close)(dir);
     (calls.close_dir)(file);
     let first = (calls.next)(dir);
-    if !named((calls.next)(root), b"fixture") || !(calls.next)(root).is_null()
+    if !(calls.next)(root).is_null() || !(calls.next)(root).is_null()
         || !named(first, b"palette.rgb")
         || !named((calls.next)(other), b"palette.rgb")
         || !named((calls.next)(dir), b"signed-split.txt")
         || !(calls.next)(dir).is_null() || !(calls.next)(dir).is_null() { return -7; }
+    (calls.rewind)(root);
+    if !(calls.next)(root).is_null() { return -8; }
     (calls.rewind)(dir);
     if !named((calls.next)(dir), b"palette.rgb") { return -8; }
     (calls.close_dir)(dir);

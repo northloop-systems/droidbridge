@@ -47,13 +47,22 @@ public final class SignedAssetService implements AutoCloseable {
 
     private record Route(VerifyNestedApk.Bridge bridge, VerifyNestedApk.Bridge.Profile profile) {}
     private record Opened(Route route, VerifyNestedApk.Asset asset) {}
-    private static final class Directory {
+    private final class Directory {
         final NavigableSet<String> names;
+        final String prefix;
         java.util.Iterator<String> cursor;
 
-        Directory(NavigableSet<String> names) {
+        Directory(String path, NavigableSet<String> names) {
             this.names = names;
-            cursor = names.iterator();
+            prefix = path.isEmpty() ? "" : path + "/";
+            rewind();
+        }
+
+        void rewind() {
+            // Native AAssetDir enumerates direct regular files only. The
+            // shared immutable catalog retains directory children for Java
+            // AssetManager.list; verify native children using its file routes.
+            cursor = names.stream().filter(name -> files.containsKey(prefix + name)).iterator();
         }
     }
 
@@ -286,11 +295,12 @@ public final class SignedAssetService implements AutoCloseable {
                         }
                     }
                     case 5 -> {
-                        var names = directories.get(readPath(in, true));
+                        String path = readPath(in, true);
+                        var names = directories.get(path);
                         if (names == null) out.writeInt(0);
                         else {
                             int id = directoryId();
-                            Directory directory = new Directory(names);
+                            Directory directory = new Directory(path, names);
                             if (!handles.tryAcquire()) throw new IOException("asset handle bound");
                             cursors.put(id, directory);
                             out.writeInt(id);
@@ -308,7 +318,7 @@ public final class SignedAssetService implements AutoCloseable {
                                 out.write(name);
                             }
                         } else {
-                            if (op == 7) directory.cursor = directory.names.iterator();
+                            if (op == 7) directory.rewind();
                             else {
                                 cursors.remove(id);
                                 handles.release();
