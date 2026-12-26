@@ -220,6 +220,10 @@ unsafe fn probe_bound_asset(library: Handle, env: *mut Env, token: Handle) -> bo
         open: AAssetManager_open,
         read: AAsset_read,
         close: AAsset_close,
+        open_dir: ddb_asset_abi::AAssetManager_openDir,
+        next: ddb_asset_abi::AAssetDir_getNextFileName,
+        rewind: ddb_asset_abi::AAssetDir_rewind,
+        close_dir: ddb_asset_abi::AAssetDir_close,
     };
     let success = verify(env, token, &calls) == 0;
     let closed = ddb_detach_inherited_asset_service(manager) == 0;

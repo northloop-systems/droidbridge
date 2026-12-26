@@ -47,6 +47,21 @@ public final class SignedAssetService implements AutoCloseable {
 
     private record Route(VerifyNestedApk.Bridge bridge, VerifyNestedApk.Bridge.Profile profile) {}
     private record Opened(Route route, VerifyNestedApk.Asset asset) {}
+    private static final class Directory {
+        final NavigableSet<String> names;
+        java.util.Iterator<String> cursor;
+
+        Directory(NavigableSet<String> names) {
+            this.names = names;
+            cursor = names.iterator();
+        }
+    }
+
+    // Disjoint from session-local file ids, even across simultaneous pipes.
+    // MAX_REQUESTS bounds both counters well below overflow.
+    private int nextDirectory = 1 << 30;
+    private synchronized int directoryId() { return nextDirectory++; }
+
     private final List<VerifyNestedApk.Bridge> readers;
     private final Map<String, Route> files = new HashMap<>();
     private final Map<String, NavigableSet<String>> directories = new HashMap<>();
@@ -198,6 +213,7 @@ public final class SignedAssetService implements AutoCloseable {
 
     private void session(DataInputStream in, DataOutputStream out, boolean requireEnd) throws IOException {
         Map<Integer, Opened> opened = new HashMap<>();
+        Map<Integer, Directory> cursors = new HashMap<>();
         int next = 1;
         try {
             out.write(MAGIC);
@@ -209,7 +225,7 @@ public final class SignedAssetService implements AutoCloseable {
                 used = true;
                 switch (op) {
                     case 0 -> {
-                        if (!release(opened)) throw new IOException("failed to revoke signed asset session");
+                        if (!release(opened, cursors)) throw new IOException("failed to revoke signed asset session");
                         out.writeByte(1);
                         out.flush();
                         return;
@@ -269,17 +285,50 @@ public final class SignedAssetService implements AutoCloseable {
                             }
                         }
                     }
+                    case 5 -> {
+                        var names = directories.get(readPath(in, true));
+                        if (names == null) out.writeInt(0);
+                        else {
+                            int id = directoryId();
+                            Directory directory = new Directory(names);
+                            if (!handles.tryAcquire()) throw new IOException("asset handle bound");
+                            cursors.put(id, directory);
+                            out.writeInt(id);
+                        }
+                    }
+                    case 6, 7, 8 -> {
+                        int id = in.readInt();
+                        Directory directory = cursors.get(id);
+                        if (directory == null) throw new IOException("unknown local directory handle");
+                        if (op == 6) {
+                            if (!directory.cursor.hasNext()) out.writeShort(0);
+                            else {
+                                byte[] name = directory.cursor.next().getBytes(StandardCharsets.UTF_8);
+                                out.writeShort(name.length);
+                                out.write(name);
+                            }
+                        } else {
+                            if (op == 7) directory.cursor = directory.names.iterator();
+                            else {
+                                cursors.remove(id);
+                                handles.release();
+                            }
+                            out.writeByte(1);
+                        }
+                    }
                     default -> throw new IOException("unknown asset opcode");
                 }
                 out.flush();
             }
             if (requireEnd && used) throw new IOException("used signed asset IPC ended without revocation");
         } finally {
-            release(opened);
+            release(opened, cursors);
         }
     }
 
-    private boolean release(Map<Integer, Opened> opened) {
+    private boolean release(Map<Integer, Opened> opened, Map<Integer, Directory> cursors) {
+        handles.release(cursors.size());
+        cursors.clear();
         boolean clean = true;
         for (Opened value : opened.values()) {
             try { value.route.bridge.close(value.asset); } catch (IOException failure) { clean = false; }

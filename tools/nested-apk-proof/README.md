@@ -109,6 +109,15 @@ and u64 byte length for a nonzero handle. Read sends u32 handle, u64 offset,
 u32 length and returns u32 count followed by that many bytes; count zero is
 EOF or a zero-length read. Close sends u32 handle and returns byte 1. List
 returns u32 child count (all ones = missing) and length-prefixed child names.
+Directory open (5) takes the same path as list, including the empty root,
+and returns a u32 cursor ID (zero for missing or a file). Next (6), rewind
+(7) and directory close (8) take that ID on the originating pipe. Next returns
+one u16-length UTF-8 immediate child in Java list order, with zero length
+at EOF until rewind. Rewind and close acknowledge with byte 1. Cursors
+share the four file permits and iterate the admitted catalog without copying
+a listing. The inherited AAsset ABI keeps a separate NUL-terminated name
+per slot, valid until the next operation on that directory or detach.
+The original file-only callback ABI remains unchanged.
 End session revokes outstanding handles before ACK byte 1. The other peer
 never inherits them. An untouched optional peer may close by EOF; a used peer
 must explicitly end/ack, even though opening Linux proc descriptors in the

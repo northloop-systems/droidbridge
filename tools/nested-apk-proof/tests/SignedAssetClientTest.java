@@ -15,6 +15,7 @@ public final class SignedAssetClientTest {
         try (AssetBackend backend = PipeAssetBackend.connectInherited();
              AssetManager manager = new AssetManager(backend)) {
             check(Arrays.equals(manager.list(""), new String[]{"base.txt", "split"}));
+            check(Arrays.equals(manager.list("split"), new String[]{"bulk.bin", "only.txt"}));
             try (var in = manager.open("split/only.txt")) {
                 check(Arrays.equals(in.readAllBytes(), new byte[]{76, 68, 68, 66, 33}));
             }

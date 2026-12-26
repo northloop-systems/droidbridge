@@ -46,6 +46,17 @@ public final class SignedAssetWireTest {
         return input;
     }
 
+    private static void reject(SignedAssetService service, ByteArrayOutputStream request, String reason)
+            throws IOException {
+        try {
+            exchange(service, request.toByteArray()).close();
+            throw new AssertionError("accepted " + reason);
+        } catch (IOException expected) {
+            check(expected.getMessage().contains(reason));
+        }
+        request.reset();
+    }
+
     public static void main(String[] args) throws Exception {
         try (var service = SignedAssetService.admit(args[0], Path.of(args[1]), args[2], args[3],
                 Arrays.asList(args).subList(5, args.length))) {
@@ -79,6 +90,30 @@ public final class SignedAssetWireTest {
                 check(reply.readInt() == 0 && reply.readUnsignedByte() == 1 && reply.read() == -1);
             }
 
+            request.reset();
+            path(out, 5, "split");
+            int stale;
+            try (var reply = exchange(service, request.toByteArray())) {
+                stale = reply.readInt();
+                check(stale != 0);
+            }
+            request.reset();
+            for (int op : new int[]{6, 7, 8}) {
+                path(out, 5, "split");
+                out.writeByte(op);
+                out.writeInt(stale);
+                reject(service, request, "unknown local directory handle");
+            }
+            path(out, 1, "base.txt");
+            out.writeByte(6);
+            out.writeInt(1);
+            reject(service, request, "unknown local directory handle");
+            path(out, 5, "../split");
+            reject(service, request, "bad relative asset path");
+            path(out, 1, "base.txt");
+            for (int i = 0; i < 4; i++) path(out, 5, "");
+            reject(service, request, "asset handle bound");
+            // All permits must be returned even after protocol errors.
             for (int loop = 0; loop < 2; loop++) {
                 request.reset();
                 for (int i = 0; i < 4; i++) path(out, 1, "base.txt");
