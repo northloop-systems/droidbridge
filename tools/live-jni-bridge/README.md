@@ -71,3 +71,32 @@ Additional freshly signed Bionic raster refusal controls:
 `DDB_AUTHORED_FIXTURE_FAULT=wrong-secondary` (only secondary name differs),
 `missing-declaration` (subset of methods), and `duplicate-descriptor`
 (ambiguous declaration). They must refuse before publishing a frame.
+
+## Direct installed native scalar mode
+
+The runtime-only builder `build-installed-native.sh` compiles the trusted
+host bridge, supervisor and ARM64/Bionic harness with pinned tools. It does
+not build or modify any app module. The independently signed developer
+APK's admitted native library is staged separately by the launcher's
+identity/ELF graph verifier, not by this script.
+
+The direct mode accepts a nonempty set of distinct static scalar native
+declarations on the admitted launcher Activity: `()I`, `(I)I`, `()V`.
+It has no required frame-entry method and does not impose the authored
+fixture lifecycle tickets or native return values. Bounds are one method
+per supported descriptor, one registration batch, and at most 128 native
+calls; at least one real call must complete. The actual guest JNI_OnLoad
+must finish successfully before registration is acknowledged. The native
+module is mapped in the existing isolated ARM64/Bionic process, which
+exits before the supervisor allows the trusted JVM to return its bounded
+managed Canvas commands. An invalid declaration, failed registration,
+guest load/invocation failure, unexpected protocol data, or unclean
+termination refuses output.
+
+Installed scalar mode exposes no native asset pipe, Java object pointers,
+arbitrary JNI method lookup, thread attachment, native presentation,
+System.loadLibrary/class-initializer support, or general Android service
+compatibility. Guest GetVersion reports the version negotiated by this
+bounded guest interface. The active host/guest scalar transport is
+synchronous; it does not pretend unimplemented JNI operations work.
+A signed developer module must explicitly fit the stated ABI contract.

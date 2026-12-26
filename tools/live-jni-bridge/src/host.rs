@@ -1,4 +1,4 @@
-use std::{ffi::CString, cell::Cell, io::{self, BufRead, Read, Write}, ptr, sync::OnceLock, thread::{self, ThreadId}};
+use std::{ffi::CString, cell::Cell, io::{self, BufRead, Read, Write}, ptr, sync::{OnceLock, atomic::{AtomicBool, Ordering}}, thread::{self, ThreadId}};
 use ddb_fixture_jni::{self as abi, Env, Handle, Native, NativeMethod};
 
 fn read_line(reader: &mut impl BufRead) -> io::Result<String> {
@@ -100,7 +100,7 @@ fn scalar(slot: usize, value: i32) -> i32 {
 }
 
 fn scalar_checked(class: Handle, slot: usize, value: i32) -> i32 {
-    if class.is_null() || BOOT_OWNER.get() != Some(&thread::current().id()) {
+    if class.is_null() || FINISHED.load(Ordering::Acquire) || BOOT_OWNER.get() != Some(&thread::current().id()) {
         std::process::abort();
     }
     enter(|| scalar(slot, value)).unwrap_or_else(|| std::process::abort())
@@ -116,6 +116,8 @@ unsafe extern "system" fn noarg_void(_: *mut Env, class: Handle) {
     if scalar_checked(class, 3, 0) != 0 { std::process::abort(); }
 }
 
+static INSTALLED_MODE: OnceLock<bool> = OnceLock::new();
+static FINISHED: AtomicBool = AtomicBool::new(false);
 static BOOT_OWNER: OnceLock<ThreadId> = OnceLock::new();
 thread_local! { static JNI_ACTIVE: Cell<bool> = const { Cell::new(false) }; }
 
@@ -179,7 +181,8 @@ unsafe fn register(env: *mut Env, activity: Handle, name: Handle, native_name: H
     let class_name = jni_name(env, table, name, 240)?;
     let declaration_names = jni_name(env, table, native_name, 259)?;
     let fields: Vec<_> = declaration_names.to_str().ok()?.split(',').collect();
-    if fields.len() != abi::MAX_RECORDS || fields[0] == "-" { return None; }
+    if fields.len() != abi::MAX_RECORDS || fields.iter().all(|&name| name == "-") { return None; }
+    let installed = fields[0] == "-";
     let mut names = Vec::with_capacity(abi::MAX_RECORDS);
     for &name in &fields {
         if name == "-" { names.push(None); continue; }
@@ -233,7 +236,9 @@ unsafe fn register(env: *mut Env, activity: Handle, name: Handle, native_name: H
         unregister(env, class.reference);
     }
     drop(asset_ref);
-    acknowledged
+    acknowledged?;
+    INSTALLED_MODE.set(installed).ok()?;
+    Some(())
 }
 
 /// The conventionally linked instance bootstrap is called inside the admitted
@@ -246,5 +251,24 @@ pub unsafe extern "system" fn Java_ddb_runtime_NativeBootstrap_bind(
     u8::from(enter(|| {
         BOOT_OWNER.set(thread::current().id()).ok()?;
         register(env, activity, class_name, method_name)
+    }).flatten().is_some())
+}
+
+
+/// Trusted InstalledLauncher calls this after the admitted Activity completes.
+/// The supervisor must first confirm the actual ARM64 process ended cleanly.
+#[no_mangle]
+pub unsafe extern "system" fn Java_ddb_runtime_NativeBootstrap_completeInstalled(
+    env: *mut Env, _class: Handle,
+) -> u8 {
+    u8::from(enter(|| {
+        if BOOT_OWNER.get() != Some(&thread::current().id()) || INSTALLED_MODE.get() != Some(&true)
+            || FINISHED.swap(true, Ordering::AcqRel) || !no_exception(abi::table(env)?, env) {
+            return None;
+        }
+        let mut reader = io::stdin().lock();
+        let mut writer = io::stdout().lock();
+        request(&mut writer, "JVM_DONE").ok()?;
+        (read_line(&mut reader).ok()?.as_str() == "INSTALLED_ACK").then_some(())
     }).flatten().is_some())
 }
