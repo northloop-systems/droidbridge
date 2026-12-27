@@ -12,12 +12,35 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.MotionEvent;
+import java.util.ArrayList;
+import java.util.Objects;
+import java.util.function.Consumer;
 
 public class Activity extends ContextThemeWrapper {
     private Window window;
     private Application application;
     private Intent intent;
     private FragmentManager fragments;
+    // Per-instance registrations are available even before Activity attachment.
+    private final ArrayList<Application.ActivityLifecycleCallbacks> lifecycleCallbacks = new ArrayList<>();
+
+    public void registerActivityLifecycleCallbacks(Application.ActivityLifecycleCallbacks callback) {
+        synchronized (lifecycleCallbacks) { lifecycleCallbacks.add(Objects.requireNonNull(callback, "callback")); }
+    }
+    public void unregisterActivityLifecycleCallbacks(Application.ActivityLifecycleCallbacks callback) {
+        synchronized (lifecycleCallbacks) { lifecycleCallbacks.remove(Objects.requireNonNull(callback, "callback")); }
+    }
+
+    private enum LifecycleOrder {
+        ENTER_BEFORE(true, false), ENTER_AFTER(false, false),
+        EXIT_BEFORE(true, true), EXIT_AFTER(false, true);
+        final boolean applicationFirst;
+        final boolean reverse;
+        LifecycleOrder(boolean applicationFirst, boolean reverse) {
+            this.applicationFirst = applicationFirst;
+            this.reverse = reverse;
+        }
+    }
 
     public FragmentManager getFragmentManager() {
         requireMainThread();
@@ -40,17 +63,17 @@ public class Activity extends ContextThemeWrapper {
         if (getBaseContext() != context) throw new IllegalStateException("activity did not attach its context");
     }
 
-    protected void onCreate(Bundle state) { lifecycle(callback -> callback.onActivityCreated(this, state)); }
-    protected void onStart() { lifecycle(callback -> callback.onActivityStarted(this)); }
-    protected void onResume() { lifecycle(callback -> callback.onActivityResumed(this)); }
-    protected void onPause() { lifecycle(callback -> callback.onActivityPaused(this)); }
-    protected void onStop() { lifecycle(callback -> callback.onActivityStopped(this)); }
-    protected void onDestroy() { lifecycle(callback -> callback.onActivityDestroyed(this)); }
+    protected void onCreate(Bundle state) { lifecycle(LifecycleOrder.ENTER_BEFORE, callback -> callback.onActivityCreated(this, state)); }
+    protected void onStart() { lifecycle(LifecycleOrder.ENTER_BEFORE, callback -> callback.onActivityStarted(this)); }
+    protected void onResume() { lifecycle(LifecycleOrder.ENTER_BEFORE, callback -> callback.onActivityResumed(this)); }
+    protected void onPause() { lifecycle(LifecycleOrder.EXIT_AFTER, callback -> callback.onActivityPaused(this)); }
+    protected void onStop() { lifecycle(LifecycleOrder.EXIT_AFTER, callback -> callback.onActivityStopped(this)); }
+    protected void onDestroy() { lifecycle(LifecycleOrder.EXIT_AFTER, callback -> callback.onActivityDestroyed(this)); }
     protected void onPostResume() { }
     // The bounded cold-launch driver does not save/recreate instance state.
     protected void onSaveInstanceState(Bundle state) {
         if (state == null) throw new NullPointerException("state");
-        lifecycle(callback -> callback.onActivitySaveInstanceState(this, state));
+        lifecycle(LifecycleOrder.EXIT_AFTER, callback -> callback.onActivitySaveInstanceState(this, state));
     }
     public void onConfigurationChanged(Configuration configuration) { }
     public boolean onTouchEvent(MotionEvent event) { return false; }
@@ -125,49 +148,59 @@ public class Activity extends ContextThemeWrapper {
     private void launch() {
         if (application == null || launchAttempted) throw new IllegalStateException("Activity is not available to launch");
         launchAttempted = true;
-        lifecycle(callback -> callback.onActivityPreCreated(this, null));
+        lifecycle(LifecycleOrder.ENTER_BEFORE, callback -> callback.onActivityPreCreated(this, null));
         fragments.advance(1);
         onCreate(null);
         fragments.advance(2);
-        lifecycle(callback -> callback.onActivityPostCreated(this, null));
-        lifecycle(callback -> callback.onActivityPreStarted(this));
+        lifecycle(LifecycleOrder.ENTER_AFTER, callback -> callback.onActivityPostCreated(this, null));
+        lifecycle(LifecycleOrder.ENTER_BEFORE, callback -> callback.onActivityPreStarted(this));
         onStart();
         fragments.advance(3);
-        lifecycle(callback -> callback.onActivityPostStarted(this));
+        lifecycle(LifecycleOrder.ENTER_AFTER, callback -> callback.onActivityPostStarted(this));
         running = true;
         performResume();
     }
 
-    private void lifecycle(java.util.function.Consumer<Application.ActivityLifecycleCallbacks> event) {
+    private void lifecycle(LifecycleOrder order, Consumer<Application.ActivityLifecycleCallbacks> event) {
         requireMainThread();
         if (application == null) throw new IllegalStateException("activity not attached");
-        application.dispatchLifecycle(event);
+        // Snapshot each scope immediately before dispatching it. An application callback
+        // can register an Activity callback in the same application-first event (and vice versa).
+        if (order.applicationFirst) application.dispatchLifecycle(event);
+        Application.ActivityLifecycleCallbacks[] snapshot;
+        synchronized (lifecycleCallbacks) {
+            snapshot = lifecycleCallbacks.toArray(new Application.ActivityLifecycleCallbacks[0]);
+        }
+        for (int i = 0; i < snapshot.length; i++) {
+            event.accept(snapshot[order.reverse ? snapshot.length - i - 1 : i]);
+        }
+        if (!order.applicationFirst) application.dispatchLifecycle(event);
     }
 
     private void performResume() {
-        lifecycle(callback -> callback.onActivityPreResumed(this));
+        lifecycle(LifecycleOrder.ENTER_BEFORE, callback -> callback.onActivityPreResumed(this));
         onResume();
         fragments.advance(4);
         onPostResume();
-        lifecycle(callback -> callback.onActivityPostResumed(this));
+        lifecycle(LifecycleOrder.ENTER_AFTER, callback -> callback.onActivityPostResumed(this));
     }
     private void performPause() {
-        lifecycle(callback -> callback.onActivityPrePaused(this));
+        lifecycle(LifecycleOrder.EXIT_BEFORE, callback -> callback.onActivityPrePaused(this));
         fragments.advance(3);
         onPause();
-        lifecycle(callback -> callback.onActivityPostPaused(this));
+        lifecycle(LifecycleOrder.EXIT_AFTER, callback -> callback.onActivityPostPaused(this));
     }
     private void performStop() {
-        lifecycle(callback -> callback.onActivityPreStopped(this));
+        lifecycle(LifecycleOrder.EXIT_BEFORE, callback -> callback.onActivityPreStopped(this));
         fragments.advance(2);
         onStop();
-        lifecycle(callback -> callback.onActivityPostStopped(this));
+        lifecycle(LifecycleOrder.EXIT_AFTER, callback -> callback.onActivityPostStopped(this));
     }
     private void performDestroy() {
-        lifecycle(callback -> callback.onActivityPreDestroyed(this));
+        lifecycle(LifecycleOrder.EXIT_BEFORE, callback -> callback.onActivityPreDestroyed(this));
         fragments.advance(0);
         onDestroy();
-        lifecycle(callback -> callback.onActivityPostDestroyed(this));
+        lifecycle(LifecycleOrder.EXIT_AFTER, callback -> callback.onActivityPostDestroyed(this));
     }
 
     private String finishCanvas() {
