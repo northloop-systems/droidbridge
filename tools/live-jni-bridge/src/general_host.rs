@@ -4,6 +4,7 @@ use abi::general::{self as g, Plan, MAX_CLASSES, MAX_PLAN_BYTES};
 use std::{cell::RefCell, io::{self, Write}, ptr, sync::atomic::Ordering, thread};
 
 mod arrays;
+mod object_arrays;
 mod strings;
 mod threads;
 mod callbacks;
@@ -190,6 +191,7 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
             }
         } else if count != 0 { return None; }
         let mut array = None;
+        let mut object_array = None;
         if let Some(reference) = reference {
             match method.signature {
                 16 | 17 | 31 | 32 | 33 | 34 => if reference.is_null() { packet.kind = g::REF_NULL; } else {
@@ -218,6 +220,19 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
                     packet.owner = owner;
                     packet.kind = g::REF_OBJECT;
                     packet.alias = !method.is_static && same(env, receiver, reference) != 0;
+                },
+                g::OBJECT_ARRAY_VOID | g::OBJECT_ARRAY_BOOL => {
+                    if reference.is_null() { packet.kind = g::REF_NULL; }
+                    else {
+                        let Some(ids) = object_arrays::input(env, receiver, session, &method, reference) else {
+                            eprintln!("DDB unsupported JNI object array: exact type, element identity or length refused");
+                            return None;
+                        };
+                        packet.kind = g::REF_OBJECT_ARRAY;
+                        packet.owner = method.reference_class;
+                        packet.args[0] = ids.len() as i64;
+                        object_array = Some(ids);
+                    }
                 },
                 23 | 24 | 27 | 28 => {
                     if reference.is_null() { packet.kind = g::REF_NULL; }
@@ -307,6 +322,10 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
                 for byte in bytes { write!(writer, "{byte:02x}").ok()?; }
                 writer.write_all(b"\n").ok()?;
             }
+        }
+        if let Some(ids) = object_array {
+            for id in ids { write!(writer, "{id:02x}").ok()?; }
+            writer.write_all(b"\n").ok()?;
         }
         if let Some(values) = array { arrays::write_payload(&mut writer, packet.kind, &values)?; }
         writer.flush().ok()?;
@@ -469,6 +488,21 @@ multi_trampoline!(call_app_refs_2_bool, u8, a, b);
 multi_trampoline!(call_app_refs_3_void, (), a, b, c);
 multi_trampoline!(call_app_refs_3_bool, u8, a, b, c);
 
+fn object_array_thread() {
+    if BOOT_OWNER.get() != Some(&thread::current().id()) {
+        eprintln!("DDB JNI object array call refused: foreign owner thread");
+        std::process::abort();
+    }
+}
+unsafe extern "system" fn call_object_array_void<const ID:usize>(env:*mut Env,receiver:Handle,array:Handle) {
+    object_array_thread();
+    let _=invoke(env,receiver,ID,[0;3],Some(array));
+}
+unsafe extern "system" fn call_object_array_bool<const ID:usize>(env:*mut Env,receiver:Handle,array:Handle)->u8 {
+    object_array_thread();
+    invoke(env,receiver,ID,[0;3],Some(array)) as u8
+}
+
 fn trampoline(signature: usize, id: usize) -> Option<Handle> {
     macro_rules! slots {
         ($name:ident) => {{
@@ -526,6 +560,8 @@ fn trampoline(signature: usize, id: usize) -> Option<Handle> {
         37 => slots!(call_int_surface_void),
         38 => slots!(call_int_surface_bool),
         g::APP_REF_BOOL => slots!(call_app_ref_bool),
+        g::OBJECT_ARRAY_VOID => slots!(call_object_array_void),
+        g::OBJECT_ARRAY_BOOL => slots!(call_object_array_bool),
         g::APP_REFS_2_VOID => slots!(call_app_refs_2_void),
         g::APP_REFS_2_BOOL => slots!(call_app_refs_2_bool),
         g::APP_REFS_3_VOID => slots!(call_app_refs_3_void),
