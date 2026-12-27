@@ -4,6 +4,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
+import android.os.Handler;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -56,5 +57,11 @@ public class ContextWrapper extends Context {
         attached().ddbUnbindService(caller, connection);
     }
     @Override public void ddbDispatchLocalServices(Context caller) { attached().ddbDispatchLocalServices(caller); }
+    @Override public Intent ddbRegisterReceiver(Context caller, BroadcastReceiver receiver, IntentFilter filter, String permission, Handler scheduler, int flags) {
+        return attached().ddbRegisterReceiver(caller, receiver, filter, permission, scheduler, flags);
+    }
+    @Override public void ddbUnregisterReceiver(Context caller, BroadcastReceiver receiver) { attached().ddbUnregisterReceiver(caller,receiver); }
+    @Override public void ddbSendBroadcast(Context caller, Intent intent, String permission) { attached().ddbSendBroadcast(caller,intent,permission); }
+    @Override public void ddbDispatchLocalBroadcasts(Context caller) { attached().ddbDispatchLocalBroadcasts(caller); }
     @Override public Object getSystemService(String name) { return attached().getSystemService(name); }
 }

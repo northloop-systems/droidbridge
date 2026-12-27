@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.app.AppComponentFactory;
 import android.app.Application;
 import android.content.ComponentName;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
 import android.content.ContentProvider;
 import android.content.Context;
 import android.content.Intent;
@@ -77,12 +79,13 @@ final class ManagedProcess {
                             ProcessContext context = CURRENT_CONTEXT.get();
                             if (context != null) {
                                 context.activity = null;
+                                context.broadcasts.retire(activity);
                                 context.services.retire(activity);
                             }
                         }
                         enqueue(queue, () -> {
                             ProcessContext context = CURRENT_CONTEXT.get();
-                            if (context != null) context.services.close();
+                            if (context != null) { context.broadcasts.close(); context.services.close(); }
                             result.completed = true;
                             main.quit();
                         });
@@ -94,7 +97,10 @@ final class ManagedProcess {
             } finally {
                 try {
                     ProcessContext context = CURRENT_CONTEXT.get();
-                    if (context != null && context.services != null) context.services.close();
+                    if (context != null) {
+                        if (context.broadcasts != null) context.broadcasts.close();
+                        if (context.services != null) context.services.close();
+                    }
                 } finally {
                     CURRENT_ASSETS.remove();
                     CURRENT_CONTEXT.remove();
@@ -132,6 +138,7 @@ final class ManagedProcess {
         if (application == null) throw new IllegalStateException("application factory returned no Application");
         context.application = application;
         context.services = new LocalServices(profile, context, loader, factory);
+        context.broadcasts = new LocalBroadcasts(profile, loader);
         application.ddbAttach(context);
 
         // Android creates local ContentProviders after attaching Application but
@@ -166,6 +173,24 @@ final class ManagedProcess {
         Application application;
         Activity activity;
         LocalServices services;
+        LocalBroadcasts broadcasts;
+
+        private void broadcastOwner(Context caller) {
+            if (caller == null || (caller != application && caller != activity))
+                throw new IllegalStateException("local broadcast owner not active");
+        }
+        @Override public Intent ddbRegisterReceiver(Context caller, BroadcastReceiver receiver, IntentFilter filter, String permission, Handler scheduler, int flags) {
+            broadcastOwner(caller); return broadcasts.register(caller,receiver,filter,permission,scheduler,flags);
+        }
+        @Override public void ddbUnregisterReceiver(Context caller, BroadcastReceiver receiver) {
+            broadcastOwner(caller); broadcasts.unregister(caller,receiver);
+        }
+        @Override public void ddbSendBroadcast(Context caller, Intent intent, String permission) {
+            broadcastOwner(caller); broadcasts.send(intent,permission);
+        }
+        @Override public void ddbDispatchLocalBroadcasts(Context caller) {
+            broadcastOwner(caller); broadcasts.drain();
+        }
 
         private void serviceOwner(Context caller) {
             if (caller == null || (caller != application && caller != activity))

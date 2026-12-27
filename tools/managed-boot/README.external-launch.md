@@ -720,3 +720,30 @@ Android system property configuration, implicit exception/host metadata,
 credential lookup, or external transport. Apps should not log credentials;
 this is not an arbitrary message-content secret classifier. See Android
 [Log](https://developer.android.com/reference/android/util/Log).
+
+### App-private dynamic broadcasts
+
+Active Application and Activity instances may register app-authored,
+`RECEIVER_NOT_EXPORTED` receivers on the main Looper with action-only filters
+and send ordinary asynchronous intents explicitly targeted to the same package
+(`setPackage(getPackageName())`). Actions must be namespaced to the app, not
+system namespaces. No legacy unflagged/exported registration, sticky queries,
+ordered/system/protected broadcasts, URI/MIME/category/component/flagged intents,
+permissioned broadcasts, custom schedulers, manifest receiver dispatch or external
+package delivery is supported. Filters and intents are copied before admission;
+matching registrations are snapshotted at send and each receiver obtains a fresh
+Intent copy. Unregistration and retirement cancel pending callbacks, including
+re-registration of the same receiver object. Registrations and the pending queue
+are bounded to 32 each, with at most 128 scalar extras, 256-character keys,
+4096-character string values and 65536 aggregate extra characters. A single
+drain handles at most 128 queued broadcasts (including self-replenishing posts);
+exceeding the bound fails rather than starving lifecycle work. The bounded
+Activity driver drains after startup and input;
+remaining Application callbacks can run on its real main queue after Activity
+retirement and before frame publication. The registry is closed at process exit;
+uncaught receiver failures abort publication, including late failures. Normal
+non-sticky registration returns null, not a synthesized sticky Intent. See
+[Broadcasts overview](https://developer.android.com/develop/background-work/background-tasks/broadcasts)
+and [Context](https://developer.android.com/reference/android/content/Context).
+The signed `tests/external-local-broadcast/run.sh` fixture exercises actual owner-
+scoped delivery, mutable value isolation, unregister/re-register and teardown.

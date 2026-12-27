@@ -42,7 +42,7 @@ final class LocalServices {
     private static boolean sameFilter(Intent a, Intent b) {
         return Objects.equals(a.getComponent(), b.getComponent()) && Objects.equals(a.getAction(), b.getAction())
                 && Objects.equals(a.getData(), b.getData()) && Objects.equals(a.getType(), b.getType())
-                && Objects.equals(a.getCategories(), b.getCategories());
+                && Objects.equals(a.getCategories(), b.getCategories()) && Objects.equals(a.getPackage(), b.getPackage());
     }
     boolean bind(Context owner, Intent input, ServiceConnection connection, int flags) {
         check(); Objects.requireNonNull(input); Objects.requireNonNull(connection);
@@ -52,7 +52,8 @@ final class LocalServices {
             throw new UnsupportedOperationException("only local BIND_AUTO_CREATE and flag-free intents supported");
         ComponentName name = snapshot.getComponent();
         if (name == null) throw new IllegalArgumentException("explicit local service required");
-        if (!profile.packageName.equals(name.getPackageName()) || !profile.localBoundServices.contains(name.getClassName())) return false;
+        if (!profile.packageName.equals(name.getPackageName()) || !profile.localBoundServices.contains(name.getClassName())
+                || (snapshot.getPackage() != null && !profile.packageName.equals(snapshot.getPackage()))) return false;
         if (bindings.size() >= LIMIT) throw new IllegalStateException("local service binding limit");
         for (Binding b : bindings) {
             if (b.owner == owner && b.connection == connection) throw new IllegalArgumentException("duplicate service connection");
@@ -101,7 +102,8 @@ final class LocalServices {
         if (!bindings.contains(b)) return; // unbound before the queued callback
         ComponentName component = b.intent.getComponent();
         if (component == null || !profile.packageName.equals(component.getPackageName())
-                || !profile.localBoundServices.contains(component.getClassName()) || b.intent.getFlags() != 0)
+                || !profile.localBoundServices.contains(component.getClassName()) || b.intent.getFlags() != 0
+                || (b.intent.getPackage() != null && !profile.packageName.equals(b.intent.getPackage())))
             throw new IllegalStateException("local service snapshot outside manifest admission");
         String name = component.getClassName();
         Live instance = live.get(name);

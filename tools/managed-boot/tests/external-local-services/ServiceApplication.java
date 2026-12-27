@@ -78,6 +78,7 @@ public final class ServiceApplication extends Application {
         };
         require(bindService(new Intent(this,NullService.class),nullConnection,BIND_AUTO_CREATE),"null bind refused");
         require(!bindService(new Intent(this,Forbidden.class),unexpected(),BIND_AUTO_CREATE),"exported bind accepted");
+        require(!bindService(request().setPackage("other.application"),unexpected(),BIND_AUTO_CREATE),"foreign requested package accepted");
         Intent contradictory = new Intent(this,Forbidden.class) {
             @Override public ComponentName getComponent() { return new ComponentName(ServiceApplication.this,Local.class); }
         };
