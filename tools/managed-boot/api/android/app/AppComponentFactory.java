@@ -1,6 +1,7 @@
 package android.app;
 
 import android.content.ContentProvider;
+import android.content.BroadcastReceiver;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import java.lang.reflect.InvocationTargetException;
@@ -16,6 +17,16 @@ public class AppComponentFactory {
     public ContentProvider instantiateProvider(ClassLoader loader, String name)
             throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         return ddbInstantiate(loader, name, ContentProvider.class);
+    }
+
+    public BroadcastReceiver instantiateReceiver(ClassLoader loader, String name, Intent intent)
+            throws InstantiationException, IllegalAccessException, ClassNotFoundException {
+        return ddbInstantiate(loader, name, BroadcastReceiver.class);
+    }
+
+    public Service instantiateService(ClassLoader loader, String name, Intent intent)
+            throws InstantiationException, IllegalAccessException, ClassNotFoundException {
+        return ddbInstantiate(loader, name, Service.class);
     }
 
     public Activity instantiateActivity(ClassLoader loader, String name, Intent intent)

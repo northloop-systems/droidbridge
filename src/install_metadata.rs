@@ -59,7 +59,7 @@ impl InstallMetadata {
 }
 
 /// A positive extent means the exact verified member contains only a bounded
-/// manifest, optional pinned empty resource table, and assets. No code or
+/// manifest, optional signing records, pinned empty resource table, and assets. No code or
 /// arbitrary non-asset records are admitted under the larger split budget.
 /// The caller must still verify signing and the selected manifest role.
 pub fn asset_only_extent<R: Read + Seek>(source: R, length: u64) -> io::Result<Option<u64>> {
@@ -84,7 +84,16 @@ pub fn asset_only_extent<R: Read + Seek>(source: R, length: u64) -> io::Result<O
             manifest = true;
         } else if entry.name == "resources.arsc" && !entry.directory && entry.size == 40 {
             if archive.bounded_bytes(&entry, 40)? != EMPTY_TABLE { return Ok(None); }
-        } else if entry.name.starts_with("assets/") && entry.size <= ASSET_MAX {
+        } else if !entry.directory && matches!(
+            entry.name.as_str(),
+            "META-INF/MANIFEST.MF" | "META-INF/BNDLTOOL.SF" | "META-INF/BNDLTOOL.RSA" | "stamp-cert-sha256"
+        ) {
+            // Never routed as assets. The caller independently verifies v2/v3.
+            let limit = if entry.name == "stamp-cert-sha256" { 32 } else { MAX_MANIFEST };
+            if !(1..=limit).contains(&entry.size) { return Ok(None); }
+            continue;
+        } else if entry.name.starts_with("assets/") && (entry.size <= ASSET_MAX
+            || (!entry.deflated && entry.size <= 2 * ASSET_MAX)) {
             let name = entry.name.trim_end_matches('/').to_ascii_lowercase();
             if [".so", ".dex", ".class", ".apk", ".jar"].iter().any(|suffix| name.ends_with(suffix)) {
                 return Ok(None);

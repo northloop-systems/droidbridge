@@ -27,7 +27,8 @@ one-launch CLI; it does not mount existing user data.
 
 The default launch lane refuses native modules and DEX native declarations
 with the actual method descriptor. An explicit, separate installed-native
-profile accepts one developer-owned ARM64 entry module in the base APK,
+profile accepts one developer-owned ARM64 entry module in the base APK
+or a verified ARM64 configuration split in dependency mode,
 supported static scalar declarations `()I`, `(I)I`, `()V` on the admitted
 Activity, and separately built trusted runtime tools. The admitted methods
 are registered by the actual Bionic/QEMU module through JNI_OnLoad and their
@@ -64,6 +65,20 @@ developer ARM64 module with three registered scalar methods, signs the
 base and assets-only split in a separate build step, then invokes the
 same launcher. The actual ARM64 state/argument/result/void side effect
 and signed split asset determine the expected exact 32×24 Canvas pixels.
+
+For an entry module that calls Bionic `dlopen` on another signed library,
+pass a leading `--dynamic-module=libhelper.so` before the NDK and installed
+profile options. Repeat for up to 31 distinct additional roots. Each must
+exist in the verified APK set and pass the same name, ABI, ELF, size and
+dependency checks as the entry. Every app library must be reachable from
+the entry or a selected root. The guest searches pinned Bionic first and
+then the private read-only staged directory. The entry keeps its original
+basename alongside the harness alias. Without this option the launcher
+retains single-root admission and requires `$ORIGIN` for app dependencies.
+This supports native runtime lookup, without invoking extra JNI registration
+hooks on the app's behalf. The `external-native/run.sh --dynamic` test
+checks default refusal and uses a separately signed ARM64 split without
+a resource table to derive the output frame through `dlopen` and `dlsym`.
 
 For a developer APK that uses normal Android `System.loadLibrary("name")`
 rather than the explicit prebound scalar fixture contract, use the same
@@ -341,7 +356,8 @@ The optional leading `--asset-split-budget=BYTES` permits a larger set of
 The integer must be greater than 128 MiB and at most 1792 MiB. The selected
 raw APK set stays below the 1792 MiB classic-archive bound; both the total
 raw asset-member bytes and total declared expanded asset-member bytes must
-fit the explicit budget. Each individual asset remains limited to 128 MiB.
+fit the explicit budget. A verified asset-only split may stream a stored
+asset up to 256 MiB. Deflated assets retain the 128 MiB limit.
 Existing native/base size, expanded, graph and module byte limits are unchanged.
 
 A private disk-backed stage is made beside the new output directory (not
@@ -351,7 +367,9 @@ The private wrapper stores already-compressed APKs without an outer
 Deflate pass. Each original selected member is v2/v3 verified and must match
 the expected certificate. The trusted native stager and asset broker also
 verify and classify the same immutable exact signed view: manifest,
-optional pinned empty resources table and bounded assets only. A positive
+optional pinned empty resources table, bounded bundletool signing records
+and bounded assets. Feature splits must declare an install-time asset pack
+and an application with only `android:hasCode="false"`. A positive
 strict asset-only role has no DEX, native libraries or split resources; the
 package, version and split identity still have to agree before admission.
 No large raw file is copied into the native staging path; no asset content
@@ -359,8 +377,8 @@ is expanded to disk. The existing broker still has bounded chunk, handle,
 replay, aggregate work and catalog limits. This is not support for arbitrary
 large code-bearing APKs or arbitrary resource tables.
 
-The independently signed `tests/external-large-assets/run.sh` exercises two
-70 MiB generated assets, exact streaming-byte checks, actual ARM64 native
+The independently signed `tests/external-large-assets/run.sh` exercises
+135 MiB and 5 MiB generated assets, exact streaming-byte checks, actual ARM64 native
 calls and an exact managed frame, plus default budget, undersized budget,
 wrong signer, large base, malformed path and mixed-code refusals. The
 original test APKs are not changed.

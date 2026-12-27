@@ -1,0 +1,15 @@
+[package]
+name = "ddb-android-zlib"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+libz-rs-sys = { version = "=0.6.10", default-features = false, features = ["c-allocator", "export-symbols"] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1

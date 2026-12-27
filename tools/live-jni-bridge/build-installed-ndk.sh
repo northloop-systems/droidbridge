@@ -24,8 +24,12 @@ guest=(--edition=2021 --target=aarch64-linux-android --crate-type lib --emit=obj
 shared=(-flavor gnu -m aarch64linux -shared --no-undefined -z noexecstack)
 unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_installed_log "$here/src/installed_liblog.rs" -o "$scratch/log.o"
 unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_installed_config "$repo/compat/configuration/src/lib.rs" -o "$scratch/config.o"
-unshare -Urn -- "$lld" "${shared[@]}" --version-script="$repo/tools/liblog-probe/src/exports.map" \
-    --soname liblog.so -o "$out/liblog.so" "$scratch/log.o" "$bionic/lib64/bionic/libc.so"
+unshare -Urn -- clang --target=aarch64-linux-android -ffreestanding -fPIC -O2 -Wall -Werror \
+    -c "$here/src/log_format.c" -o "$scratch/log_format.o"
+sed '/global:/a\        __android_log_print;\n        __android_log_vprint;' \
+    "$repo/tools/liblog-probe/src/exports.map" > "$scratch/log.map"
+unshare -Urn -- "$lld" "${shared[@]}" --version-script="$scratch/log.map" \
+    --soname liblog.so -o "$out/liblog.so" "$scratch/log.o" "$scratch/log_format.o" "$bionic/lib64/bionic/libc.so"
 unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_installed_looper "$repo/compat/looper/src/lib.rs" -o "$scratch/looper.o"
 # AAsset symbols use the installed general worker's independently inherited
 # authenticated pipe and exact validated Java reference. Without that scope,

@@ -24,6 +24,26 @@ source-to-HotSpot check built with javac and local authored manifest reports
 exercises the identical Activity and native protocol but cannot count as a
 signed-APK or DEX regression run.
 
+## Scoped reflection callbacks
+
+The installed general bridge accepts the exact Android JNI descriptor
+`(JLjava/lang/Class;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;`
+and four-argument primitive calls `(IIII)V` and `(JJJJ)V`. The long key stays
+an opaque signed value. HotSpot retains the Class, Method and Object[] and
+resolves identity checks, array element reads and object classes inside the
+calling native frame. The guest can look up and call the supplied Method's
+`getDeclaringClass`, `getReturnType` and `getName` with `CallObjectMethodA`.
+Each returns a live local reference that the guest can return to Java.
+
+Every call allows 16 array arguments, 11 additional non-null local references
+and 64 protocol commands including the return. Slots expire on deletion and
+are never reused within the call. Unsupported lookups, out-of-range reads
+and stale results fail the session. Arbitrary reflective invocation, array
+writes, exception propagation, global references and cross-call retention
+remain unsupported. The signed `external-native/run.sh --multi-string` test
+checks identity against the original Java references and verifies the
+metadata returned by actual ARM64 JNI calls.
+
 ## Admitted declaration identity
 
 The authored runner now derives the package, launcher and one ARM64 native

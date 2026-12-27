@@ -12,9 +12,17 @@ managed_inspect=(unshare -Urn --)
 asset_budget=0
 asset_inspect=()
 asset_broker=()
-while [[ ${1:-} == --managed-class-budget=* || ${1:-} == --native-class-budget=* || ${1:-} == --asset-split-budget=* ]]; do
+dynamic_modules=()
+inflate_digest=
+while [[ ${1:-} == --managed-class-budget=* || ${1:-} == --native-class-budget=* || ${1:-} == --asset-split-budget=* || ${1:-} == --dynamic-module=* ]]; do
     budget=${1#*=}
     case "$1" in
+        --dynamic-module=*)
+            [[ ${#dynamic_modules[@]} -lt 31 && "$budget" =~ ^lib[A-Za-z0-9_+.-]{1,96}\.so$ && "$budget" != *..* ]] || {
+                echo "Invalid or excessive dynamic module selection" >&2; exit 1;
+            }
+            dynamic_modules+=("$1")
+            ;;
         --asset-split-budget=*)
             [[ $asset_budget == 0 && "$budget" =~ ^[1-9][0-9]{0,9}$ ]] && (( budget > 134217728 && budget <= 1879048192 )) || {
                 echo 'Invalid explicit asset-only split budget' >&2; exit 1;
@@ -74,11 +82,12 @@ if [[ ${1:-} == --ndk-scalar-v1 || ${1:-} == --ndk-surface-v1 || ${1:-} == --ndk
         registry_surface=true
         registry_audio=true
         registry_names+=(libEGL.so libGLESv3.so host-egl libOpenSLES.so)
+        if [[ -f "$ndk_dir/libmediandk.so" ]]; then registry_names+=(libmediandk.so); fi
     elif [[ $profile == --ndk-audio-v1 ]]; then
         registry_audio=true
         registry_names+=(libOpenSLES.so)
     fi
-    [[ -f "$registry_manifest" && ! -L "$registry_manifest" && $(stat -c %s -- "$registry_manifest") -le 512 ]]
+    [[ -f "$registry_manifest" && ! -L "$registry_manifest" && $(stat -c %s -- "$registry_manifest") -le 640 ]]
     [[ $(wc -l < "$registry_manifest") == "${#registry_names[@]}" ]]
     for registry_library in "${registry_names[@]}"; do
         digest=$(awk -v dep="$registry_library" '$2 == dep && NF == 2 && length($0) == 66 + length(dep) {print $1}' "$registry_manifest")
@@ -86,6 +95,13 @@ if [[ ${1:-} == --ndk-scalar-v1 || ${1:-} == --ndk-surface-v1 || ${1:-} == --ndk
     done
     [[ "$3" =~ ^[1-9][0-9]{0,8}$ ]]
     ndk_args=("$profile" "--native-budget=$3")
+    if [[ -f "$ndk_dir/inflate.sha256" ]]; then
+        [[ ! -L "$ndk_dir/inflate.sha256" && $(stat -c %s "$ndk_dir/inflate.sha256") == 74 ]]
+        [[ -f "$ndk_dir/libz.so" && ! -L "$ndk_dir/libz.so" ]]
+        inflate_digest=$(awk '$2 == "libz.so" && NF == 2 {print $1}' "$ndk_dir/inflate.sha256")
+        [[ "$inflate_digest" =~ ^[a-f0-9]{64}$ ]]
+        ndk_args+=(--inflate-v1)
+    fi
     dependency_mode=dependencies
     shift 3
 fi
@@ -111,9 +127,12 @@ if [[ ${1:-} == --installed-native || ${1:-} == --installed-native-load || ${1:-
     shift 8
     abi=arm64-v8a
 fi
+if [[ ${#dynamic_modules[@]} -gt 0 && $native != true ]]; then
+    echo "Dynamic modules require an installed native profile" >&2; exit 1
+fi
 if [[ $native_class_budget == true ]]; then
-    if [[ $native != true || $general != true || $ndk == true || $surface == true || $native_assets == true || $audio == true || $threads == true || $callbacks == true ]]; then
-        echo "Native class budget requires explicit scalar installed-general mode without NDK or services" >&2; exit 1
+    if [[ $callbacks == true || $native != true || $general != true || ( $combined != true && ( $ndk == true || $surface == true || $native_assets == true || $audio == true || $threads == true ) ) ]]; then
+        echo "Native class budget requires explicit scalar installed-general mode without NDK or services, or combined mode" >&2; exit 1
     fi
 elif [[ ${#class_budget[@]} != 0 && $native == true ]]; then
     echo "Larger class budget is managed-only" >&2; exit 1
@@ -125,7 +144,7 @@ if [[ $registry_audio != "$audio" ]]; then echo "Audio launch requires matching 
 if [[ $registry_surface != "$surface" ]]; then echo "Surface launch requires matching explicit Surface registry and mode" >&2; exit 1; fi
 if [[ $ndk == true && $native != true ]]; then echo "NDK profile requires explicit installed-native mode" >&2; exit 1; fi
 if [[ $# -lt 9 || $# -gt 16 ]]; then
-    echo "Usage: $0 [--managed-class-budget=N|--native-class-budget=N] [--asset-split-budget=BYTES] [--ndk-scalar-v1|--ndk-surface-v1|--ndk-audio-v1|--ndk-combined-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET] [--installed-native|--installed-native-load|--installed-general|--installed-general-surface|--installed-general-assets|--installed-general-audio|--installed-general-threads|--installed-general-callbacks|--installed-general-surface-interaction|--installed-general-surface-persistent|--installed-general-surface-persistent-interaction|--installed-general-combined|--installed-general-combined-persistent|--installed-general-combined-persistent-interaction|--installed-general-combined-persistent-callbacks-interaction ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
+    echo "Usage: $0 [--managed-class-budget=N|--native-class-budget=N] [--asset-split-budget=BYTES] [--dynamic-module=LIBRARY ...] [--ndk-scalar-v1|--ndk-surface-v1|--ndk-audio-v1|--ndk-combined-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET] [--installed-native|--installed-native-load|--installed-general|--installed-general-surface|--installed-general-assets|--installed-general-audio|--installed-general-threads|--installed-general-callbacks|--installed-general-surface-interaction|--installed-general-surface-persistent|--installed-general-surface-persistent-interaction|--installed-general-combined|--installed-general-combined-persistent|--installed-general-combined-persistent-interaction|--installed-general-combined-persistent-callbacks-interaction ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
     exit 1
 fi
 sdk=$(realpath -- "$1")
@@ -203,6 +222,16 @@ else
 fi
 # Non-code splits: refuse split resources rather than silently ignoring them.
 for split in "${paths[@]:1}"; do
+    # Some ABI and asset splits have no resource table. aapt2 treats its
+    # absence as an error, so distinguish it from an unreadable table.
+    table=$(unshare -Urn -- python3 -I - "$split" <<'PY'
+import sys
+import zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    print("present" if "resources.arsc" in archive.namelist() else "absent")
+PY
+)
+    [[ "$table" != absent ]] || continue
     unshare -Urn -- "$sdk/aapt2" dump resources "$split" > "$stage/split-resources"
     if grep -Eq '^[[:space:]]*(resource|type) ' "$stage/split-resources"; then
         echo 'DDB unsupported split resource table' >&2; exit 1
@@ -246,21 +275,30 @@ jvm_args=("$bridge/jvm-child.sh" "$java_home" "$stage/boot-in" "$stage/boot-out"
     -Xverify:all -Dddb.dataRoot=/out/data -cp /input/compat.jar ddb.runtime.InstalledLauncher "$pkg")
 if [[ $native == true ]]; then
     mkdir -m 700 "$stage/guest-in"
-    host_java -cp "$stage/broker:$sdk/lib/apksigner.jar" StageInstalledNative "${ndk_args[@]}" \
+    host_java -cp "$stage/broker:$sdk/lib/apksigner.jar" StageInstalledNative "${ndk_args[@]}" "${dynamic_modules[@]}" \
         "$reader" "$stage/snapshot/selected.apkm" "$pkg" "$cert" "$entry" "$stage/guest-in" "${members[@]}" > "$stage/native-admission.txt"
     cat "$stage/native-admission.txt" >&2
     # Only exact runtime dependencies reported by trusted signed-graph admission
     # come from the explicitly selected, separately built runtime registry.
     while IFS= read -r dependency; do
         [[ $ndk == true && ( "$dependency" == liblog.so || "$dependency" == libandroid.so ||
+            ( "$dependency" == libz.so && -n ${inflate_digest:-} ) ||
+            ( "$dependency" == libmediandk.so && $combined == true ) ||
             ( $surface == true && ( "$dependency" == libEGL.so || "$dependency" == libGLESv3.so ) ) ||
             ( $audio == true && "$dependency" == libOpenSLES.so ) ) ]]
         digest=$(awk -v dep="$dependency" '$2 == dep {print $1}' "$registry_manifest")
+        if [[ "$dependency" == libz.so ]]; then digest=$inflate_digest; fi
         [[ "$digest" =~ ^[a-f0-9]{64}$ && ! -e "$stage/guest-in/$dependency" && ! -L "$stage/guest-in/$dependency" ]]
         cp -- "$ndk_dir/$dependency" "$stage/guest-in/$dependency"
         pin "$stage/guest-in/$dependency" "$digest"
     done < <(sed -n 's/^DDB runtime dependency: //p' "$stage/native-admission.txt")
-    if [[ "$entry" != libddb_admitted_module.so ]]; then
+    if [[ ${#dynamic_modules[@]} -gt 0 ]]; then
+        # Keep the signed basename for later DT_NEEDED and dlopen lookups.
+        if [[ "$entry" != libddb_admitted_module.so ]]; then
+            ln -- "$stage/guest-in/$entry" "$stage/guest-in/libddb_admitted_module.so"
+        fi
+        touch "$stage/guest-in/.ddb-dynamic-search"
+    elif [[ "$entry" != libddb_admitted_module.so ]]; then
         mv -T -- "$stage/guest-in/$entry" "$stage/guest-in/libddb_admitted_module.so"
     fi
     cp "$runtime_tools/libddb_live_jni.so" "$stage/boot-in/"

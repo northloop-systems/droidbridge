@@ -11,7 +11,7 @@ public final class NativeActivity extends Activity {
     private static native int advance(int value);
     private static native void reset();
 
-    private void verifyAsset(String name, int offset) throws IOException {
+    private void verifyAsset(String name, int offset, long mib) throws IOException {
         byte[] chunk = new byte[128 * 1024];
         long at = 0;
         try (InputStream input = getAssets().open(name)) {
@@ -23,15 +23,15 @@ public final class NativeActivity extends Activity {
                 at += count;
             }
         }
-        if (at != 70L * 1024 * 1024) throw new AssertionError("signed large asset extent disagrees");
+        if (at != mib * 1024 * 1024) throw new AssertionError("signed large asset extent disagrees");
     }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         final int rgb;
         try {
-            verifyAsset("large-a.bin", 17);
-            verifyAsset("large-b.bin", 93);
+            verifyAsset("large-a.bin", 17, 135);
+            verifyAsset("large-b.bin", 93, 5);
             try (InputStream input = getAssets().open("color.bin")) {
                 int color = (input.read() << 16) | (input.read() << 8) | input.read();
                 if (input.read() != -1 || color != 0x112233 || sample() != 17)

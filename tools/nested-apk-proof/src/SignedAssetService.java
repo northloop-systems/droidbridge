@@ -46,7 +46,7 @@ public final class SignedAssetService implements AutoCloseable {
     private static final long OUTER_WORK_OVERHEAD = 128L * 1024 * 1024;
     private static final byte[] MAGIC = "DDBAST02".getBytes(StandardCharsets.US_ASCII);
 
-    private record Route(VerifyNestedApk.Bridge bridge, VerifyNestedApk.Bridge.Profile profile) {}
+    private record Route(VerifyNestedApk.Bridge bridge, VerifyNestedApk.Bridge.Profile profile, long limit) {}
     private record Opened(Route route, VerifyNestedApk.Asset asset) {}
     private final class Directory {
         final NavigableSet<String> names;
@@ -111,6 +111,7 @@ public final class SignedAssetService implements AutoCloseable {
         try {
             List<InstallIdentity.Member> identities = new ArrayList<>();
             long assetRaw = 0, assetExpanded = 0;
+            Set<VerifyNestedApk.Bridge> assetOnly = new java.util.HashSet<>();
             for (String member : exactMembers) {
                 VerifyNestedApk.Bridge bridge = new VerifyNestedApk.Bridge(reader, bundle.toString(), member);
                 readers.add(bridge);
@@ -127,6 +128,7 @@ public final class SignedAssetService implements AutoCloseable {
                             throw new IOException("verified asset-only split aggregate exceeds budget");
                         assetRaw += bridge.size;
                         assetExpanded += expanded;
+                        assetOnly.add(bridge);
                     } else if (bridge.size > MAX_ASSET)
                         throw new IOException("non-asset APK exceeds unchanged admission bound");
                 }
@@ -134,15 +136,14 @@ public final class SignedAssetService implements AutoCloseable {
                     throw new IOException("selected APK split signers do not agree");
                 certificate = actual;
                 var identity = bridge.identity();
-                if (expanded > 0 && (identity.split().isEmpty() || identity.feature() || !identity.config().isEmpty()
-                        || !identity.uses().isEmpty() || !identity.abis().isEmpty()))
+                if (expanded > 0 && !identity.assetRole())
                     throw new IOException("unsupported verified asset-only split identity");
                 identities.add(identity);
             }
             InstallIdentity.verify(identities, pkg, abi);
             for (VerifyNestedApk.Bridge bridge : readers) {
                 int expectedFileCount = bridge.beginAssets();
-                service.addCatalog(bridge, expectedFileCount);
+                service.addCatalog(bridge, expectedFileCount, assetOnly.contains(bridge) ? 2 * MAX_ASSET : MAX_ASSET);
             }
             return service;
         } catch (Exception failure) {
@@ -151,7 +152,7 @@ public final class SignedAssetService implements AutoCloseable {
         }
     }
 
-    private void addCatalog(VerifyNestedApk.Bridge bridge, int expectedFiles) throws IOException {
+    private void addCatalog(VerifyNestedApk.Bridge bridge, int expectedFiles, long limit) throws IOException {
         ArrayDeque<String> directoriesToVisit = new ArrayDeque<>();
         directoriesToVisit.add("");
         int counted = 0;
@@ -181,7 +182,7 @@ public final class SignedAssetService implements AutoCloseable {
                 if (profile == null) {
                     directoriesToVisit.addLast(path);
                 } else {
-                    if (directories.containsKey(path) || files.putIfAbsent(path, new Route(bridge, profile)) != null)
+                    if (directories.containsKey(path) || files.putIfAbsent(path, new Route(bridge, profile, limit)) != null)
                         throw new IOException("conflicting asset path across signed splits");
                     counted++;
                 }
@@ -273,7 +274,7 @@ public final class SignedAssetService implements AutoCloseable {
                         Route route = files.get(path);
                         if (route == null) out.writeInt(0);
                         else {
-                            if (route.profile.size() > MAX_ASSET || !handles.tryAcquire())
+                            if (route.profile.size() > route.limit || !handles.tryAcquire())
                                 throw new IOException("signed asset session handle or size bound");
                             boolean added = false;
                             try {

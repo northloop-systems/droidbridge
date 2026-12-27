@@ -125,8 +125,10 @@ final class NativeBootstrap {
     private static boolean supportedDescriptor(String signature) {
         if (signature.matches("\\([IJZ]?\\)[VIJZ]")) return true;
         switch (signature) {
-            case "(Ljava/lang/String;)V": case "(ILjava/lang/String;J)V":
+            case "(Ljava/lang/String;)V": case "(Ljava/lang/String;)Z": case "(ILjava/lang/String;J)V":
             case "(II)V": case "(JJ)V": case "(JJZ)V": case "(Ljava/lang/Object;)V":
+            case "(IIII)V": case "(JJJJ)V":
+            case "(JLjava/lang/Class;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;":
             case "(Landroid/view/Surface;)I": case "(Landroid/view/Surface;)V":
             case "(ILandroid/view/Surface;)V": case "(ILandroid/view/Surface;)Z":
             case "([B)V": case "([I)V": case "()[B": case "()[I": case "([B)[B": case "([I)[I":
@@ -159,7 +161,10 @@ final class NativeBootstrap {
         if (type == byte[].class) return "[B";
         if (type == int[].class) return "[I";
         if (type == String.class) return "Ljava/lang/String;";
-        if (!result && type == Object.class) return "Ljava/lang/Object;";
+        if (type == Object.class) return "Ljava/lang/Object;";
+        if (!result && type == Class.class) return "Ljava/lang/Class;";
+        if (!result && type == Method.class) return "Ljava/lang/reflect/Method;";
+        if (!result && type == Object[].class) return "[Ljava/lang/Object;";
         if (!result && type == android.view.Surface.class) return "Landroid/view/Surface;";
         if (!result && type == android.content.res.AssetManager.class) return "Landroid/content/res/AssetManager;";
         if (!result && type.getClassLoader() == loader && !type.isArray() && !type.isPrimitive()) {

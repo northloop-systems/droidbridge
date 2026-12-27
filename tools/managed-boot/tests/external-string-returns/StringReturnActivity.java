@@ -13,6 +13,9 @@ public final class StringReturnActivity extends Activity {
         if (!NativeApplication.ready) throw new AssertionError("normal loadLibrary absent");
         String expected = "A\u0000\uD83D\uDE03Z";
         String utf16 = StringBridge.createUtf16();
+        if (!StringBridge.matchesExpected(utf16) || StringBridge.matchesExpected(null)
+                || StringBridge.matchesExpected("different"))
+            throw new AssertionError("JNI String to boolean");
         String mutf8 = StringBridge.createModifiedUtf8();
         if (!expected.equals(utf16) || !expected.equals(mutf8) || utf16 == mutf8 || utf16 == expected)
             throw new AssertionError("real JVM new String content and identity");

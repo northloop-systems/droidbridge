@@ -1,9 +1,55 @@
 #![no_std]
-use core::{slice, sync::atomic::{AtomicU32, Ordering}};
+use core::{slice, sync::atomic::{AtomicU32, AtomicUsize, Ordering}};
 use ddb_fixture_jni::{self as abi, Env, Handle, NativeMethod, Vm};
 
 static COVER: AtomicU32 = AtomicU32::new(0);
+static PRIOR: AtomicUsize = AtomicUsize::new(0);
 fn mark(bit: u32) { COVER.fetch_or(bit, Ordering::Relaxed); }
+
+unsafe extern "system" fn invoke(
+    env: *mut Env, receiver: Handle, key: i64, class: Handle, method: Handle, args: Handle,
+) -> Handle {
+    let null = core::ptr::null_mut();
+    let Some(t) = abi::table(env) else { return null; };
+    let (Some(len), Some(element), Some(get_class), Some(get_id), Some(call), Some(same), Some(delete)) =
+        (t.get_array_length, t.get_object_array_element, t.get_object_class, t.get_method_id,
+         t.call_object_method_a, t.is_same_object, t.delete_local_ref) else { return null; };
+    if key == 3 {
+        return if class.is_null() && method.is_null() && args.is_null() { null } else { receiver };
+    }
+    if key == 4 { PRIOR.store(args as usize, Ordering::Relaxed); return args; }
+    if key == 5 { return core::ptr::without_provenance_mut(PRIOR.load(Ordering::Relaxed)); }
+    if len(env, args) != 5 || same(env, receiver, class) == 0 { return null; }
+    let actual_class = get_class(env, method);
+    let (name, sig) = match key {
+        i64::MIN => (c"getDeclaringClass", c"()Ljava/lang/Class;"),
+        1 => (c"getReturnType", c"()Ljava/lang/Class;"),
+        2 => (c"getName", c"()Ljava/lang/String;"),
+        6 => (c"toString", c"()Ljava/lang/String;"),
+        _ => return null,
+    };
+    let id = get_id(env, actual_class, name.as_ptr(), sig.as_ptr());
+    if id.is_null() { return null; }
+    delete(env, actual_class);
+    let metadata = call(env, method, id, core::ptr::null());
+    if key != i64::MIN { return metadata; }
+    let first = element(env, args, 0);
+    let alias = element(env, args, 2);
+    if first.is_null() || same(env, first, alias) == 0 || !element(env, args, 1).is_null()
+        || same(env, class, metadata) == 0 || same(env, element(env, args, 3), class) == 0
+        || same(env, element(env, args, 4), method) == 0 || same(env, first, method) != 0 {
+        return null;
+    }
+    delete(env, first);
+    alias
+}
+
+unsafe extern "system" fn four_int(_: *mut Env, _: Handle, a: i32, b: i32, c: i32, d: i32) {
+    if [a, b, c, d] == [i32::MIN, -42, 7, i32::MAX] { mark(1024); }
+}
+unsafe extern "system" fn four_long(_: *mut Env, _: Handle, a: i64, b: i64, c: i64, d: i64) {
+    if [a, b, c, d] == [i64::MAX, -4294967297, 4294967296, i64::MIN] { mark(2048); }
+}
 
 unsafe fn correct_string(env: *mut Env, value: Handle) -> bool {
     if value.is_null() { return false; }
@@ -72,7 +118,7 @@ unsafe extern "system" fn read(_: *mut Env, _: Handle) -> i64 {
     COVER.load(Ordering::Relaxed) as i64
 }
 unsafe extern "system" fn advance(_: *mut Env, _: Handle, value: i64) -> i64 {
-    if COVER.load(Ordering::Relaxed) != 0x3ff { return -1; }
+    if COVER.load(Ordering::Relaxed) != 0xfff { return -1; }
     value ^ 0x010203
 }
 
@@ -84,6 +130,9 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut Vm, _: Handle) -> i32 {
     let class = find(env, c"dev/ddb/external/MultiStringBridge".as_ptr());
     if class.is_null() { return -1; }
     let methods = [
+        NativeMethod { name: c"invoke".as_ptr(), signature: c"(JLjava/lang/Class;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;".as_ptr(), function: invoke as Handle },
+        NativeMethod { name: c"fourInt".as_ptr(), signature: c"(IIII)V".as_ptr(), function: four_int as Handle },
+        NativeMethod { name: c"fourLong".as_ptr(), signature: c"(JJJJ)V".as_ptr(), function: four_long as Handle },
         NativeMethod { name: c"triple".as_ptr(), signature: c"(JJJLjava/lang/String;)V".as_ptr(), function: triple as Handle },
         NativeMethod { name: c"pair".as_ptr(), signature: c"(JJLjava/lang/String;)V".as_ptr(), function: pair as Handle },
         NativeMethod { name: c"dual".as_ptr(), signature: c"(ILjava/lang/String;Ljava/lang/String;J)V".as_ptr(), function: dual as Handle },

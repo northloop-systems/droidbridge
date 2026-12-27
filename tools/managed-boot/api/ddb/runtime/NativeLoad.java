@@ -9,6 +9,7 @@ import java.io.IOException;
  * and the main thread. No library search or host JVM native app load occurs.
  */
 public final class NativeLoad {
+    static final String GUEST_LIBRARY_DIR = "/fixture";
     private static final StackWalker CALLER = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
     private static volatile Session session;
 
@@ -52,13 +53,22 @@ public final class NativeLoad {
 
     /** Signature intentionally matches exactly the Android app's original call. */
     public static void loadLibrary(String name) {
+        loadEntry(name, CALLER.getCallerClass(), false);
+    }
+
+    /** Compare the exact guest path. Never resolve a caller-supplied host path. */
+    public static void load(String path) {
+        loadEntry(path, CALLER.getCallerClass(), true);
+    }
+
+    private static void loadEntry(String name, Class<?> caller, boolean absolute) {
         Session current = session;
-        Class<?> caller = CALLER.getCallerClass();
         if (current == null || caller.getClassLoader() != current.loader
                 || Thread.currentThread() != current.owner) {
             throw new UnsatisfiedLinkError("library load outside admitted application thread/loader");
         }
-        if (!current.libraryName.equals(name)) {
+        String expected = absolute ? GUEST_LIBRARY_DIR + "/lib" + current.libraryName + ".so" : current.libraryName;
+        if (!expected.equals(name)) {
             throw new UnsatisfiedLinkError("library not present in the admitted native entry: " + name);
         }
         if (current.state == State.LOADED) return;

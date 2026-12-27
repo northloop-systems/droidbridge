@@ -30,12 +30,13 @@ test "$(stat -c %s -- "$apex_image")" = 13783040
 mkdir -p -- "$stage/output/bin" "$stage/output/lib64/bionic"
 (
     cd -- "$stage/output"
-    for file in bin/linker64 lib64/bionic/libc.so lib64/bionic/libdl.so; do
+    for file in bin/linker64 lib64/bionic/libc.so lib64/bionic/libdl.so lib64/bionic/libm.so; do
         # debugfs defaults to read-only; no kernel mount or privileges are used.
         unshare -Urn -- timeout 5s "$debugfs" -R "dump /$file $file" "$apex_image"
     done
 )
 chmod 500 -- "$stage/output/bin/linker64"
+test -s "$stage/output/lib64/bionic/libm.so"
 cp -- "$begin" "$stage/output/crtbegin_dynamic.o"
 cp -- "$end" "$stage/output/crtend_android.o"
 unshare -Urn -- unzip -p "$apex" assets/NOTICE.html.gz > "$stage/output/NOTICE.html.gz"

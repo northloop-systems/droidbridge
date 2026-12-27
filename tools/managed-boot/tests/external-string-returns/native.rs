@@ -72,7 +72,25 @@ unsafe extern "system" fn transfer(env:*mut Env,_:Handle,value:Handle)->Handle {
     }
     ptr::null_mut()
 }
+unsafe extern "system" fn matches_expected(env: *mut Env, _: Handle, value: Handle) -> u8 {
+    u8::from(!value.is_null() && exact(env, value))
+}
 unsafe extern "system" fn state(_: *mut Env,_:Handle)->i64 { COVER.load(Ordering::Relaxed) as i64 }
+#[cfg(dynamic_helper)]
+unsafe extern "system" fn color(_: *mut Env, _: Handle, input: i64) -> i64 {
+    extern "C" {
+        fn dlopen(name: *const core::ffi::c_char, flags: i32) -> Handle;
+        fn dlsym(handle: Handle, name: *const core::ffi::c_char) -> Handle;
+    }
+    if COVER.load(Ordering::Relaxed) != 31 { return -1; }
+    let library = dlopen(c"libexternal_color.so".as_ptr(), 2);
+    if library.is_null() { return -1; }
+    let transform = dlsym(library, c"external_color_transform".as_ptr());
+    if transform.is_null() { return -1; }
+    let apply: unsafe extern "C" fn(i32, i32, i32) -> i32 = core::mem::transmute(transform);
+    (input & !0x00ff_ffff) | i64::from(apply(input as i32, 1, 2))
+}
+#[cfg(not(dynamic_helper))]
 unsafe extern "system" fn color(_: *mut Env,_:Handle,input:i64)->i64 {
     if COVER.load(Ordering::Relaxed) != 31 { -1 } else { input ^ 0x010203 }
 }
@@ -84,6 +102,7 @@ pub unsafe extern "system" fn JNI_OnLoad(vm:*mut Vm,_:Handle)->i32 {
     let owner=find(env,c"dev/ddb/external/StringBridge".as_ptr());
     if owner.is_null(){return -1;}
     let methods=[
+        NativeMethod{name:c"matchesExpected".as_ptr(),signature:c"(Ljava/lang/String;)Z".as_ptr(),function:matches_expected as Handle},
         NativeMethod{name:c"createUtf16".as_ptr(),signature:c"()Ljava/lang/String;".as_ptr(),function:create16 as Handle},
         NativeMethod{name:c"createModifiedUtf8".as_ptr(),signature:c"()Ljava/lang/String;".as_ptr(),function:create8 as Handle},
         NativeMethod{name:c"transfer".as_ptr(),signature:c"(Ljava/lang/String;)Ljava/lang/String;".as_ptr(),function:transfer as Handle},

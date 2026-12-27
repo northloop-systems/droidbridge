@@ -37,7 +37,7 @@ done
 "$rustc" "${common[@]}" --crate-name external_combined --crate-type lib --emit=obj \
     --extern ddb_fixture_jni=libdeveloperjni.rlib "$here/native.rs" -o native.o
 "$lld" -flavor gnu -m aarch64linux --no-undefined -shared -z noexecstack --soname libexternal_entry.so \
-    -rpath '$ORIGIN' -o libexternal_entry.so native.o assets.o surface.o audio.o \
+    -rpath '$ORIGIN' -o libexternal_entry.so native.o assets.o surface.o audio.o "$stage/ndk/libmediandk.so" \
     "$stage/ndk/libandroid.so" "$stage/ndk/libEGL.so" "$stage/ndk/libGLESv3.so" "$stage/ndk/libOpenSLES.so" "$bionic/lib64/bionic/libc.so"
 readelf -h libexternal_entry.so | grep 'Machine:.*AArch64'
 javac -source 8 -target 8 -Xlint:all,-options -Werror -cp "$platform" -d app "$here/CombinedActivity.java" \
@@ -74,7 +74,7 @@ if [[ -n ${DDB_EXTERNAL_TEST_RECEIPT_DIR:-} ]]; then
     printf '%s\n' "$cert" > "$DDB_EXTERNAL_TEST_RECEIPT_DIR/cert.sha256"
     printf '%s\n' "$before" > "$DDB_EXTERNAL_TEST_RECEIPT_DIR/SHA256SUMS"
 fi
-mode=(--ndk-combined-v1 "$stage/ndk" 16777216 --installed-general-combined libexternal_entry.so "$stage/runtime" "$qemu" "$cross" "$llvm" "$lld" "$bionic")
+mode=(--native-class-budget=30000 --ndk-combined-v1 "$stage/ndk" 16777216 --installed-general-combined libexternal_entry.so "$stage/runtime" "$qemu" "$cross" "$llvm" "$lld" "$bionic")
 args=("$sdk" "$platform" "$converter" "$reader" "$renderer" dev.ddb.external "$cert")
 bash "$launch" "${mode[@]}" "${args[@]}" normal-out normal.signed.apk assets.signed.apk 2>launch.stderr || { cat launch.stderr >&2; exit 1; }
 cat launch.stderr >&2

@@ -60,6 +60,7 @@ unsafe fn access(state: &mut State, array: Handle) -> Option<Access> {
 
 pub(super) unsafe extern "system" fn length(env: *mut Env, array: Handle) -> i32 {
     let Some(state) = owner_state(env) else { return -1; };
+    if super::reflection::active(state) { return super::reflection::length(state, array); }
     if let Some(access) = access(state, array) { access.len as i32 }
     else { state.failed = true; -1 }
 }

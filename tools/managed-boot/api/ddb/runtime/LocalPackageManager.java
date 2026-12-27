@@ -94,6 +94,7 @@ final class LocalPackageManager extends PackageManager {
 
     ApplicationInfo appInfo(boolean meta) {
         ApplicationInfo info = new ApplicationInfo();
+        info.nativeLibraryDir = NativeLoad.GUEST_LIBRARY_DIR;
         info.name = profile.applicationName;
         info.className = profile.applicationName;
         info.packageName = profile.packageName;

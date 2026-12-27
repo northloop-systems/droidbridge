@@ -1,7 +1,7 @@
 package android.view;
 
 /** Bounded single-pointer event used by DDB's package runtime fixture. */
-public final class MotionEvent {
+public final class MotionEvent extends InputEvent {
     public static final int ACTION_DOWN = 0;
     public static final int ACTION_UP = 1;
     public static final int ACTION_MOVE = 2;
@@ -19,6 +19,8 @@ public final class MotionEvent {
         this.y = y;
     }
 
+    @Override public int getSource() { return 0x1002; } // SOURCE_TOUCHSCREEN
+    public int getAction() { return action; }
     public int getActionMasked() { return action; }
     public float getX() { return x; }
     public float getY() { return y; }

@@ -104,7 +104,7 @@ pub(crate) struct Entry {
     pub(crate) directory: bool,
     offset: u64,
     crc: u32,
-    deflated: bool,
+    pub(crate) deflated: bool,
 }
 
 #[cfg(feature = "nested-apk-stream")]

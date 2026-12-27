@@ -7,6 +7,7 @@ mod arrays;
 mod strings;
 mod threads;
 mod callbacks;
+mod reflection;
 enum Outcome { Scalar(i64), Reference(Handle) }
 
 struct Session {
@@ -131,7 +132,7 @@ unsafe fn admitted_asset_manager(env: *mut Env, reference: Handle) -> Option<()>
     (admitted == 1 && no_exception(table, env)).then_some(())
 }
 
-unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3], reference: Option<Handle>, second: Option<Handle>) -> Outcome {
+unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, mut packet: g::Call, reference: Option<Handle>, second: Option<Handle>, reflection_args: Option<[Handle; 3]>) -> Outcome {
     let outcome = enter(|| SESSION.with(|slot| {
         if BOOT_OWNER.get() != Some(&thread::current().id()) || FINISHED.load(Ordering::Acquire) || receiver.is_null() {
             return None;
@@ -157,12 +158,24 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
             equal
         };
         if !matches || !no_exception(table, env) { return None; }
-        let mut packet = g::Call::primitives(args);
+        if (method.signature == g::REFLECTION) != reflection_args.is_some() { return None; }
+        if let Some([class, method, array]) = reflection_args {
+            packet.kind = g::REF_REFLECTION;
+            packet.args[1] = i64::from(!class.is_null()) | (i64::from(!method.is_null()) << 1);
+            packet.args[2] = if array.is_null() { -1 } else {
+                let length = table.get_array_length?(env, array);
+                if !no_exception(table, env) || !(0..=g::REFLECTION_ARGS as i32).contains(&length) {
+                    eprintln!("DDB JNI reflection refused: Object[] exceeds argument bound");
+                    return None;
+                }
+                i64::from(length)
+            };
+        }
         let mut string = None;
         let mut array = None;
         if let Some(reference) = reference {
             match method.signature {
-                16 | 17 | 31 | 32 | 33 | 34 => if reference.is_null() { packet.kind = g::REF_NULL; } else {
+                16 | 17 | 31 | 32 | 33 | 34 | 39 => if reference.is_null() { packet.kind = g::REF_NULL; } else {
                     let Some(data) = string_data(env, reference) else {
                         eprintln!("DDB unsupported JNI String argument: exceeds bounds or actual JNI conversion failed");
                         return None;
@@ -216,7 +229,7 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
                     };
                     packet.kind = g::REF_SURFACE;
                     if g::surface_int_signature(method.signature) {
-                        packet.surface_int = Some(i32::try_from(args[0]).ok()?);
+                        packet.surface_int = Some(i32::try_from(packet.args[0]).ok()?);
                     }
                     packet.args = snapshot;
                 },
@@ -251,7 +264,7 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
         let [a,b,c] = packet.args;
         write!(writer, "JVM_GENERAL_CALL {id} {a} {b} {c} {} {} {} {} {}",
             packet.kind, packet.owner, u8::from(packet.alias), packet.utf16, packet.utf8).ok()?;
-        if let Some(value) = packet.surface_int { write!(writer, " {value}").ok()?; }
+        if let Some(value) = packet.trailing_scalar() { write!(writer, " {value}").ok()?; }
         writer.write_all(b"\n").ok()?;
         if let Some((units, bytes)) = string {
             for unit in units { write!(writer, "{unit:04x}").ok()?; }
@@ -270,6 +283,9 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
         }
         if let Some(values) = array { arrays::write_payload(&mut writer, packet.kind, &values)?; }
         writer.flush().ok()?;
+        if let Some(inputs) = reflection_args {
+            return reflection::serve(env, receiver, inputs, packet.args[2], &mut reader, &mut writer);
+        }
         if matches!(method.signature, 30 | 31) {
             return strings::finish(env, method.signature, packet, reference, &mut reader);
         }
@@ -297,13 +313,13 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
 }
 
 unsafe fn invoke(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3], reference: Option<Handle>) -> i64 {
-    match invoke_any(env, receiver, id, args, reference, None) {
+    match invoke_any(env, receiver, id, g::Call::primitives(args), reference, None, None) {
         Outcome::Scalar(value) => value,
         Outcome::Reference(_) => std::process::abort(),
     }
 }
 unsafe fn invoke_ref(env: *mut Env, receiver: Handle, id: usize, reference: Option<Handle>) -> Handle {
-    match invoke_any(env, receiver, id, [0; 3], reference, None) {
+    match invoke_any(env, receiver, id, g::Call::primitives([0; 3]), reference, None, None) {
         Outcome::Reference(handle) => handle,
         Outcome::Scalar(_) => std::process::abort(),
     }
@@ -363,6 +379,9 @@ unsafe extern "system" fn call_zz<const ID: usize>(env: *mut Env, receiver: Hand
 unsafe extern "system" fn call_string<const ID: usize>(env: *mut Env, receiver: Handle, string: Handle) {
     let _ = invoke(env, receiver, ID, [0, 0, 0], Some(string));
 }
+unsafe extern "system" fn call_string_bool<const ID: usize>(env: *mut Env, receiver: Handle, string: Handle) -> u8 {
+    invoke(env, receiver, ID, [0; 3], Some(string)) as u8
+}
 unsafe extern "system" fn call_isj<const ID: usize>(env: *mut Env, receiver: Handle, a: i32, string: Handle, b: i64) {
     let _ = invoke(env, receiver, ID, [i64::from(a), b, 0], Some(string));
 }
@@ -394,7 +413,24 @@ unsafe extern "system" fn call_jjs<const ID: usize>(env: *mut Env, receiver: Han
     let _ = invoke(env, receiver, ID, [a, b, 0], Some(string));
 }
 unsafe extern "system" fn call_issj<const ID: usize>(env: *mut Env, receiver: Handle, a: i32, first: Handle, second: Handle, b: i64) {
-    let _ = invoke_any(env, receiver, ID, [i64::from(a), b, 0], Some(first), Some(second));
+    let _ = invoke_any(env, receiver, ID, g::Call::primitives([i64::from(a), b, 0]), Some(first), Some(second), None);
+}
+
+unsafe extern "system" fn call_four_long<const ID: usize>(env: *mut Env, receiver: Handle, a: i64, b: i64, c: i64, d: i64) {
+    let mut packet = g::Call::primitives([a, b, c]);
+    packet.fourth = Some(d);
+    let _ = invoke_any(env, receiver, ID, packet, None, None, None);
+}
+unsafe extern "system" fn call_reflection<const ID: usize>(
+    env: *mut Env, receiver: Handle, key: i64, class: Handle, method: Handle, array: Handle,
+) -> Handle {
+    match invoke_any(env, receiver, ID, g::Call::primitives([key, 0, 0]), None, None, Some([class, method, array])) {
+        Outcome::Reference(value) => value,
+        Outcome::Scalar(_) => std::process::abort(),
+    }
+}
+unsafe extern "system" fn call_four_int<const ID: usize>(env: *mut Env, receiver: Handle, a: i32, b: i32, c: i32, d: i32) {
+    call_four_long::<ID>(env, receiver, a.into(), b.into(), c.into(), d.into());
 }
 
 unsafe extern "system" fn call_int_surface_void<const ID: usize>(env: *mut Env, receiver: Handle, value: i32, surface: Handle) {
@@ -465,6 +501,10 @@ fn trampoline(signature: usize, id: usize) -> Option<Handle> {
         37 => slots!(call_int_surface_void),
         38 => slots!(call_int_surface_bool),
         g::APP_REF_BOOL => slots!(call_app_ref_bool),
+        39 => slots!(call_string_bool),
+        40 => slots!(call_four_int),
+        41 => slots!(call_four_long),
+        g::REFLECTION => slots!(call_reflection),
         _ => None,
     }
 }

@@ -13,7 +13,9 @@ MAX_MANAGED_CLASSES = 50000
 MAX_LARGE_CLASS_DATA = 2_000_000
 DEX_NAME = re.compile(r"classes(?:[2-9]|[1-9][0-9]+)?\.dex\Z")
 RESERVED = ("java/", "javax/", "jdk/", "sun/", "com/sun/", "android/", "ddb/")
-GENERAL_EXTRA = frozenset(("(Ljava/lang/String;)V", "(ILjava/lang/String;J)V", "(II)V",
+GENERAL_EXTRA = frozenset(("(Ljava/lang/String;)V", "(Ljava/lang/String;)Z", "(ILjava/lang/String;J)V", "(II)V",
+                           "(IIII)V", "(JJJJ)V",
+                           "(JLjava/lang/Class;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;",
                            "(JJ)V", "(JJZ)V", "(Ljava/lang/Object;)V", "([B)V", "([I)V", "()[B", "()[I", "([B)[B", "([I)[I", "()Ljava/lang/String;", "(Ljava/lang/String;)Ljava/lang/String;", "(JJJLjava/lang/String;)V", "(JJLjava/lang/String;)V", "(ILjava/lang/String;Ljava/lang/String;J)V"))
 
 SURFACE_DESCRIPTORS = frozenset(("(Landroid/view/Surface;)I", "(Landroid/view/Surface;)V", "(ILandroid/view/Surface;)V", "(ILandroid/view/Surface;)Z"))
@@ -85,10 +87,17 @@ def dex_classes(data, declarations, native, general=False, surface=False, native
     for i in range(count):
         entry = table + 32 * i
         descriptor = typename(u32(entry))
-        if not re.fullmatch(r"L(?:[A-Za-z0-9_$]+/)*[A-Za-z0-9_$]+;", descriptor):
+        # DEX binary names can contain hyphens, including package-info and
+        # generated library packages that are not Java source identifiers.
+        if not re.fullmatch(r"L(?:[A-Za-z0-9_$-]+/)*[A-Za-z0-9_$-]+;", descriptor):
             fail("unsupported DEX class descriptor: " + descriptor)
         name = descriptor[1:-1]
-        if name.startswith(RESERVED):
+        # These libraries ship in the APK. Keep JDK subpackages such as
+        # javax/annotation/processing reserved.
+        bundled = (name.startswith("android/support/") or
+                   name.rpartition("/")[0] in ("javax/annotation", "javax/annotation/meta",
+                                               "javax/annotation/concurrent", "javax/inject"))
+        if name.startswith(RESERVED) and not bundled:
             fail("reserved runtime class: " + descriptor)
         body = u32(entry + 24)
         if body:
@@ -126,8 +135,6 @@ def dex_classes(data, declarations, native, general=False, surface=False, native
                             fail("unsupported installed native declaration " + declaration)
                         staticness = "S" if flags & 8 else "I"
                         if general:
-                            if not re.fullmatch(r"\([IJZ]?\)[VIJZ]", signature) and signature not in GENERAL_EXTRA and not (class_budget == MAX_CLASSES and app_reference_class(signature)) and not (surface and signature in SURFACE_DESCRIPTORS) and not (native_assets and signature in ASSET_DESCRIPTORS):
-                                fail("unsupported installed JNI descriptor " + declaration)
                             if any(d[:3] == (owner, method_name, signature) for d in declarations):
                                 fail("duplicate installed native declaration " + declaration)
                             if len(declarations) >= 128 or len({d[0] for d in declarations} | {owner}) > 32:
@@ -163,7 +170,13 @@ def asset_only_extent(archive, members):
             if archive.read(member).hex() == "02000c00280000000000000001001c001c0000000000000000000000000100001c00000000000000":
                 continue
             return 0
-        if (not name.startswith("assets/") or member.file_size > MAX_APK
+        if not member.is_dir() and name in ("META-INF/MANIFEST.MF", "META-INF/BNDLTOOL.SF",
+                                            "META-INF/BNDLTOOL.RSA", "stamp-cert-sha256"):
+            if not 0 < member.file_size <= (32 if name == "stamp-cert-sha256" else 1024**2):
+                return 0
+            continue
+        limit = 2 * MAX_APK if member.compress_type == zipfile.ZIP_STORED else MAX_APK
+        if (not name.startswith("assets/") or member.file_size > limit
                 or name.rstrip("/").lower().endswith((".so", ".dex", ".class", ".apk", ".jar"))):
             return 0
         assets |= not member.is_dir()
@@ -201,7 +214,7 @@ def scan(paths, native=None, general=False, dependencies=False, surface=False, n
                     if not re.fullmatch(r"lib/arm64-v8a/lib[A-Za-z0-9_+.-]{1,96}\.so", name) or ".." in name or name in modules or len(modules) >= 32:
                         fail("invalid or duplicate installed ARM64 module " + name)
                     is_entry = name == "lib/arm64-v8a/" + native
-                    if (is_entry and i != 0) or (not dependencies and (i or found_native or not is_entry)):
+                    if not dependencies and (i or found_native or not is_entry):
                         fail("unsupported native ELF entry " + name + "; explicit dependency profile required")
                     modules.add(name)
                     found_native = found_native or is_entry
@@ -219,6 +232,15 @@ def scan(paths, native=None, general=False, dependencies=False, surface=False, n
     if not result:
         fail("base has no managed DEX classes")
     if general:
+        unsupported = [owner + "->" + method + sig for owner, method, sig, _ in declarations
+                       if not (re.fullmatch(r"\([IJZ]?\)[VIJZ]", sig) or sig in GENERAL_EXTRA
+                               or (class_budget == MAX_CLASSES and app_reference_class(sig))
+                               or (surface and sig in SURFACE_DESCRIPTORS)
+                               or (native_assets and sig in ASSET_DESCRIPTORS))]
+        if unsupported:
+            fail(f"unsupported installed JNI descriptor {unsupported[0]} "
+                 f"({len(unsupported)} unsupported of {len(declarations)} native methods, "
+                 f"{len(result)} classes)")
         owners = {owner[1:-1] for owner, _, _, _ in declarations}
         reference_types = {app_reference_class(sig) for _, _, sig, _ in declarations} - {None}
         if len(owners | reference_types) > 32:
@@ -253,8 +275,8 @@ def main():
             class_budget = int(value)
             native_class_budget = option.startswith("--native-class-budget=")
     command, inventory, *paths = args
-    if native_class_budget and command not in ("apk-general", "jar"):
-        fail("larger native class budget requires explicit general scalar admission")
+    if native_class_budget and command not in ("apk-general", "apk-combined", "jar"):
+        fail("larger native class budget requires general scalar or combined admission")
     if not native_class_budget and class_budget != MAX_CLASSES and command not in ("apk", "jar"):
         fail("larger class budget is managed-only")
     if command == "apk":

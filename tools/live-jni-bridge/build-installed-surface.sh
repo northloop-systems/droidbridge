@@ -32,6 +32,7 @@ for component in native-window configuration; do
 done
 unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_installed_looper "$repo/compat/looper/src/lib.rs" -o "$scratch/looper.o"
 unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_installed_surface "$here/src/installed_surface.rs" -o "$scratch/surface.o"
+unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_installed_sensors "$here/src/sensors.rs" -o "$scratch/sensors.o"
 unshare -Urn -- "$rustc" --edition=2021 --target=aarch64-linux-android --crate-type staticlib \
     --cfg installed_asset_lib -D warnings -C panic=abort -C relocation-model=pic -C opt-level=2 \
     --crate-name ddb_installed_assets "$repo/compat/assets-abi/src/lib.rs" -o "$scratch/assets.a"
@@ -54,11 +55,12 @@ looper = re.findall(r"^\s+([A-Za-z][A-Za-z0-9_]*);$", (repo/"compat/looper/expor
 assert len(looper) == 9
 symbols.extend(assets)
 symbols.extend(looper)
-assert len(symbols) == len(set(symbols)) == 59
+symbols.extend(re.findall(r'pub (?:unsafe )?extern "C" fn (ASensor\w+)\(', (repo/"tools/live-jni-bridge/src/sensors.rs").read_text()))
+assert len(symbols) == len(set(symbols)) == 74
 out.write_text("{\n  global:\n" + "".join("    "+s+";\n" for s in sorted(symbols)) + "  local: *;\n};\n")
 PY
 unshare -Urn -- "$lld" "${shared[@]}" --version-script="$scratch/android.map" --soname libandroid.so \
-    -o "$out/libandroid.so" "$scratch/native-window.o" "$scratch/configuration.o" "$scratch/surface.o" "$scratch/looper.o" \
+    -o "$out/libandroid.so" "$scratch/native-window.o" "$scratch/configuration.o" "$scratch/surface.o" "$scratch/looper.o" "$scratch/sensors.o" \
     --whole-archive "$scratch/assets.a" --no-whole-archive "$bionic/lib64/bionic/libc.so"
 gles="$repo/tools/gles-probe"
 unshare -Urn -- "$rustc" "${guest[@]}" --cfg installed_surface "${combined[@]}" --crate-name ddb_egl_guest "$gles/src/egl_guest.rs" -o "$scratch/egl.o"
@@ -82,8 +84,10 @@ if [[ $# == 5 ]]; then
         -o "$out/libOpenSLES.so" "$scratch/audio.o" "$bionic/lib64/bionic/libc.so"
     readelf -h "$out/libOpenSLES.so" | grep 'Machine:.*AArch64' >/dev/null
     readelf -d "$out/libOpenSLES.so" | grep -F 'Library soname: [libOpenSLES.so]' >/dev/null
-    (cd "$out"; sha256sum -- libandroid.so liblog.so libEGL.so libGLESv3.so host-egl libOpenSLES.so > ndk-combined-v1.sha256)
-    chmod 400 "$out/"{libOpenSLES.so,ndk-combined-v1.sha256}
+    unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_media_format "$repo/compat/media-format/src/lib.rs" -o "$scratch/media.o"
+    unshare -Urn -- "$lld" "${shared[@]}" --soname libmediandk.so -o "$out/libmediandk.so" "$scratch/media.o" "$bionic/lib64/bionic/libc.so"
+    (cd "$out"; sha256sum -- libandroid.so liblog.so libEGL.so libGLESv3.so host-egl libOpenSLES.so libmediandk.so > ndk-combined-v1.sha256)
+    chmod 400 "$out/"{libOpenSLES.so,libmediandk.so,ndk-combined-v1.sha256}
     rm -- "$out/ndk-surface-v1.sha256"
     echo 'DDB installed combined registry built: native assets, dedicated Surface and OpenSL transports'
 else

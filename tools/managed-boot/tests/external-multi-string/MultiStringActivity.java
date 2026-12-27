@@ -15,6 +15,34 @@ public final class MultiStringActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         MultiStringBridge first = new MultiStringBridge();
+        String mode = getApplicationInfo().metaData.getString("multi-string-mode");
+        try {
+            Class<?> type = MultiStringBridge.class;
+            java.lang.reflect.Method read = type.getDeclaredMethod("read");
+            Object[] args = {first, null, first, type, read};
+            if (MultiStringBridge.invoke(Long.MIN_VALUE, type, read, args) != first
+                    || MultiStringBridge.invoke(1, type, read, args) != long.class
+                    || !"read".equals(MultiStringBridge.invoke(2, type, read, args))
+                    || MultiStringBridge.invoke(3, null, null, null) != null
+                    || MultiStringBridge.invoke(4, type, read, args) != args)
+                throw new AssertionError("JNI reflection identity or metadata mismatch");
+            if ("stale-reflection".equals(mode)) {
+                MultiStringBridge.invoke(5, type, read, args);
+                throw new AssertionError("stale reflection accepted");
+            }
+            if ("unknown-getter".equals(mode)) {
+                MultiStringBridge.invoke(6, type, read, args);
+                throw new AssertionError("unsupported getter accepted");
+            }
+            if ("oversize-objects".equals(mode)) {
+                MultiStringBridge.invoke(4, type, read, new Object[17]);
+                throw new AssertionError("oversized Object[] accepted");
+            }
+        } catch (NoSuchMethodException failure) {
+            throw new AssertionError(failure);
+        }
+        first.fourInt(Integer.MIN_VALUE, -42, 7, Integer.MAX_VALUE);
+        MultiStringBridge.fourLong(Long.MAX_VALUE, -4294967297L, 4294967296L, Long.MIN_VALUE);
         String value = "A\u0000\uD83D\uDE03Z", equal = new String(value);
         String different = "B\u0000\uD83D\uDE03Y";
         if (value == equal || !value.equals(equal)) throw new AssertionError("identity fixture");
@@ -28,7 +56,6 @@ public final class MultiStringActivity extends Activity {
         first.dual(2, null, value, -9L);
         first.dual(3, value, null, 0L);
         first.dual(4, null, null, 7L);
-        String mode = getApplicationInfo().metaData.getString("multi-string-mode");
         if ("oversize".equals(mode)) {
             first.dual(5, value, new String(new char[2049]), 0L);
             throw new AssertionError("oversized second String accepted");
@@ -41,7 +68,7 @@ public final class MultiStringActivity extends Activity {
             first.dual(7, value, equal, 0L);
             throw new AssertionError("wrong String pointer accepted");
         }
-        if (first.read() != 0x3ffL) throw new AssertionError("native dual String coverage");
+        if (first.read() != 0xfffL) throw new AssertionError("native four-scalar and dual String coverage");
         final int rgb;
         try (InputStream in = getAssets().open("color.bin")) {
             long input = 0;
