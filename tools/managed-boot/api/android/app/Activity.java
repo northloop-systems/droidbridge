@@ -32,12 +32,18 @@ public class Activity extends ContextThemeWrapper {
         if (getBaseContext() != context) throw new IllegalStateException("activity did not attach its context");
     }
 
-    protected void onCreate(Bundle state) { }
-    protected void onStart() { }
-    protected void onResume() { }
-    protected void onPause() { }
-    protected void onStop() { }
-    protected void onDestroy() { }
+    protected void onCreate(Bundle state) { lifecycle(callback -> callback.onActivityCreated(this, state)); }
+    protected void onStart() { lifecycle(callback -> callback.onActivityStarted(this)); }
+    protected void onResume() { lifecycle(callback -> callback.onActivityResumed(this)); }
+    protected void onPause() { lifecycle(callback -> callback.onActivityPaused(this)); }
+    protected void onStop() { lifecycle(callback -> callback.onActivityStopped(this)); }
+    protected void onDestroy() { lifecycle(callback -> callback.onActivityDestroyed(this)); }
+    protected void onPostResume() { }
+    // The bounded cold-launch driver does not save/recreate instance state.
+    protected void onSaveInstanceState(Bundle state) {
+        if (state == null) throw new NullPointerException("state");
+        lifecycle(callback -> callback.onActivitySaveInstanceState(this, state));
+    }
     public void onConfigurationChanged(Configuration configuration) { }
     public boolean onTouchEvent(MotionEvent event) { return false; }
 
@@ -76,12 +82,12 @@ public class Activity extends ContextThemeWrapper {
         } finally {
             running = false;
             try {
-                onPause();
-                onStop();
+                performPause();
+                performStop();
             } finally {
                 window.ddbHide();
             }
-            onDestroy();
+            performDestroy();
         }
     }
 
@@ -92,13 +98,13 @@ public class Activity extends ContextThemeWrapper {
             throw new IllegalStateException("fixture touch did not reach the Activity");
         }
         running = false;
-        onPause();
+        performPause();
         if (dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 2, 2))) {
             throw new IllegalStateException("paused touch escaped Activity gate");
         }
         System.err.println("DDB Activity refused input while paused");
         running = true;
-        onResume();
+        performResume();
         window.ddbResize(40, 30);
         onConfigurationChanged(getResources().getConfiguration());
     }
@@ -111,10 +117,42 @@ public class Activity extends ContextThemeWrapper {
     private void launch() {
         if (application == null || launchAttempted) throw new IllegalStateException("Activity is not available to launch");
         launchAttempted = true;
+        lifecycle(callback -> callback.onActivityPreCreated(this, null));
         onCreate(null);
+        lifecycle(callback -> callback.onActivityPostCreated(this, null));
+        lifecycle(callback -> callback.onActivityPreStarted(this));
         onStart();
+        lifecycle(callback -> callback.onActivityPostStarted(this));
         running = true;
+        performResume();
+    }
+
+    private void lifecycle(java.util.function.Consumer<Application.ActivityLifecycleCallbacks> event) {
+        requireMainThread();
+        if (application == null) throw new IllegalStateException("activity not attached");
+        application.dispatchLifecycle(event);
+    }
+
+    private void performResume() {
+        lifecycle(callback -> callback.onActivityPreResumed(this));
         onResume();
+        onPostResume();
+        lifecycle(callback -> callback.onActivityPostResumed(this));
+    }
+    private void performPause() {
+        lifecycle(callback -> callback.onActivityPrePaused(this));
+        onPause();
+        lifecycle(callback -> callback.onActivityPostPaused(this));
+    }
+    private void performStop() {
+        lifecycle(callback -> callback.onActivityPreStopped(this));
+        onStop();
+        lifecycle(callback -> callback.onActivityPostStopped(this));
+    }
+    private void performDestroy() {
+        lifecycle(callback -> callback.onActivityPreDestroyed(this));
+        onDestroy();
+        lifecycle(callback -> callback.onActivityPostDestroyed(this));
     }
 
     private String finishCanvas() {
