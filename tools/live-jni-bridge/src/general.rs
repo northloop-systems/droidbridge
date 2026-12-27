@@ -6,6 +6,13 @@ pub const MAX_CALLS: usize = 256;
 pub const MAX_PLAN_BYTES: usize = 32768;
 pub const APP_REF_VOID: usize = 39;
 pub const APP_REF_BOOL: usize = 40;
+pub const APP_REFS_2_VOID: usize = 41;
+pub const APP_REFS_2_BOOL: usize = 42;
+pub const APP_REFS_3_VOID: usize = 43;
+pub const APP_REFS_3_BOOL: usize = 44;
+pub const fn multi_arity(signature: usize) -> usize {
+    match signature { 41 | 42 => 2, 43 | 44 => 3, _ => 0 }
+}
 pub const MAX_DESCRIPTOR: usize = 246;
 pub const SIGNATURES: [&[u8]; 39] = [
     b"()V\0", b"()I\0", b"()J\0", b"()Z\0",
@@ -38,25 +45,55 @@ pub struct Method {
     pub signature: usize,
     pub is_static: bool,
     pub reference_class: usize,
+    pub extra_reference_classes: [usize; 2],
 }
 impl Method {
-    const EMPTY: Self = Self { name: [0; 65], len: 0, owner: 0, signature: 0, is_static: false, reference_class: NO_OWNER };
+    const EMPTY: Self = Self { name: [0; 65], len: 0, owner: 0, signature: 0, is_static: false, reference_class: NO_OWNER, extra_reference_classes: [NO_OWNER; 2] };
     pub fn bytes(&self) -> &[u8] { &self.name[..self.len] }
     pub fn descriptor<'a>(&self, plan: &Plan, buffer: &'a mut [u8; MAX_DESCRIPTOR]) -> Option<&'a [u8]> {
         if let Some(sig) = SIGNATURES.get(self.signature) { return Some(sig); }
-        let suffix = match self.signature {
-            APP_REF_VOID => b";)V\0",
-            APP_REF_BOOL => b";)Z\0",
+        let (count, result) = match self.signature {
+            APP_REF_VOID => (1, b'V'), APP_REF_BOOL => (1, b'Z'),
+            APP_REFS_2_VOID => (2, b'V'), APP_REFS_2_BOOL => (2, b'Z'),
+            APP_REFS_3_VOID => (3, b'V'), APP_REFS_3_BOOL => (3, b'Z'),
             _ => return None,
         };
-        let name = plan.classes.get(self.reference_class)?.bytes();
-        let end = 2 + name.len();
-        buffer[..2].copy_from_slice(b"(L");
-        buffer[2..end].copy_from_slice(name);
-        buffer[end..end+suffix.len()].copy_from_slice(suffix);
-        Some(&buffer[..end+suffix.len()])
+        buffer[0] = b'(';
+        let mut end = 1;
+        for argument in 0..count {
+            let name = plan.classes.get(self.argument_class(argument))?.bytes();
+            *buffer.get_mut(end)? = b'L';
+            end += 1;
+            buffer.get_mut(end..end + name.len())?.copy_from_slice(name);
+            end += name.len();
+            *buffer.get_mut(end)? = b';';
+            end += 1;
+        }
+        buffer.get_mut(end..end + 3)?.copy_from_slice(&[b')', result, 0]);
+        Some(&buffer[..end + 3])
+    }
+    pub fn argument_class(&self, index: usize) -> usize {
+        if index == 0 { self.reference_class } else { self.extra_reference_classes[index - 1] }
     }
     pub fn valid_packet(&self, packet: Call, class_count: usize) -> bool {
+        let count = multi_arity(self.signature);
+        if count != 0 {
+            if packet.kind != REF_NONE || packet.owner != NO_OWNER || packet.alias
+                || packet.surface_int.is_some() || packet.utf8 != 0 || packet.utf16 != 0
+                || packet.args[count..].iter().any(|&id| id != 0) { return false; }
+            return packet.args[..count].iter().enumerate().all(|(i, &id)| {
+                let class = self.argument_class(i);
+                class < class_count && match id {
+                    -1 => true,
+                    0 => !self.is_static && class == self.owner,
+                    positive if (1..=i as i64 + 1).contains(&positive) => {
+                        let source = positive as usize - 1;
+                        packet.args[source] == positive && self.argument_class(source) == class
+                    }
+                    _ => false,
+                }
+            });
+        }
         packet.valid(self.signature, class_count)
             && (!packet.alias || !self.is_static && packet.owner == self.owner)
             && (self.reference_class == NO_OWNER || packet.kind == REF_NULL
@@ -64,17 +101,31 @@ impl Method {
     }
 }
 
-fn app_reference_name(descriptor: &[u8]) -> Option<(&[u8], usize)> {
-    let payload = descriptor.strip_prefix(b"(L")?;
-    let (name, signature) = if let Some(name) = payload.strip_suffix(b";)V") {
-        (name, APP_REF_VOID)
-    } else {
-        (payload.strip_suffix(b";)Z")?, APP_REF_BOOL)
+fn app_reference_names(descriptor: &[u8]) -> Option<([&[u8]; 3], usize)> {
+    let payload = descriptor.strip_prefix(b"(")?;
+    let (mut args, boolean) = if let Some(args) = payload.strip_suffix(b")V") {
+        (args, false)
+    } else { (payload.strip_suffix(b")Z")?, true) };
+    let mut names = [&b""[..]; 3];
+    let mut count = 0;
+    while !args.is_empty() {
+        let class = args.strip_prefix(b"L")?;
+        let end = class.iter().position(|&b| b == b';')?;
+        let name = &class[..end];
+        if !super::valid_class(name) || !name.contains(&b'/')
+            || [b"java/".as_slice(), b"javax/", b"jdk/", b"sun/", b"com/sun/", b"android/", b"ddb/"]
+                .iter().any(|prefix| name.starts_with(prefix)) { return None; }
+        *names.get_mut(count)? = name;
+        count += 1;
+        args = &class[end + 1..];
+    }
+    let signature = match (count, boolean) {
+        (1, false) => APP_REF_VOID, (1, true) => APP_REF_BOOL,
+        (2, false) => APP_REFS_2_VOID, (2, true) => APP_REFS_2_BOOL,
+        (3, false) => APP_REFS_3_VOID, (3, true) => APP_REFS_3_BOOL,
+        _ => return None,
     };
-    if !super::valid_class(name) || !name.contains(&b'/')
-        || [b"java/".as_slice(), b"javax/", b"jdk/", b"sun/", b"com/sun/", b"android/", b"ddb/"]
-            .iter().any(|prefix| name.starts_with(prefix)) { return None; }
-    Some((name, signature))
+    Some((names, signature))
 }
 
 pub struct Plan {
@@ -102,9 +153,9 @@ pub fn asset_signature(signature: usize) -> bool { matches!(signature, 29 | 35) 
 pub fn surface_int_signature(signature: usize) -> bool { matches!(signature, 37 | 38) }
 
 pub fn result_valid(signature: usize, value: i64) -> bool {
-    if matches!(signature, 38 | APP_REF_BOOL) { return value == 0 || value == 1; }
+    if matches!(signature, 38 | APP_REF_BOOL | APP_REFS_2_BOOL | APP_REFS_3_BOOL) { return value == 0 || value == 1; }
     if matches!(signature, 22 | 29) { return i32::try_from(value).is_ok(); }
-    if signature >= 16 { return (signature < SIGNATURES.len() || signature == APP_REF_VOID) && value == 0; }
+    if signature >= 16 { return (signature < SIGNATURES.len() || matches!(signature, APP_REF_VOID | APP_REFS_2_VOID | APP_REFS_3_VOID)) && value == 0; }
     match signature % 4 {
         0 => value == 0,
         1 => i32::try_from(value).is_ok(),
@@ -449,17 +500,25 @@ impl Plan {
             let is_static = match fields.next()? { b"S" => true, b"I" => false, _ => return None };
             let name = fields.next()?;
             let sig = fields.next()?;
-            let (signature, reference_class) = if let Some(signature) = SIGNATURES.iter().position(|s| &s[..s.len()-1] == sig) {
-                (signature, NO_OWNER)
+            let (signature, classes) = if let Some(signature) = SIGNATURES.iter().position(|s| &s[..s.len()-1] == sig) {
+                (signature, [NO_OWNER; 3])
             } else {
-                let (name, signature) = app_reference_name(sig)?;
-                let class = plan.classes[..class_count].iter().position(|class| class.bytes() == name)?;
-                (signature, class)
+                let (names, signature) = app_reference_names(sig)?;
+                let mut classes = [NO_OWNER; 3];
+                for (slot, name) in classes.iter_mut().zip(names) {
+                    if !name.is_empty() {
+                        *slot = plan.classes[..class_count].iter().position(|class| class.bytes() == name)?;
+                    }
+                }
+                (signature, classes)
             };
-            if owner >= class_count || !super::valid_identifier(name) || sig.len() >= MAX_DESCRIPTOR || fields.next().is_some()
-                || plan.methods[..slot].iter().any(|m| m.owner == owner && m.signature == signature && m.reference_class == reference_class && m.bytes() == name) {
-                return None;
-            }
+            let [reference_class, first_extra, second_extra] = classes;
+            let extra_reference_classes = [first_extra, second_extra];
+            if owner >= class_count || !super::valid_identifier(name) || sig.len() >= MAX_DESCRIPTOR
+                || fields.next().is_some()
+                || plan.methods[..slot].iter().any(|m| m.owner == owner && m.signature == signature
+                    && m.reference_class == reference_class && m.extra_reference_classes == extra_reference_classes
+                    && m.bytes() == name) { return None; }
             let method = &mut plan.methods[slot];
             method.name[..name.len()].copy_from_slice(name);
             method.len = name.len();
@@ -467,9 +526,10 @@ impl Plan {
             method.signature = signature;
             method.is_static = is_static;
             method.reference_class = reference_class;
+            method.extra_reference_classes = extra_reference_classes;
         }
         if (0..class_count).any(|owner| !plan.methods[..method_count].iter()
-            .any(|m| m.owner == owner || m.reference_class == owner)) { return None; }
+            .any(|m| m.owner == owner || m.reference_class == owner || m.extra_reference_classes.contains(&owner))) { return None; }
         Some(plan)
     }
 }

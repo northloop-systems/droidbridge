@@ -33,6 +33,7 @@ public final class StageInstalledNative {
     private static final String ENTRY_ALIAS = "libddb_admitted_module.so";
     private static final Set<String> PLATFORM = Set.of("libc.so", "libdl.so");
     private static final Set<String> SCALAR_RUNTIME = Set.of("liblog.so", "libandroid.so");
+    private static final Set<String> INFLATE_RUNTIME = Set.of("liblog.so", "libandroid.so", "libz.so");
     private static final Set<String> AUDIO_RUNTIME = Set.of("liblog.so", "libandroid.so", "libOpenSLES.so");
     private static final Set<String> COMBINED_RUNTIME = Set.of("liblog.so", "libandroid.so", "libEGL.so", "libGLESv3.so", "libOpenSLES.so");
     private static final Set<String> SURFACE_RUNTIME = Set.of("liblog.so", "libandroid.so", "libEGL.so", "libGLESv3.so");
@@ -285,6 +286,7 @@ public final class StageInstalledNative {
             if (option.equals("--ndk-scalar-v1") && runtimeProfile.isEmpty()) runtimeProfile = SCALAR_RUNTIME;
             else if (option.equals("--ndk-audio-v1") && runtimeProfile.isEmpty()) runtimeProfile = AUDIO_RUNTIME;
             else if (option.equals("--ndk-surface-v1") && runtimeProfile.isEmpty()) runtimeProfile = SURFACE_RUNTIME;
+            else if (option.equals("--ndk-inflate-v1") && runtimeProfile.isEmpty()) runtimeProfile = INFLATE_RUNTIME;
             else if (option.equals("--ndk-combined-v1") && runtimeProfile.isEmpty()) runtimeProfile = COMBINED_RUNTIME;
             else if (option.startsWith("--asset-split-budget=") && assetBudget == 0) {
                 String number = option.substring("--asset-split-budget=".length());
@@ -303,7 +305,7 @@ public final class StageInstalledNative {
         }
         args = java.util.Arrays.copyOfRange(args, first, args.length);
         require(args.length >= 7 && args.length <= 14,
-                "[--ndk-scalar-v1|--ndk-surface-v1|--ndk-audio-v1|--ndk-combined-v1] [--native-budget=BYTES] [--asset-split-budget=BYTES] reader bundle expected-package expected-cert-sha256 entry-basename private-stage exact-members required");
+                "[--ndk-scalar-v1|--ndk-inflate-v1|--ndk-surface-v1|--ndk-audio-v1|--ndk-combined-v1] [--native-budget=BYTES] [--asset-split-budget=BYTES] reader bundle expected-package expected-cert-sha256 entry-basename private-stage exact-members required");
         Path bundle = Path.of(args[1]), out = Path.of(args[5]);
         require(args[3].matches("[0-9a-f]{64}") && basename(args[4]) && !RESERVED_RUNTIME.contains(args[4]),
                 "invalid expected signer or installed entry basename");

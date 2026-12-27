@@ -9,6 +9,9 @@ mod threads;
 mod strings;
 mod callbacks;
 
+// Never reissue a deleted class-token address in the same or a later call.
+const MULTI_CLASS_GENERATIONS: usize = 4;
+
 #[repr(C)]
 struct State {
     prefix: Env,
@@ -19,6 +22,11 @@ struct State {
     receiver_tokens: [u8; MAX_CALLS],
     argument_tokens: [u8; MAX_CALLS],
     argument_class_tokens: [u8; MAX_CALLS],
+    multi_tokens: [[u8; 3]; MAX_CALLS],
+    multi_class_tokens: [[[u8; MULTI_CLASS_GENERATIONS]; 3]; MAX_CALLS],
+    multi_live: [bool; 3],
+    multi_class_live: [[bool; MULTI_CLASS_GENERATIONS]; 3],
+    multi_class_next: [usize; 3],
     local_class_tokens: [u8; MAX_CALLS],
     active_method: Option<usize>,
     call: usize,
@@ -110,6 +118,17 @@ unsafe fn identity(state: &mut State, reference: Handle) -> Option<(u8, usize)> 
     if state.receiver_live && reference == ptr::addr_of_mut!(state.receiver_tokens[state.call]).cast() {
         return Some(if method.is_static { (2, method.owner) } else { (1, 0) });
     }
+    for i in 0..g::multi_arity(method.signature) {
+        if state.multi_live[i] && reference == ptr::addr_of_mut!(state.multi_tokens[state.call][i]).cast() {
+            return Some((1, state.packet.args[i] as usize));
+        }
+        for generation in 0..state.multi_class_next[i] {
+            if state.multi_class_live[i][generation]
+                && reference == ptr::addr_of_mut!(state.multi_class_tokens[state.call][i][generation]).cast() {
+                return Some((2, method.argument_class(i)));
+            }
+        }
+    }
     if state.argument_live && reference == ptr::addr_of_mut!(state.argument_tokens[state.call]).cast() {
         return Some((1, if state.packet.alias { 0 } else { 1 }));
     }
@@ -163,6 +182,15 @@ unsafe extern "system" fn object_class(env: *mut Env, object: Handle) -> Handle 
         state.class_live = true;
         return ptr::addr_of_mut!(state.local_class_tokens[state.call]).cast();
     }
+    for i in 0..g::multi_arity(state.plan.methods[method].signature) {
+        if state.multi_live[i] && object == ptr::addr_of_mut!(state.multi_tokens[state.call][i]).cast() {
+            let generation = state.multi_class_next[i];
+            if generation == MULTI_CLASS_GENERATIONS { break; }
+            state.multi_class_next[i] += 1;
+            state.multi_class_live[i][generation] = true;
+            return ptr::addr_of_mut!(state.multi_class_tokens[state.call][i][generation]).cast();
+        }
+    }
     if state.second.live && !state.second.class_live
         && object == ptr::addr_of_mut!(state.second.token[state.call]).cast() {
         state.second.class_live = true;
@@ -195,7 +223,18 @@ unsafe extern "system" fn delete_local(env: *mut Env, reference: Handle) {
         else { state.failed = true; }
         return;
     }
-    if state.active_method.is_some() {
+    if let Some(method) = state.active_method {
+        for i in 0..g::multi_arity(state.plan.methods[method].signature) {
+            if state.multi_live[i] && reference == ptr::addr_of_mut!(state.multi_tokens[state.call][i]).cast() {
+                state.multi_live[i] = false; return;
+            }
+            for generation in 0..state.multi_class_next[i] {
+                if state.multi_class_live[i][generation]
+                    && reference == ptr::addr_of_mut!(state.multi_class_tokens[state.call][i][generation]).cast() {
+                    state.multi_class_live[i][generation] = false; return;
+                }
+            }
+        }
         if state.class_live && reference == ptr::addr_of_mut!(state.local_class_tokens[state.call]).cast() {
             state.class_live = false; return;
         }
@@ -348,10 +387,14 @@ fn write_result(value: i64) -> bool {
 
 /// The type of every invocation is selected from the same validated
 /// descriptor as registration and comes from the actual ARM64 callback.
-unsafe fn call(function: Handle, env: *mut Env, receiver: Handle, signature: usize, packet: g::Call, reference: Handle, second: Handle) -> Option<i64> {
+unsafe fn call(function: Handle, env: *mut Env, receiver: Handle, signature: usize, packet: g::Call, reference: Handle, second: Handle, multi: [Handle; 3]) -> Option<i64> {
     let [value, b, c] = packet.args;
     if signature >= 16 {
         match signature {
+            g::APP_REFS_2_VOID => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, Handle, Handle)>(function)(env, receiver, multi[0], multi[1]),
+            g::APP_REFS_2_BOOL => return Some(i64::from(core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, Handle, Handle) -> u8>(function)(env, receiver, multi[0], multi[1]))),
+            g::APP_REFS_3_VOID => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, Handle, Handle, Handle)>(function)(env, receiver, multi[0], multi[1], multi[2]),
+            g::APP_REFS_3_BOOL => return Some(i64::from(core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, Handle, Handle, Handle) -> u8>(function)(env, receiver, multi[0], multi[1], multi[2]))),
             16 | 21 | g::APP_REF_VOID => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, Handle)>(function)(env, receiver, reference),
             g::APP_REF_BOOL => return Some(i64::from(core::mem::transmute::<Handle,
                 unsafe extern "system" fn(*mut Env, Handle, Handle) -> u8>(function)(env, receiver, reference))),
@@ -472,7 +515,7 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
         if fields.next()? != b"C" { return None; }
         let id = g::index(fields.next()?)?;
         let packet = g::Call::parse(fields)?;
-        let (function, receiver, signature, reference, second) = unsafe {
+        let (function, receiver, signature, reference, second, multi) = unsafe {
             let state = &mut *env.cast::<State>();
             if id >= state.plan.method_count || state.native[id].is_null() || state.failed { return None; }
             let method = state.plan.methods[id];
@@ -503,7 +546,14 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
                 else { null_mut() };
             let second = if state.second.live { ptr::addr_of_mut!(state.second.token[call_index]).cast() }
                 else { null_mut() };
-            (state.native[id], receiver, method.signature, reference, second)
+            let mut multi = [null_mut(); 3];
+            for (i, token) in multi.iter_mut().enumerate().take(g::multi_arity(method.signature)) {
+                if packet.args[i] >= 0 {
+                    state.multi_live[i] = true;
+                    *token = ptr::addr_of_mut!(state.multi_tokens[call_index][i]).cast();
+                }
+            }
+            (state.native[id], receiver, method.signature, reference, second, multi)
         };
         if !threads::begin_call(signature) { return None; }
         if matches!(signature, 30 | 31) {
@@ -551,7 +601,7 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             if unsafe { (scope.begin)(env.cast(), reference, generation as u32, width as i32, height as i32) } != 0 {
                 return None;
             }
-            let result = unsafe { call(function, env, receiver, signature, packet, reference, second) };
+            let result = unsafe { call(function, env, receiver, signature, packet, reference, second, multi) };
             // End is mandatory even if the typed call reports a failure.
             let disposition = unsafe { (scope.end)(env.cast(), reference) };
             if scope.finish.is_some() {
@@ -576,12 +626,12 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
         } else if packet.kind == g::REF_ASSET {
             let assets = assets?;
             if unsafe { (assets.begin)(env.cast(), reference) } != 0 { return None; }
-            let result = unsafe { call(function, env, receiver, signature, packet, reference, second) };
+            let result = unsafe { call(function, env, receiver, signature, packet, reference, second, multi) };
             if unsafe { (assets.end)(env.cast(), reference) } != 0 { return None; }
             asset_calls += 1;
             result?
         } else {
-            unsafe { call(function, env, receiver, signature, packet, reference, second)? }
+            unsafe { call(function, env, receiver, signature, packet, reference, second, multi)? }
         };
         if !threads::finish_call() { return None; }
         unsafe {
@@ -592,6 +642,9 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             state.argument_class_live = false;
             state.receiver_live = false;
             state.argument_live = false;
+            state.multi_live = [false; 3];
+            state.multi_class_live = [[false; MULTI_CLASS_GENERATIONS]; 3];
+            state.multi_class_next = [0; 3];
             state.utf16.fill(0);
             state.utf8.fill(0);
             if state.failed || state.chars_borrowed || state.utf_borrowed || state.second.chars_borrowed || state.second.utf_borrowed || !g::result_valid(signature, result) {
@@ -644,6 +697,9 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread
     let mut state = State { prefix: Env { slots: &functions }, plan, native: [null_mut(); MAX_METHODS],
         class_tokens: [0; MAX_CLASSES], startup_live: [false; MAX_CLASSES], receiver_tokens: [0; MAX_CALLS],
         argument_tokens: [0; MAX_CALLS], argument_class_tokens: [0; MAX_CALLS],
+        multi_tokens: [[0; 3]; MAX_CALLS], multi_class_tokens: [[[0; MULTI_CLASS_GENERATIONS]; 3]; MAX_CALLS],
+        multi_live: [false; 3], multi_class_live: [[false; MULTI_CLASS_GENERATIONS]; 3],
+        multi_class_next: [0; 3],
         local_class_tokens: [0; MAX_CALLS], active_method: None, call: 0, class_live: false,
         argument_class_live: false, receiver_live: false, argument_live: false, packet: g::Call::primitives([0; 3]),
         utf16: [0; g::MAX_UTF16], utf8: [0; g::MAX_UTF8 + 1], chars_borrowed: false, utf_borrowed: false, arrays: arrays::Arrays::new(), strings: strings::Strings::new(), second: strings::SecondInput::new(), callbacks: callbacks::Callbacks::new(callback_mode),
