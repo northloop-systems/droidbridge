@@ -4,6 +4,10 @@ pub const MAX_CLASSES: usize = 32;
 pub const MAX_METHODS: usize = 128;
 pub const MAX_CALLS: usize = 256;
 pub const MAX_PLAN_BYTES: usize = 32768;
+pub const OBJECT_ARRAY_VOID: usize = 61;
+pub const OBJECT_ARRAY_BOOL: usize = 62;
+pub const MAX_OBJECT_ARRAY: usize = 16;
+pub const fn object_array_signature(signature: usize) -> bool { matches!(signature, OBJECT_ARRAY_VOID | OBJECT_ARRAY_BOOL) }
 pub const APP_REF_VOID: usize = 39;
 pub const APP_REF_BOOL: usize = 40;
 pub const APP_REFS_2_VOID: usize = 41;
@@ -56,13 +60,14 @@ impl Method {
         if let Some(sig) = SIGNATURES.get(self.signature) { return Some(sig); }
         if self.signature == CONTEXT_ASSETS { return Some(CONTEXT_DESCRIPTOR); }
         let (count, result) = match self.signature {
-            APP_REF_VOID => (1, b'V'), APP_REF_BOOL => (1, b'Z'),
+            APP_REF_VOID | OBJECT_ARRAY_VOID => (1, b'V'), APP_REF_BOOL | OBJECT_ARRAY_BOOL => (1, b'Z'),
             APP_REFS_2_VOID => (2, b'V'), APP_REFS_2_BOOL => (2, b'Z'),
             APP_REFS_3_VOID => (3, b'V'), APP_REFS_3_BOOL => (3, b'Z'),
             _ => return None,
         };
         buffer[0] = b'(';
         let mut end = 1;
+        if object_array_signature(self.signature) { buffer[1] = b'['; end += 1; }
         for argument in 0..count {
             let class = self.argument_class(argument);
             let name = if class == STRING_CLASS { b"java/lang/String" } else { plan.classes.get(class)?.bytes() };
@@ -115,8 +120,30 @@ impl Method {
     }
 }
 
+pub fn object_array_ids(method: &Method, packet: Call, hex: &[u8], output: &mut [u8; MAX_OBJECT_ARRAY]) -> Option<()> {
+    if !object_array_signature(method.signature) || packet.kind != REF_OBJECT_ARRAY { return None; }
+    let count = usize::try_from(packet.args[0]).ok()?;
+    if count > MAX_OBJECT_ARRAY || hex.len() != count*2 { return None; }
+    for (i, pair) in hex.chunks_exact(2).enumerate() {
+        let id = hex_byte(pair)?;
+        let valid = match id {
+            0 => true,
+            1 => !method.is_static && method.reference_class == method.owner,
+            id if usize::from(id) <= i + 2 => {
+                let first = usize::from(id) - 2;
+                first == i || output[first] == id
+            }
+            _ => false,
+        };
+        if !valid { return None; }
+        output[i] = id;
+    }
+    Some(())
+}
+
 fn app_reference_names(descriptor: &[u8]) -> Option<([&[u8]; 3], usize)> {
     let payload = descriptor.strip_prefix(b"(")?;
+    let (payload, array) = if let Some(args) = payload.strip_prefix(b"[") { (args, true) } else { (payload, false) };
     let (mut args, boolean) = if let Some(args) = payload.strip_suffix(b")V") {
         (args, false)
     } else { (payload.strip_suffix(b")Z")?, true) };
@@ -135,6 +162,10 @@ fn app_reference_names(descriptor: &[u8]) -> Option<([&[u8]; 3], usize)> {
     }
     let strings = names.iter().filter(|&&name| name == b"java/lang/String").count();
     if strings > 1 || strings == 1 && count < 2 { return None; }
+    if array {
+        if count != 1 || strings != 0 { return None; }
+        return Some((names, if boolean { OBJECT_ARRAY_BOOL } else { OBJECT_ARRAY_VOID }));
+    }
     let signature = match (count, boolean) {
         (1, false) => APP_REF_VOID, (1, true) => APP_REF_BOOL,
         (2, false) => APP_REFS_2_VOID, (2, true) => APP_REFS_2_BOOL,
@@ -169,9 +200,9 @@ pub fn asset_signature(signature: usize) -> bool { matches!(signature, 29 | 35 |
 pub fn surface_int_signature(signature: usize) -> bool { matches!(signature, 37 | 38) }
 
 pub fn result_valid(signature: usize, value: i64) -> bool {
-    if matches!(signature, 38 | APP_REF_BOOL | APP_REFS_2_BOOL | APP_REFS_3_BOOL) { return value == 0 || value == 1; }
+    if matches!(signature, 38 | APP_REF_BOOL | APP_REFS_2_BOOL | APP_REFS_3_BOOL | OBJECT_ARRAY_BOOL) { return value == 0 || value == 1; }
     if matches!(signature, 22 | 29 | CONTEXT_ASSETS) { return i32::try_from(value).is_ok(); }
-    if signature >= 16 { return (signature < SIGNATURES.len() || matches!(signature, APP_REF_VOID | APP_REFS_2_VOID | APP_REFS_3_VOID)) && value == 0; }
+    if signature >= 16 { return (signature < SIGNATURES.len() || matches!(signature, APP_REF_VOID | APP_REFS_2_VOID | APP_REFS_3_VOID | OBJECT_ARRAY_VOID)) && value == 0; }
     match signature % 4 {
         0 => value == 0,
         1 => i32::try_from(value).is_ok(),
@@ -193,6 +224,7 @@ pub const REF_BYTE_ARRAY: usize = 5;
 pub const REF_INT_ARRAY: usize = 6;
 pub const REF_ASSET: usize = 7;
 pub const REF_CONTEXT: usize = 8;
+pub const REF_OBJECT_ARRAY: usize = 9;
 pub const MAX_ARRAY_VALUES: usize = 4096;
 pub const MAX_ARRAY_HEX: usize = 8192;
 pub const NO_OWNER: usize = MAX_CLASSES;
@@ -262,6 +294,10 @@ impl Call {
                      && usize::try_from(a).ok().and_then(|n| array_hex_len(input, n)).is_some())
             },
             25 | 26 => no_ref && a == 0 && b == 0 && c == 0,
+            OBJECT_ARRAY_VOID | OBJECT_ARRAY_BOOL => (nullable && a == 0 && b == 0 && c == 0)
+                || (self.kind == REF_OBJECT_ARRAY && self.owner < class_count && !self.alias
+                    && self.utf16 == 0 && self.utf8 == 0
+                    && (0..=MAX_OBJECT_ARRAY as i64).contains(&a) && b == 0 && c == 0),
             CONTEXT_ASSETS => self.kind == REF_CONTEXT
                 && (self.owner < class_count || self.owner == NO_OWNER)
                 && self.utf16 == 0 && self.utf8 == 0 && a == 0 && b == 0 && c == 0,

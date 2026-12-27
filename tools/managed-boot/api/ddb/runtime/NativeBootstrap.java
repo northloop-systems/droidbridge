@@ -150,6 +150,13 @@ final class NativeBootstrap {
     private static List<String> appReferenceClasses(String signature) {
         if (signature.length() >= 246 || !signature.startsWith("(")
                 || !(signature.endsWith(")V") || signature.endsWith(")Z"))) return java.util.Collections.emptyList();
+        if (signature.startsWith("([")) {
+            if (!signature.startsWith("([L")) return java.util.Collections.emptyList();
+            String scalar = "(" + signature.substring(2);
+            List<String> names = appReferenceClasses(scalar);
+            return names.size() == 1 && scalar.equals("(L" + names.get(0) + ";)" + signature.charAt(signature.length()-1))
+                    ? names : java.util.Collections.emptyList();
+        }
         Matcher matcher = APP_REFERENCE_NAME.matcher(signature.substring(1, signature.length() - 2));
         List<String> names = new ArrayList<>();
         int position = 0;
@@ -185,6 +192,10 @@ final class NativeBootstrap {
         if (!result && type == android.view.Surface.class) return "Landroid/view/Surface;";
         if (!result && type == android.content.Context.class) return "Landroid/content/Context;";
         if (!result && type == android.content.res.AssetManager.class) return "Landroid/content/res/AssetManager;";
+        if (!result && type.isArray() && type.getClassLoader() == loader && !type.getComponentType().isArray()) {
+            String descriptor = type.getName().replace('.', '/');
+            if (!appReferenceClasses("(" + descriptor + ")V").isEmpty()) return descriptor;
+        }
         if (!result && type.getClassLoader() == loader && !type.isArray() && !type.isPrimitive()) {
             String descriptor = "L" + type.getName().replace('.', '/') + ";";
             if (!appReferenceClasses("(" + descriptor + ")V").isEmpty()) return descriptor;

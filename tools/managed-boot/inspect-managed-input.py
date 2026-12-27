@@ -24,6 +24,11 @@ def app_reference_classes(signature):
     if not (len(signature) < 246 and signature.startswith("(") and signature.endswith((")V", ")Z"))):
         return ()
     args = signature[1:-2]
+    if args.startswith("["):
+        classes = tuple(APP_REFERENCE_NAME.findall(args[1:]))
+        if len(classes) == 1 and args == "[L" + classes[0] + ";" and not classes[0].startswith(RESERVED):
+            return classes
+        return ()
     classes = tuple(APP_REFERENCE_NAME.findall(args))
     if (1 <= len(classes) <= 3 and args == "".join("L" + name + ";" for name in classes)
             and classes.count("java/lang/String") <= 1

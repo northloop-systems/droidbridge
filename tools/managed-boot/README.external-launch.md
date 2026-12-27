@@ -577,3 +577,18 @@ abort publication, including teardown errors. Contract references: Android SDK
 and [FragmentTransaction](https://developer.android.com/reference/android/app/FragmentTransaction).
 The signed `tests/external-fragment/run.sh` fixture exercises this profile through the
 normal launcher; its frame is the Activity's own content, not a fragment UI claim.
+
+### Read-only exact application object-array inputs
+
+The explicit general JNI profile accepts one-dimensional arrays of exact
+admitted application classes, with void or boolean returns (up to 16
+elements). The host checks the real JVM array class and every non-null
+element against the admitted declaring-loader class mirrors, then snapshots
+only call-local identities, including null, receiver and repeated-element
+aliases. Object contents are not transmitted. GetArrayLength,
+GetObjectArrayElement, GetObjectClass, IsSameObject and DeleteLocalRef
+operate within that snapshot; element and derived class handles consume a
+bounded pool of 32 never-reissued locals per call. The snapshot is read-only:
+concurrent JVM mutation is not tracked, and NewObjectArray, SetObjectArrayElement,
+array returns, nested arrays, platform component types and object field access
+are not implemented in this lane. No native access to host JVM addresses.

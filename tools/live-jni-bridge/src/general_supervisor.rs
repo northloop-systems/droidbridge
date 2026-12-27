@@ -347,6 +347,14 @@ pub(super) fn run(
         if let Some(value) = packet.surface_int { write!(gw, " {value}")?; }
         gw.write_all(b"\n")?;
         if packet.kind == g::REF_STRING || method.string_payload(packet) { string_payload(&mut jr, &mut gw, packet.utf16, packet.utf8)?; }
+        if packet.kind == g::REF_OBJECT_ARRAY {
+            let mut hex = [0u8; g::MAX_OBJECT_ARRAY * 2 + 1];
+            let len = line_into(&mut jr, &mut hex).ok_or("invalid object array payload")?;
+            let mut ids = [0; g::MAX_OBJECT_ARRAY];
+            g::object_array_ids(&method, packet, &hex[..len], &mut ids).ok_or("invalid object array identities")?;
+            gw.write_all(&hex[..len])?;
+            gw.write_all(b"\n")?;
+        }
         if method.signature == 34 {
             let len = line_into(&mut jr, &mut buf).ok_or("invalid second JNI String header")?;
             let header = buf[..len].strip_prefix(b"SECOND_STRING ")
