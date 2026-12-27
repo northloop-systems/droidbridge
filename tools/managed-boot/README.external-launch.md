@@ -561,3 +561,19 @@ managed external APK test.
 API semantics: [ActivityLifecycleCallbacks](https://developer.android.com/reference/android/app/Application.ActivityLifecycleCallbacks),
 [Application registration and dispatch](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/app/Application.java),
 [Bundle string defaults](https://developer.android.com/reference/android/os/BaseBundle).
+
+### Non-visual platform fragments
+
+The cold-launch Activity profile supplies a bounded `android.app.Fragment` manager
+with main-Looper `commit`, `commitNow`, `executePendingTransactions`, ordered add/remove,
+lookup by tag, and actual host lifecycle callbacks. The driver drains pending actions
+at its synchronous lifecycle boundaries; each fragment receives a null (cold) saved
+state and its own arguments. Both Context and legacy Activity attach callbacks are
+supported. No XML inflation, view containers, transitions, nested managers, retained
+instances, back stack, saved-state restoration or state-loss commits are implemented.
+Visual views and nonzero container IDs are explicitly unsupported. Callback exceptions
+abort publication, including teardown errors. Contract references: Android SDK
+[FragmentManager](https://developer.android.com/reference/android/app/FragmentManager)
+and [FragmentTransaction](https://developer.android.com/reference/android/app/FragmentTransaction).
+The signed `tests/external-fragment/run.sh` fixture exercises this profile through the
+normal launcher; its frame is the Activity's own content, not a fragment UI claim.

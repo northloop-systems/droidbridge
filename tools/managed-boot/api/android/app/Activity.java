@@ -17,6 +17,13 @@ public class Activity extends ContextThemeWrapper {
     private Window window;
     private Application application;
     private Intent intent;
+    private FragmentManager fragments;
+
+    public FragmentManager getFragmentManager() {
+        requireMainThread();
+        if (fragments == null) throw new IllegalStateException("Activity not attached");
+        return fragments;
+    }
 
     public final Application getApplication() { return application; }
     public Intent getIntent() { return intent; }
@@ -29,6 +36,7 @@ public class Activity extends ContextThemeWrapper {
         intent = initialIntent;
         attachBaseContext(context);
         window = new Window(this);
+        fragments = new FragmentManager(this);
         if (getBaseContext() != context) throw new IllegalStateException("activity did not attach its context");
     }
 
@@ -118,10 +126,13 @@ public class Activity extends ContextThemeWrapper {
         if (application == null || launchAttempted) throw new IllegalStateException("Activity is not available to launch");
         launchAttempted = true;
         lifecycle(callback -> callback.onActivityPreCreated(this, null));
+        fragments.advance(1);
         onCreate(null);
+        fragments.advance(2);
         lifecycle(callback -> callback.onActivityPostCreated(this, null));
         lifecycle(callback -> callback.onActivityPreStarted(this));
         onStart();
+        fragments.advance(3);
         lifecycle(callback -> callback.onActivityPostStarted(this));
         running = true;
         performResume();
@@ -136,21 +147,25 @@ public class Activity extends ContextThemeWrapper {
     private void performResume() {
         lifecycle(callback -> callback.onActivityPreResumed(this));
         onResume();
+        fragments.advance(4);
         onPostResume();
         lifecycle(callback -> callback.onActivityPostResumed(this));
     }
     private void performPause() {
         lifecycle(callback -> callback.onActivityPrePaused(this));
+        fragments.advance(3);
         onPause();
         lifecycle(callback -> callback.onActivityPostPaused(this));
     }
     private void performStop() {
         lifecycle(callback -> callback.onActivityPreStopped(this));
+        fragments.advance(2);
         onStop();
         lifecycle(callback -> callback.onActivityPostStopped(this));
     }
     private void performDestroy() {
         lifecycle(callback -> callback.onActivityPreDestroyed(this));
+        fragments.advance(0);
         onDestroy();
         lifecycle(callback -> callback.onActivityPostDestroyed(this));
     }
