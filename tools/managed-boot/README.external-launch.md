@@ -592,3 +592,36 @@ bounded pool of 32 never-reissued locals per call. The snapshot is read-only:
 concurrent JVM mutation is not tracked, and NewObjectArray, SetObjectArrayElement,
 array returns, nested arrays, platform component types and object field access
 are not implemented in this lane. No native access to host JVM addresses.
+
+Activity-instance lifecycle registrations (API 29+) are scoped to that instance,
+including constructor registration. Callbacks receive only real driver events on the
+main Looper. Each scope snapshots its callback list before dispatch, supports duplicate
+registrations and one-at-a-time removal, and synchronizes registration/removal even
+from worker threads. The Activity list nests within the Application list: upward
+pre/core dispatch is application-first, upward post dispatch is local-first;
+downward pre dispatch is application-first and downward core/post is local-first,
+with the local list reversed during downward dispatch. The Application order is
+unchanged. The cold-launch profile still does not save or restore Activity state.
+The separate signed `tests/external-activity-callbacks/run.sh` fixture tests these
+ordinary lifecycle behaviors and early/late exception refusal through the launcher.
+See [Android Activity API](https://developer.android.com/reference/android/app/Activity#registerActivityLifecycleCallbacks(android.app.Application.ActivityLifecycleCallbacks))
+and [AOSP Activity dispatch](https://android.googlesource.com/platform/frameworks/base/+/master/core/java/android/app/Activity.java).
+
+### Looper-owned software frame callbacks
+
+`android.view.Choreographer.getInstance()` is local to a prepared Looper. A
+callback can be posted or removed from another thread, but dispatch belongs to
+that Looper. The supported `FrameCallback` APIs use a 16.666667 ms nominal
+software timer, monotonic `System.nanoTime()`-based timestamps, one-shot posts,
+ordered equal-deadline messages, next-tick reposts and identity-based removal
+of queued callbacks. Pending callbacks share the existing bounded Handler
+queue and are discarded by normal Looper teardown. Delays above one day or
+posts to closed/full queues are explicitly refused. Timer deadlines are not
+hardware vsync. Late callbacks may observe an older nominal timestamp than wall
+clock dispatch; an out-of-order enqueue is clamped to the last delivered tick
+so each owner's callback timestamps never move backwards.
+This profile does not provide VsyncCallback, display refresh selection, frame
+metrics, animation/traversal phases, or GPU presentation. The normal launcher
+still draws one synchronous Activity frame and ends; future main-Looper frame
+callbacks are not a recurring Activity render loop. Worker Loopers execute
+actual callbacks while alive. API reference: [Choreographer](https://developer.android.com/reference/android/view/Choreographer).
