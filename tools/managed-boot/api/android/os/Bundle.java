@@ -21,6 +21,11 @@ public final class Bundle {
         return value instanceof String ? (String) value : null;
     }
 
+    public String getString(String key, String fallback) {
+        String value = getString(key);
+        return value == null ? fallback : value;
+    }
+
     public int getInt(String key) { return getInt(key, 0); }
     public int getInt(String key, int fallback) {
         Object value = values.get(key);

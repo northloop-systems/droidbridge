@@ -535,3 +535,29 @@ published. Enabled tracing and hidden/system tracing APIs remain unsupported.
 The signed `tests/external-trace/run.sh` fixture checks the disabled API
 during managed Activity startup, drawing, teardown and worker activity,
 including repeated launches.
+
+### Application lifecycle listeners and Bundle string fallback
+
+The managed Application now registers and unregisters real lifecycle listeners
+with synchronized ordered snapshots. Duplicate registrations remain distinct;
+unregister removes one matching entry; changes during dispatch apply to later
+events. Null callbacks are rejected eagerly. The onActivityCreated/Started/
+Resumed/Paused/Stopped/Destroyed events run on the attached Activity's main
+Looper at its corresponding superclass call, and pre/post notifications
+bracket actual driver stages (including the existing interaction pause/resume).
+An exception refuses the launch instead of publishing a partial frame.
+Cold launch supplies null saved state; this runtime does not yet save/restore
+or recreate activities, so it does not synthesize saved-state notifications.
+
+`Bundle.getString(key, fallback)` returns the actual string, including an empty
+string, or the fallback for absent, null or differently typed values.
+
+The signed developer fixture at `tests/external-lifecycle/run.sh` verifies
+order, re-registration during snapshot dispatch, duplicate events, worker-thread
+registration/main-thread callbacks, string fallback and early/late callback
+failure with no published frame, using the same five pinned tools as the
+managed external APK test.
+
+API semantics: [ActivityLifecycleCallbacks](https://developer.android.com/reference/android/app/Application.ActivityLifecycleCallbacks),
+[Application registration and dispatch](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/app/Application.java),
+[Bundle string defaults](https://developer.android.com/reference/android/os/BaseBundle).
