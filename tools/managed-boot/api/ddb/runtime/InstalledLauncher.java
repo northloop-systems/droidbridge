@@ -17,7 +17,7 @@ public final class InstalledLauncher {
         boolean normalLoad = general || (args.length == 3 && "--installed-native-load".equals(args[1]));
         boolean nativeMode = normalLoad || (args.length == 2 && "--installed-native".equals(args[1]));
         if (args.length != 1 && !nativeMode) throw new IllegalArgumentException("expected admitted package");
-        StartupProfile profile = StartupProfile.read(Paths.get("/input/AndroidManifest.dump"),
+        StartupProfile profile = StartupProfile.readInstalled(Paths.get("/input/AndroidManifest.dump"),
                 Paths.get("/input/resources.dump"));
         if (!args[0].equals(profile.packageName))
             throw new SecurityException("admitted package does not match manifest");

@@ -7,6 +7,7 @@ use core::{ffi::c_char, ptr::{self, null_mut}};
 mod arrays;
 mod threads;
 mod strings;
+mod reflection;
 
 #[repr(C)]
 struct State {
@@ -33,6 +34,7 @@ struct State {
     arrays: arrays::Arrays,
     strings: strings::Strings,
     second: strings::SecondInput,
+    reflection: reflection::Scope,
     ready: bool,
     failed: bool,
 }
@@ -146,6 +148,7 @@ unsafe fn identity(state: &mut State, reference: Handle) -> Option<(u8, usize)> 
 
 unsafe extern "system" fn same_object(env: *mut Env, a: Handle, b: Handle) -> u8 {
     let Some(state) = owner_state(env) else { return 0; };
+    if reflection::active(state) { return reflection::same(state, a, b); }
     match (identity(state, a), identity(state, b)) {
         (Some(a), Some(b)) => u8::from(a == b),
         _ => { state.failed = true; 0 },
@@ -154,6 +157,7 @@ unsafe extern "system" fn same_object(env: *mut Env, a: Handle, b: Handle) -> u8
 
 unsafe extern "system" fn object_class(env: *mut Env, object: Handle) -> Handle {
     let Some(state) = owner_state(env) else { return null_mut(); };
+    if reflection::active(state) { return reflection::class(state, object); }
     let Some(method) = state.active_method else { state.failed = true; return null_mut(); };
     if !state.plan.methods[method].is_static && state.receiver_live && !state.class_live
         && object == ptr::addr_of_mut!(state.receiver_tokens[state.call]).cast() {
@@ -187,6 +191,7 @@ unsafe extern "system" fn object_class(env: *mut Env, object: Handle) -> Handle 
 unsafe extern "system" fn delete_local(env: *mut Env, reference: Handle) {
     let Some(state) = owner_state(env) else { return; };
     if reference.is_null() { return; }
+    if reflection::active(state) { return reflection::delete(state, reference); }
     if !state.ready {
         if let Some(owner) = class_owner(state, reference) { state.startup_live[owner] = false; }
         else { state.failed = true; }
@@ -350,9 +355,12 @@ unsafe fn call(function: Handle, env: *mut Env, receiver: Handle, signature: usi
     if signature >= 16 {
         match signature {
             16 | 21 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, Handle)>(function)(env, receiver, reference),
+            39 => return Some(i64::from(core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, Handle) -> u8>(function)(env, receiver, reference))),
             17 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i32, Handle, i64)>(function)(env, receiver, value as i32, reference, b),
             18 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i32, i32)>(function)(env, receiver, value as i32, b as i32),
             19 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i64, i64)>(function)(env, receiver, value, b),
+            40 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i32, i32, i32, i32)>(function)(env, receiver, value as i32, b as i32, c as i32, packet.fourth? as i32),
+            41 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i64, i64, i64, i64)>(function)(env, receiver, value, b, c, packet.fourth?),
             20 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i64, i64, u8)>(function)(env, receiver, value, b, c as u8),
             32 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i64, i64, i64, Handle)>(function)(env, receiver, value, b, c, reference),
             33 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i64, i64, Handle)>(function)(env, receiver, value, b, reference),
@@ -502,6 +510,13 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             (state.native[id], receiver, method.signature, reference, second)
         };
         if !threads::begin_call(signature) { return None; }
+        if signature == g::REFLECTION {
+            let result = unsafe { reflection::invoke(env, function, receiver)? };
+            if !threads::finish_call() { return None; }
+            unsafe { reflection::finish(env, result)?; }
+            call_index += 1;
+            continue;
+        }
         if matches!(signature, 30 | 31) {
             let result = unsafe {
                 match signature {
@@ -622,11 +637,11 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread
         find_class: Some(find_class), slots7_20: [null_mut(); 14], new_global_ref: None,
         delete_global_ref: None, delete_local_ref: Some(delete_local), is_same_object: Some(same_object),
         slots25_30: [null_mut(); 6], get_object_class: Some(object_class), is_instance_of: None,
-        get_method_id: None, slots34_35: [null_mut(); 2], call_object_method_a: None,
+        get_method_id: Some(reflection::method_id), slots34_35: [null_mut(); 2], call_object_method_a: Some(reflection::call_object),
         slots37_50: [null_mut(); 14], call_int_method_a: None, slots52_53: [null_mut(); 2], call_long_method_a: None, slots55_112: [null_mut(); 58],
         get_static_method_id: None, slots114_118: [null_mut(); 5], call_static_boolean_method_a: None, slots120_162: [null_mut(); 43], new_string: Some(strings::new_string), get_string_length: Some(string_length), get_string_chars: Some(string_chars), release_string_chars: Some(release_chars), new_string_utf: Some(strings::new_string_utf),
         get_string_utf_length: Some(string_utf_length), get_string_utf_chars: Some(string_utf_chars), release_string_utf_chars: Some(release_utf_chars),
-        get_array_length: Some(arrays::length), slot172: null_mut(), get_object_array_element: None,
+        get_array_length: Some(arrays::length), slot172: null_mut(), get_object_array_element: Some(reflection::element),
         slots174_175: [null_mut(); 2], new_byte_array: Some(arrays::new_byte), slots177_178: [null_mut(); 2], new_int_array: Some(arrays::new_int),
         slots180_199: [null_mut(); 20], get_byte_array_region: Some(arrays::get_byte_region), slots201_202: [null_mut(); 2],
         get_int_array_region: Some(arrays::get_int_region), slots204_207: [null_mut(); 4], set_byte_array_region: Some(arrays::set_byte_region),
@@ -640,7 +655,7 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread
         local_class_tokens: [0; MAX_CALLS], active_method: None, call: 0, class_live: false,
         argument_class_live: false, receiver_live: false, argument_live: false, packet: g::Call::primitives([0; 3]),
         utf16: [0; g::MAX_UTF16], utf8: [0; g::MAX_UTF8 + 1], chars_borrowed: false, utf_borrowed: false, arrays: arrays::Arrays::new(), strings: strings::Strings::new(), second: strings::SecondInput::new(),
-        ready: false, failed: false };
+        reflection: reflection::Scope::new(), ready: false, failed: false };
     let env = ptr::addr_of_mut!(state.prefix);
     let invoke = Invoke { reserved: [null_mut(); 3], destroy_vm: None, attach_current_thread: Some(threads::attach),
         detach_current_thread: Some(threads::detach), get_env: Some(threads::get_env), attach_current_thread_as_daemon: None };

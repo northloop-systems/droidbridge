@@ -7,6 +7,7 @@ ndk=false
 payload=false
 arrays=false
 strings=false
+dynamic=false
 threads=false
 multi_string=false
 case "${1:-}" in
@@ -16,6 +17,7 @@ case "${1:-}" in
     --payload) normal=true; general=true; payload=true; shift ;;
     --arrays) normal=true; general=true; arrays=true; shift ;;
     --strings) normal=true; general=true; strings=true; shift ;;
+    --dynamic) normal=true; general=true; strings=true; dynamic=true; shift ;;
     --multi-string) normal=true; general=true; multi_string=true; shift ;;
     --threads) normal=true; general=true; threads=true; shift ;;
 esac
@@ -84,18 +86,24 @@ printf '\021\042\063' > assets/color.bin
 # Build the DDB runtime and independent developer APK as separate steps.
 # No APK/module is built by run-signed-apk.sh itself.
 bash "$bridge/build-installed-native.sh" "$cross" "$llvm" "$lld" "$rustc" "$stage/runtime" "$bionic"
+native_flags=()
+if [[ $dynamic == true ]]; then native_flags+=(--cfg dynamic_helper); fi
 "$rustc" --edition=2021 -D warnings -C panic=abort --target=aarch64-linux-android -C relocation-model=pic -C opt-level=2 \
     --crate-name ddb_fixture_jni --crate-type rlib "$bridge/src/abi.rs" -o libdeveloperjni.rlib
 "$rustc" --edition=2021 -D warnings -C panic=abort --target=aarch64-linux-android -C relocation-model=pic -C opt-level=2 \
-    --crate-name external_native --crate-type lib --emit=obj --extern ddb_fixture_jni=libdeveloperjni.rlib "$native_source" -o native.o
+    --crate-name external_native --crate-type lib --emit=obj --extern ddb_fixture_jni=libdeveloperjni.rlib "${native_flags[@]}" "$native_source" -o native.o
 link_args=()
 if [[ $strings == true || $threads == true || $multi_string == true ]]; then link_args+=("$bionic/lib64/bionic/libc.so"); fi
-if [[ $ndk == true ]]; then
-    bash "$bridge/build-installed-ndk.sh" "$rustc" "$lld" "$bionic" "$stage/ndk"
+if [[ $ndk == true || $dynamic == true ]]; then
     "$rustc" --edition=2021 -D warnings -C panic=abort --target=aarch64-linux-android -C relocation-model=pic -C opt-level=2 \
         --crate-name external_color --crate-type lib --emit=obj "$here/../external-ndk/helper.rs" -o helper.o
     "$lld" -flavor gnu -m aarch64linux --no-undefined -shared --soname libexternal_color.so -o libexternal_color.so helper.o
-    link_args=(-rpath '$ORIGIN' libexternal_color.so "$stage/ndk/libandroid.so" "$stage/ndk/liblog.so" "$bionic/lib64/bionic/libc.so")
+    if [[ $dynamic == true ]]; then
+        link_args+=("$bionic/lib64/bionic/libdl.so")
+    else
+        bash "$bridge/build-installed-ndk.sh" "$rustc" "$lld" "$bionic" "$stage/ndk"
+        link_args=(-rpath '$ORIGIN' libexternal_color.so "$stage/ndk/libandroid.so" "$stage/ndk/liblog.so" "$bionic/lib64/bionic/libc.so")
+    fi
 fi
 "$lld" -flavor gnu -m aarch64linux --no-undefined -shared -z noexecstack --soname libexternal_entry.so -o libexternal_entry.so native.o "${link_args[@]}"
 readelf -h libexternal_entry.so | grep 'Machine:.*AArch64'
@@ -113,8 +121,18 @@ PY
 keytool -genkeypair -keystore test.p12 -storepass fixture -alias test -keyalg RSA -dname CN=ExternalNativeDeveloper -validity 2
 signer=(java -jar "$sdk/lib/apksigner.jar")
 packages=(unsigned unsigned-split)
-if [[ $ndk == true ]]; then
+if [[ $ndk == true || $dynamic == true ]]; then
     "$sdk/aapt2" link -I "$platform" --manifest "$here/../external-ndk/NativeSplitManifest.xml" -o unsigned-native.apk
+    if [[ $dynamic == true ]]; then
+        # A manifest-only ABI split has no resources.arsc to dump.
+        python3 -I - <<'PY2'
+from zipfile import ZipFile
+with ZipFile("unsigned-native.apk") as archive:
+    manifest = archive.read("AndroidManifest.xml")
+with ZipFile("unsigned-native.apk", "w") as archive:
+    archive.writestr("AndroidManifest.xml", manifest)
+PY2
+    fi
     python3 -I - <<'PY2'
 from zipfile import ZipFile
 with ZipFile("unsigned-native.apk", "a") as archive:
@@ -140,6 +158,13 @@ fi
 args=("$sdk" "$platform" "$converter" "$reader" "$renderer" dev.ddb.external "$cert")
 mode=("$mode_flag" libexternal_entry.so "$stage/runtime" "$qemu" "$cross" "$llvm" "$lld" "$bionic")
 if [[ $ndk == true ]]; then mode=(--ndk-scalar-v1 "$stage/ndk" 16777216 "${mode[@]}"); fi
+if [[ $dynamic == true ]]; then
+    if readelf -d libexternal_entry.so | grep -F 'libexternal_color.so'; then exit 1; fi
+    if bash "$launch" "${mode[@]}" "${args[@]}" unselected "${members[@]}" 2>unselected.err; then exit 1; fi
+    grep -Fq 'unselected native modules outside admitted dependency graph' unselected.err
+    [[ ! -e unselected ]]
+    mode=(--dynamic-module=libexternal_color.so "${mode[@]}")
+fi
 bash "$launch" "${mode[@]}" "${args[@]}" out "${members[@]}" 2>launch.stderr || { cat launch.stderr >&2; exit 1; }
 cat launch.stderr >&2
 python3 - "$normal" "$general" "$ndk" "$payload" "$arrays" "$strings" "$threads" "$multi_string" <<'PY'
@@ -170,6 +195,12 @@ if sys.argv[8] == "true":
         ("MultiStringActivity", "MultiStringActivity$1", "NativeApplication", "MultiStringBridge")]
 assert Path("out/classes.txt").read_text().splitlines() == sorted(expected)
 PY
+if [[ $dynamic == true ]]; then
+    grep -Fq 'DDB verified dynamic module: libexternal_color.so' launch.stderr
+    [[ "$before" == "$(sha256sum "${members[@]}")" ]]
+    echo 'Verified signed ARM64 split dlopen and dlsym, constructor-derived frame and default refusal.'
+    exit 0
+fi
 if bash "$launch" "${args[@]}" refused "${members[@]}" 2>refused.err; then exit 1; fi
 grep -q 'native admission required' refused.err
 [[ ! -e refused && "$before" == "$(sha256sum "${members[@]}")" ]]
@@ -286,7 +317,7 @@ PY2
     echo 'Verified actual JNI NewString/NewStringUTF real JVM references, input alias, null return, strict modified UTF8 and wrong/stale reference refusal.'
 fi
 if [[ $multi_string == true ]]; then
-    for rejected in oversize stale wrong-pointer; do
+    for rejected in oversize stale wrong-pointer stale-reflection unknown-getter oversize-objects; do
         sed "s/android:value=\"normal\"/android:value=\"$rejected\"/" "$app_source/AndroidManifest.xml" > "$rejected.xml"
         "$sdk/aapt2" link -I "$platform" --manifest "$rejected.xml" -o "$rejected.apk"
         python3 -I - "$rejected.apk" <<'PY2'
@@ -304,9 +335,12 @@ PY2
             oversize) grep -Fq 'DDB unsupported JNI second String argument: exceeds bounds or actual JNI conversion failed' "$rejected.err" ;;
             stale) grep -Fq 'DDB JNI String argument refused: stale or wrong local reference' "$rejected.err" ;;
             wrong-pointer) grep -Fq 'DDB JNI String release refused: wrong reference or borrowed pointer' "$rejected.err" ;;
+            stale-reflection) grep -Fq 'DDB JNI reflection refused: stale or foreign local return' "$rejected.err" ;;
+            unknown-getter) grep -Fq 'DDB JNI reflection refused: unsupported Method getter' "$rejected.err" ;;
+            oversize-objects) grep -Fq 'DDB JNI reflection refused: Object[] exceeds argument bound' "$rejected.err" ;;
         esac
     done
-    echo 'Verified actual multi-argument signed JNI long extrema, two independent UTF16/MUTF8 Strings, same and different identities, null and oversize/stale/wrong-pointer refusals.'
+    echo 'Verified signed JNI four-scalar calls, scoped Method callbacks, Object[] identity and two UTF16/MUTF8 Strings. Oversize, stale, wrong-pointer and unsupported getter controls refused.'
 fi
 if [[ $threads == true ]]; then
     [[ $(grep -Fc 'DDB attached real HotSpot native worker thread' launch.stderr) == 2 &&

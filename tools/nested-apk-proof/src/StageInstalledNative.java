@@ -31,10 +31,10 @@ public final class StageInstalledNative {
     private static final int MAX_MODULES = 32;
     private static final String PREFIX = "lib/arm64-v8a/";
     private static final String ENTRY_ALIAS = "libddb_admitted_module.so";
-    private static final Set<String> PLATFORM = Set.of("libc.so", "libdl.so");
+    private static final Set<String> PLATFORM = Set.of("libc.so", "libdl.so", "libm.so");
     private static final Set<String> SCALAR_RUNTIME = Set.of("liblog.so", "libandroid.so");
     private static final Set<String> AUDIO_RUNTIME = Set.of("liblog.so", "libandroid.so", "libOpenSLES.so");
-    private static final Set<String> COMBINED_RUNTIME = Set.of("liblog.so", "libandroid.so", "libEGL.so", "libGLESv3.so", "libOpenSLES.so");
+    private static final Set<String> COMBINED_RUNTIME = Set.of("liblog.so", "libandroid.so", "libEGL.so", "libGLESv3.so", "libOpenSLES.so", "libmediandk.so");
     private static final Set<String> SURFACE_RUNTIME = Set.of("liblog.so", "libandroid.so", "libEGL.so", "libGLESv3.so");
     // These names belong to the Android runtime, not app-owned dependency
     // shadow copies. Only an explicit, actually mounted runtime profile may
@@ -46,7 +46,7 @@ public final class StageInstalledNative {
             "libcamera2ndk.so");
 
     record Elf(List<String> needed, String soname, boolean origin) {}
-    private record Module(String basename, Path file, long size, Elf elf, int member) {}
+    private record Module(String basename, Path file, long size, Elf elf) {}
     private record Load(long offset, long address, long size, long memory) {}
 
     private static void require(boolean valid, String message) throws IOException {
@@ -204,7 +204,7 @@ public final class StageInstalledNative {
         require(MessageDigest.isEqual(expected, actual), "installed native APK signer does not match expected certificate");
     }
 
-    private static void extract(Path exactApk, int member, Map<String, Module> modules,
+    private static void extract(Path exactApk, Map<String, Module> modules,
                                 Path scratch, long budget) throws IOException {
         try (ZipFile zip = new ZipFile(exactApk.toFile())) {
             int count = 0;
@@ -246,7 +246,7 @@ public final class StageInstalledNative {
                     Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("r--------"));
                     Elf elf = elf(path);
                     require(elf.soname() == null || elf.soname().equals(leaf), "installed native module SONAME mismatch");
-                    modules.put(leaf, new Module(leaf, path, written, elf, member));
+                    modules.put(leaf, new Module(leaf, path, written, elf));
                     retained = true;
                 } finally {
                     if (!retained) Files.deleteIfExists(path);
@@ -256,7 +256,7 @@ public final class StageInstalledNative {
     }
 
     private static void graph(String name, Map<String, Module> modules, Set<String> active, Set<String> visited,
-                              Set<String> runtimeProfile, Set<String> runtimeNeeded) throws IOException {
+                              Set<String> runtimeProfile, Set<String> runtimeNeeded, boolean stagedSearch) throws IOException {
         if (visited.contains(name)) return;
         require(active.add(name), "cyclic installed native dependency");
         Module module = modules.get(name);
@@ -267,8 +267,8 @@ public final class StageInstalledNative {
                 continue;
             }
             require(modules.containsKey(dep), "unsupported or missing installed native dependency: " + dep);
-            require(module.elf().origin(), "app-owned native dependency requires $ORIGIN runpath");
-            graph(dep, modules, active, visited, runtimeProfile, runtimeNeeded);
+            require(stagedSearch || module.elf().origin(), "app-owned native dependency requires $ORIGIN runpath");
+            graph(dep, modules, active, visited, runtimeProfile, runtimeNeeded, stagedSearch);
         }
         active.remove(name);
         visited.add(name);
@@ -278,7 +278,9 @@ public final class StageInstalledNative {
         Set<String> runtimeProfile = Set.of();
         long budget = MAX_MODULE_TOTAL;
         boolean budgetSet = false;
+        boolean inflate = false;
         long assetBudget = 0;
+        Set<String> dynamic = new TreeSet<>();
         int first = 0;
         while (first < args.length && args[first].startsWith("--")) {
             String option = args[first++];
@@ -286,6 +288,13 @@ public final class StageInstalledNative {
             else if (option.equals("--ndk-audio-v1") && runtimeProfile.isEmpty()) runtimeProfile = AUDIO_RUNTIME;
             else if (option.equals("--ndk-surface-v1") && runtimeProfile.isEmpty()) runtimeProfile = SURFACE_RUNTIME;
             else if (option.equals("--ndk-combined-v1") && runtimeProfile.isEmpty()) runtimeProfile = COMBINED_RUNTIME;
+            else if (option.equals("--inflate-v1") && !inflate) inflate = true;
+            else if (option.startsWith("--dynamic-module=")) {
+                String name = option.substring("--dynamic-module=".length());
+                require(basename(name) && !RESERVED_RUNTIME.contains(name) && !ENTRY_ALIAS.equals(name)
+                        && dynamic.size() < MAX_MODULES - 1 && dynamic.add(name),
+                        "invalid, reserved, duplicate or excessive dynamic module");
+            }
             else if (option.startsWith("--asset-split-budget=") && assetBudget == 0) {
                 String number = option.substring("--asset-split-budget=".length());
                 require(number.matches("[1-9][0-9]{0,9}"), "invalid asset-only split byte budget");
@@ -300,6 +309,11 @@ public final class StageInstalledNative {
                 require(budget <= MAX_MODULE_TOTAL, "installed native byte budget exceeds hard cap");
                 budgetSet = true;
             } else throw new IOException("invalid or duplicate installed native staging option");
+        }
+        if (inflate) {
+            require(!runtimeProfile.isEmpty(), "inflate requires a trusted NDK registry");
+            runtimeProfile = new HashSet<>(runtimeProfile);
+            runtimeProfile.add("libz.so");
         }
         args = java.util.Arrays.copyOfRange(args, first, args.length);
         require(args.length >= 7 && args.length <= 14,
@@ -342,8 +356,7 @@ public final class StageInstalledNative {
                             require(view.size <= assetBudget - assetRaw && expanded <= assetBudget - assetExpanded,
                                     "verified asset-only split aggregate exceeds budget");
                             var identity = view.identity();
-                            require(!identity.split().isEmpty() && !identity.feature() && identity.config().isEmpty()
-                                    && identity.uses().isEmpty() && identity.abis().isEmpty(),
+                            require(identity.assetRole(),
                                     "unsupported verified asset-only split identity");
                             identities.add(identity);
                             assetRaw += view.size;
@@ -378,7 +391,7 @@ public final class StageInstalledNative {
                                 "unsupported installed native split role");
                         identities.add(identity);
                         int before = modules.size();
-                        extract(temp, i - 6, modules, scratch, budget);
+                        extract(temp, modules, scratch, budget);
                         require((modules.size() == before && identity.abis().isEmpty())
                                 || (modules.size() > before && identity.abis().equals(Set.of("arm64-v8a"))),
                                 "installed native ABI metadata disagrees with selected entries");
@@ -389,12 +402,21 @@ public final class StageInstalledNative {
             }
             InstallIdentity.verify(identities, args[2], "arm64-v8a");
             Module entry = modules.get(args[4]);
-            require(entry != null && entry.member() == 0, "selected installed native entry must exist in the base APK");
+            // Split modules passed the same signer, identity, ABI and ELF checks.
+            require(entry != null, "selected installed native entry missing from verified APK set");
             require(!modules.containsKey(ENTRY_ALIAS) || args[4].equals(ENTRY_ALIAS), "installed native dependency conflicts with entry alias");
             Set<String> visited = new HashSet<>();
             Set<String> runtimeNeeded = new TreeSet<>();
-            graph(args[4], modules, new HashSet<>(), visited, runtimeProfile, runtimeNeeded);
-            require(visited.equals(modules.keySet()), "unselected native modules outside admitted dependency graph");
+            require(!dynamic.contains(args[4]), "entry cannot be selected as a dynamic module");
+            for (String name : dynamic)
+                require(modules.containsKey(name), "dynamic module missing from verified APK set: " + name);
+            graph(args[4], modules, new HashSet<>(), visited, runtimeProfile, runtimeNeeded, !dynamic.isEmpty());
+            for (String name : dynamic)
+                graph(name, modules, new HashSet<>(), visited, runtimeProfile, runtimeNeeded, true);
+            Set<String> unselected = new TreeSet<>(modules.keySet());
+            unselected.removeAll(visited);
+            require(unselected.isEmpty(), "unselected native modules outside admitted dependency graph of "
+                    + args[4] + ": " + unselected);
             List<Path> written = new ArrayList<>();
             try {
                 for (Module module : modules.values()) {
@@ -410,6 +432,7 @@ public final class StageInstalledNative {
             }
             System.out.println("DDB admitted " + modules.size() + " developer-owned ARM64 module(s) from exact signed package members");
             for (String name : runtimeNeeded) System.out.println("DDB runtime dependency: " + name);
+            for (String name : dynamic) System.out.println("DDB verified dynamic module: " + name);
         } finally {
             try (var files = Files.list(scratch)) {
                 for (Path file : files.toList()) Files.deleteIfExists(file);

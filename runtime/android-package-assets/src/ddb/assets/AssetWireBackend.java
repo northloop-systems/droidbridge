@@ -74,7 +74,7 @@ final class AssetWireBackend implements AssetBackend {
             if (id < 0) throw new IOException("invalid asset handle");
             if (id != 0) {
                 length = input.readLong();
-                if (length < 0 || length > 128L * 1024 * 1024) throw new IOException("invalid asset length");
+                if (length < 0 || length > 256L * 1024 * 1024) throw new IOException("invalid asset length");
             }
         } catch (IOException failure) {
             throw terminal(failure);

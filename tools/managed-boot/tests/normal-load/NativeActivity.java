@@ -23,6 +23,16 @@ public final class NativeActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (!NativeApplication.skip) {
+            String directory = getApplicationInfo().nativeLibraryDir;
+            System.load(directory + "/libexternal_entry.so");
+            try {
+                System.load(directory + "/../fixture/libexternal_entry.so");
+                throw new AssertionError("noncanonical library path accepted");
+            } catch (UnsatisfiedLinkError expected) {
+                if (!expected.getMessage().contains("admitted native entry")) throw expected;
+            }
+        }
         final int rgb;
         try (InputStream in = getAssets().open("color.bin")) {
             int value = 0;

@@ -46,6 +46,33 @@ pub(super) fn current_tokens(draw: Token, read: Token, context: Token) -> bool {
         && read.addr() == surface && context.addr() == current_context
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn eglGetCurrentContext() -> Token {
+    if !scope_active() || CURRENT.load(Ordering::Relaxed) == 0 {
+        return ptr::null_mut();
+    }
+    let context = CONTEXT.load(Ordering::Relaxed);
+    if context == 0 {
+        return ptr::null_mut();
+    }
+    ptr::without_provenance_mut(context)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn eglGetCurrentSurface(which: i32) -> Token {
+    if !scope_active() || CURRENT.load(Ordering::Relaxed) == 0 {
+        return ptr::null_mut();
+    }
+    if which != 0x305A && which != 0x3059 {
+        return ptr::null_mut();
+    }
+    let surface = SURFACE.load(Ordering::Relaxed);
+    if surface == 0 {
+        return ptr::null_mut();
+    }
+    ptr::without_provenance_mut(surface)
+}
+
 unsafe fn transfer(mut data: *mut u8, mut length: usize, send: bool) -> bool {
     while length != 0 {
         let n = if send { write(OUT_FD, data, length) } else { read(IN_FD, data, length) };

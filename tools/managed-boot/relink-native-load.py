@@ -1,4 +1,4 @@
-"""Relink only Android System.loadLibrary references in translated app classes.
+"""Relink only Android System.load and System.loadLibrary in translated app classes.
 
 The signed APK and pinned translator are never edited. Class-file bytecode,
 descriptors, stack maps and unrelated constant-pool entries are unchanged.
@@ -77,14 +77,11 @@ def relink(data):
         class_name = owner(class_index)
         name_index, desc_index = struct.unpack(">HH", entry(name_type, 12))
         name, descriptor = utf(name_index), utf(desc_index)
-        if class_name == HOOK and name == b"loadLibrary":
+        if class_name == HOOK and name in (b"load", b"loadLibrary"):
             fail("translated app directly references trusted native link target")
-        if descriptor == STRING_VOID and (
-            (class_name == SYSTEM and name == b"load") or
-            (class_name == RUNTIME and name in (b"load", b"loadLibrary"))
-        ):
-            fail("unsupported native load API; only direct System.loadLibrary is admitted")
-        if class_name == SYSTEM and name == b"loadLibrary" and descriptor == STRING_VOID:
+        if descriptor == STRING_VOID and class_name == RUNTIME and name in (b"load", b"loadLibrary"):
+            fail("unsupported native load API; only direct System loads are admitted")
+        if class_name == SYSTEM and name in (b"load", b"loadLibrary") and descriptor == STRING_VOID:
             if tag != 10:
                 fail("unsupported interface native load reference")
             selected.add(index)
@@ -93,7 +90,7 @@ def relink(data):
     for value in entries:
         if value is not None and value[0] == 15:
             if struct.unpack_from(">H", value[2], 1)[0] in selected:
-                fail("indirect System.loadLibrary method handles are unsupported")
+                fail("indirect System load method handles are unsupported")
     if count > 65533:
         fail("constant pool cannot admit native link target")
     # Append only a UTF8 and Class record, leaving all old indices intact.
@@ -128,7 +125,7 @@ def relink_jar(source, destination, member_budget=MAX_MEMBERS):
                     data = original.read(member)
                 output.writestr(member, data)
             if changed == 0:
-                fail("admitted app has no direct System.loadLibrary reference")
+                fail("admitted app has no direct System.load or System.loadLibrary reference")
     print("DDB native-load compatibility link: " + str(changed) + " exact translated method reference(s)")
 
 

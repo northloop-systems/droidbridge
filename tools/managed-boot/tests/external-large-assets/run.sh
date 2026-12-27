@@ -14,16 +14,15 @@ stage=$(mktemp -d -- "$base_root/ddb-large-assets.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 cd "$stage"
 mkdir app dex assets
-# Generated, developer-authored data only. Keep the two individual asset
-# lengths under the unchanged 128 MiB/file service cap.
+# Exercise one stored file beyond the default cap and a second small file.
 python3 -I - <<'PY'
 from pathlib import Path
 from shutil import disk_usage
 assert disk_usage(".").free >= 4 * 1024**3
-for name, offset in (("large-a.bin", 17), ("large-b.bin", 93)):
+for name, offset, mib in (("large-a.bin", 17, 135), ("large-b.bin", 93, 5)):
     chunk = bytes((i + offset) % 256 for i in range(256)) * 4096
     with open(Path("assets") / name, "xb") as out:
-        for _ in range(70):
+        for _ in range(mib):
             out.write(chunk)
 Path("assets/color.bin").write_bytes(bytes((17,34,51)))
 PY

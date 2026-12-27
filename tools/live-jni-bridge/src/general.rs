@@ -4,7 +4,7 @@ pub const MAX_CLASSES: usize = 32;
 pub const MAX_METHODS: usize = 128;
 pub const MAX_CALLS: usize = 256;
 pub const MAX_PLAN_BYTES: usize = 32768;
-pub const SIGNATURES: [&[u8]; 39] = [
+pub const SIGNATURES: [&[u8]; 43] = [
     b"()V\0", b"()I\0", b"()J\0", b"()Z\0",
     b"(I)V\0", b"(I)I\0", b"(I)J\0", b"(I)Z\0",
     b"(J)V\0", b"(J)I\0", b"(J)J\0", b"(J)Z\0",
@@ -15,7 +15,36 @@ pub const SIGNATURES: [&[u8]; 39] = [
     b"(JJJLjava/lang/String;)V\0", b"(JJLjava/lang/String;)V\0", b"(ILjava/lang/String;Ljava/lang/String;J)V\0",
     b"(Landroid/content/res/AssetManager;)V\0", b"(Landroid/view/Surface;)V\0",
     b"(ILandroid/view/Surface;)V\0", b"(ILandroid/view/Surface;)Z\0",
+    b"(Ljava/lang/String;)Z\0",
+    b"(IIII)V\0", b"(JJJJ)V\0",
+    b"(JLjava/lang/Class;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;\0",
 ];
+
+pub const REFLECTION: usize = 42;
+pub const REFLECTION_SLOTS: usize = 16;
+pub const REFLECTION_STEPS: usize = 64;
+pub const REFLECTION_ARGS: usize = 16;
+pub const METHOD_GETTERS: [(&[u8], &[u8]); 3] = [
+    (b"getDeclaringClass\0", b"()Ljava/lang/Class;\0"),
+    (b"getReturnType\0", b"()Ljava/lang/Class;\0"),
+    (b"getName\0", b"()Ljava/lang/String;\0"),
+];
+
+/// Fixed, single-hex-digit slot IDs. Slot 0 is null, 1 the native receiver,
+/// 2 the Class, 3 the Method, 4 the argument array. No pointer crosses peers.
+pub fn reflection_command(line: &[u8]) -> Option<(u8, usize, usize)> {
+    let &[b'R', op, a, b] = line else { return None; };
+    let (a, b) = (hex_value(a)? as usize, hex_value(b)? as usize);
+    match op {
+        b'S' => (), // IsSameObject
+        b'C' | b'D' if a != 0 && b == 0 => (), // GetObjectClass / DeleteLocalRef
+        b'E' if a == 4 && b < REFLECTION_ARGS => (), // GetObjectArrayElement
+        b'M' if a == 3 && b < METHOD_GETTERS.len() => (), // Method metadata
+        b'Z' if b == 0 => (), // return local object
+        _ => return None,
+    }
+    Some((op, a, b))
+}
 
 #[derive(Clone, Copy)]
 pub struct Class {
@@ -65,7 +94,7 @@ pub fn asset_signature(signature: usize) -> bool { matches!(signature, 29 | 35) 
 pub fn surface_int_signature(signature: usize) -> bool { matches!(signature, 37 | 38) }
 
 pub fn result_valid(signature: usize, value: i64) -> bool {
-    if signature == 38 { return value == 0 || value == 1; }
+    if matches!(signature, 38 | 39) { return value == 0 || value == 1; }
     if matches!(signature, 22 | 29) { return i32::try_from(value).is_ok(); }
     if signature >= 16 { return signature < SIGNATURES.len() && value == 0; }
     match signature % 4 {
@@ -88,6 +117,7 @@ pub const REF_SURFACE: usize = 4;
 pub const REF_BYTE_ARRAY: usize = 5;
 pub const REF_INT_ARRAY: usize = 6;
 pub const REF_ASSET: usize = 7;
+pub const REF_REFLECTION: usize = 8;
 pub const MAX_ARRAY_VALUES: usize = 4096;
 pub const MAX_ARRAY_HEX: usize = 8192;
 pub const NO_OWNER: usize = MAX_CLASSES;
@@ -103,11 +133,13 @@ pub struct Call {
     // Only int+Surface descriptors carry this separate application int.
     // args remains the trusted managed Surface geometry, never app input.
     pub surface_int: Option<i32>,
+    // Primitive-only calls use the optional trailing wire field for argument four.
+    pub fourth: Option<i64>,
 }
 
 impl Call {
     pub const fn primitives(args: [i64; 3]) -> Self {
-        Self { args, kind: REF_NONE, owner: NO_OWNER, alias: false, utf16: 0, utf8: 0, surface_int: None }
+        Self { args, kind: REF_NONE, owner: NO_OWNER, alias: false, utf16: 0, utf8: 0, surface_int: None, fourth: None }
     }
 
     pub fn parse<'a>(mut fields: impl Iterator<Item = &'a [u8]>) -> Option<Self> {
@@ -117,16 +149,22 @@ impl Call {
         let alias = match fields.next()? { b"0" => false, b"1" => true, _ => return None };
         let utf16 = index(fields.next()?)?;
         let utf8 = index(fields.next()?)?;
-        let surface_int = match fields.next() {
-            Some(value) => Some(i32::try_from(integer(value)?).ok()?),
-            None => None,
+        let (surface_int, fourth) = match fields.next() {
+            Some(value) if kind == REF_NONE => (None, Some(integer(value)?)),
+            Some(value) => (Some(i32::try_from(integer(value)?).ok()?), None),
+            None => (None, None),
         };
         if fields.next().is_some() { return None; }
-        Some(Self { args, kind, owner, alias, utf16, utf8, surface_int })
+        Some(Self { args, kind, owner, alias, utf16, utf8, surface_int, fourth })
+    }
+
+    pub fn trailing_scalar(self) -> Option<i64> {
+        self.fourth.or_else(|| self.surface_int.map(i64::from))
     }
 
     pub fn valid(self, signature: usize, class_count: usize) -> bool {
         if self.surface_int.is_some() != surface_int_signature(signature) { return false; }
+        if self.fourth.is_some() != matches!(signature, 40 | 41) { return false; }
         let [a,b,c] = self.args;
         let no_ref = self.kind == REF_NONE && self.owner == NO_OWNER && !self.alias
             && self.utf16 == 0 && self.utf8 == 0;
@@ -139,7 +177,7 @@ impl Call {
             && self.utf16 == 0 && self.utf8 == 0);
         match signature {
             0..=15 => no_ref && b == 0 && c == 0 && input_valid(signature, a),
-            16 => string && a == 0 && b == 0 && c == 0,
+            16 | 39 => string && a == 0 && b == 0 && c == 0,
             17 => string && i32::try_from(a).is_ok() && c == 0,
             18 => no_ref && i32::try_from(a).is_ok() && i32::try_from(b).is_ok() && c == 0,
             19 => no_ref && c == 0,
@@ -163,6 +201,12 @@ impl Call {
             32 => string,
             33 => string && c == 0,
             34 => string && i32::try_from(a).is_ok() && c == 0,
+            40 => no_ref && self.fourth.is_some_and(|d| [a, b, c, d].iter().all(|&v| i32::try_from(v).is_ok())),
+            41 => no_ref,
+            // b is the non-null Class/Method bit mask. A null array has length -1.
+            REFLECTION => self.kind == REF_REFLECTION && self.owner == NO_OWNER && !self.alias
+                && self.utf16 == 0 && self.utf8 == 0 && (0..=3).contains(&b)
+                && (-1..=REFLECTION_ARGS as i64).contains(&c),
             _ => false,
         }
     }

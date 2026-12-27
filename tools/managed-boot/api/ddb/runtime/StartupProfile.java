@@ -90,6 +90,12 @@ final class StartupProfile {
         return parse(report(manifest, MAX_MANIFEST_BYTES), report(resources, MAX_RESOURCES_BYTES));
     }
 
+    // InstalledLauncher runs only after the signed asset broker has verified
+    // ABI, split types and version/signing identity for the complete set.
+    static StartupProfile readInstalled(Path manifest, Path resources) throws IOException {
+        return parse(report(manifest, MAX_MANIFEST_BYTES), report(resources, MAX_RESOURCES_BYTES), true);
+    }
+
     private static String report(Path path, int limit) throws IOException {
         try (InputStream src = Files.newInputStream(path)) {
             byte[] data = src.readNBytes(limit + 1);
@@ -99,13 +105,18 @@ final class StartupProfile {
     }
 
     static StartupProfile parse(String manifest, String resourceReport) {
+        return parse(manifest, resourceReport, false);
+    }
+
+    private static StartupProfile parse(String manifest, String resourceReport, boolean installed) {
         Node root = xmlTree(manifest);
         if (!"manifest".equals(root.tag) || root.attributes.containsKey("split")
                 || root.optional("sharedUserId") != null) {
             throw reject("expected a standalone base manifest without shared-user process");
         }
         if (root.children.stream().anyMatch(node -> "uses-split".equals(node.tag))
-                || meaningfulString(root.optional("requiredSplitTypes")) || meaningfulString(root.optional("splitTypes")))
+                || (!installed && meaningfulString(root.optional("requiredSplitTypes")))
+                || meaningfulString(root.optional("splitTypes")))
             throw reject("standalone base cannot require external splits");
         String packageName = requiredQuoted(root.attributes.get("package"));
         if (packageName.length() > 192 || !PACKAGE.matcher(packageName).matches()) throw reject("invalid package name");

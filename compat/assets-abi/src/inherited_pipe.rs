@@ -110,7 +110,7 @@ unsafe extern "C" fn file_open(context: *mut c_void, path: *const u8, len: usize
     let mut length = [0; 8];
     if !incoming(&mut length) { return 0; }
     let length = u64::from_be_bytes(length);
-    if length > 128 * 1024 * 1024 { fail(); return 0; }
+    if length > 256 * 1024 * 1024 { fail(); return 0; }
     *size = length;
     id
 }

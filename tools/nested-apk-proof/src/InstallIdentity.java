@@ -30,7 +30,12 @@ final class InstallIdentity {
 
     record Member(String pkg, int version, int major, String split, String config, String uses,
                   boolean feature, boolean splitRequired, Set<String> requiredTypes,
-                  Set<String> types, Set<String> abis) {}
+                  Set<String> types, Set<String> abis, boolean installTimeAssets) {
+        boolean assetRole() {
+            return !split.isEmpty() && (!feature || installTimeAssets)
+                    && config.isEmpty() && uses.isEmpty() && abis.isEmpty();
+        }
+    }
     private record QName(String ns, String local) {}
     private record Value(int type, int data) {}
 
@@ -88,6 +93,12 @@ final class InstallIdentity {
         boolean hadRoot = false;
         int[] resourceMap = null;
         QName uses = new QName("", "uses-split");
+        String dist = "http://schemas.android.com/apk/distribution";
+        QName module = new QName(dist, "module");
+        QName delivery = new QName(dist, "delivery");
+        QName application = new QName("", "application");
+        int modules = 0, applications = 0, deliveries = 0;
+        boolean assetPack = false, noCode = false, installTime = false, otherContent = false;
         String requires = "";
         for (int at = 8; at < bytes.length;) {
             checked(bytes.length - at >= 8);
@@ -114,6 +125,15 @@ final class InstallIdentity {
                 boolean top = elements.isEmpty();
                 checked(!top || (!hadRoot && element.equals(new QName("", "manifest"))));
                 boolean isUses = elements.size() == 1 && element.equals(uses);
+                boolean isModule = elements.size() == 1 && element.equals(module);
+                boolean isApplication = elements.size() == 1 && element.equals(application);
+                if (isModule) modules++;
+                else if (isApplication) applications++;
+                else if (elements.size() == 2 && module.equals(elements.peek()) && element.equals(delivery)) deliveries++;
+                else if (elements.size() == 3 && delivery.equals(elements.peek())
+                        && elements.contains(module) && element.equals(new QName(dist, "install-time"))) installTime = true;
+                else if (!top && !(elements.size() == 2 && module.equals(elements.peek())
+                        && element.equals(new QName(dist, "fusing")))) otherContent = true;
                 checked(elements.size() != 1 || !element.local.equals("overlay"));
                 int attrStart = u16(chunk, 24), attrWidth = u16(chunk, 26), attrCount = u16(chunk, 28);
                 checked(attrWidth == 20 && attrStart >= 20 && attrCount <= 512
@@ -125,6 +145,10 @@ final class InstallIdentity {
                     int resource = resourceMap == null || nameIndex >= resourceMap.length ? 0 : resourceMap[nameIndex];
                     checked(attrs.add(attr) && u16(chunk, start + 12) == 8 && chunk.get(start + 14) == 0);
                     Value v = new Value(Byte.toUnsignedInt(chunk.get(start + 15)), chunk.getInt(start + 16));
+                    if (isModule && attr.equals(new QName(dist, "type")) && v.type == 3)
+                        assetPack = "asset-pack".equals(asString(strings, v));
+                    if (isApplication && attrCount == 1 && attr.equals(new QName(ANDROID, "hasCode"))
+                            && resource == 0x0101000c && v.type == 0x12 && v.data == 0) noCode = true;
                     if (top && ROOT_KEYS.contains(attr.local)) {
                         boolean platform = !UNQUALIFIED.contains(attr.local);
                         checked((platform ? ANDROID : "").equals(attr.ns));
@@ -158,7 +182,8 @@ final class InstallIdentity {
         return new Member(pkg, asInt(root.get("versionCode"), 0), asInt(root.get("versionCodeMajor"), 0),
                 split, config, requires, asBool(root.get("isFeatureSplit")), asBool(root.get("isSplitRequired")),
                 types(optionalString(strings, root.get("requiredSplitTypes"))),
-                types(optionalString(strings, root.get("splitTypes"))), Set.copyOf(abis));
+                types(optionalString(strings, root.get("splitTypes"))), Set.copyOf(abis),
+                modules == 1 && applications == 1 && deliveries == 1 && assetPack && noCode && installTime && !otherContent);
     }
 
     private static Member requireFeature(Map<String, Member> items, String id) throws IOException {

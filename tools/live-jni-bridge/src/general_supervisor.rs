@@ -62,6 +62,28 @@ struct WorkerProgress {
     completed: u32,
 }
 
+fn reflection_result(
+    gr: &mut impl BufRead, gw: &mut impl Write, jr: &mut impl BufRead, jw: &mut impl Write,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut buf = [0u8; 8];
+    for _ in 0..g::REFLECTION_STEPS {
+        let n = line_into(gr, &mut buf).ok_or("invalid reflection command")?;
+        let (op, _, _) = g::reflection_command(&buf[..n]).ok_or("unsupported reflection command")?;
+        jw.write_all(&buf[..n])?;
+        jw.write_all(b"\n")?;
+        jw.flush()?;
+        if op == b'Z' { return Ok(()); }
+        let n = line_into(jr, &mut buf).ok_or("missing reflection reply")?;
+        if n != 2 || buf[0] != b'V' || g::hex_value(buf[1]).is_none() {
+            return Err("invalid reflection reply".into());
+        }
+        gw.write_all(&buf[..n])?;
+        gw.write_all(b"\n")?;
+        gw.flush()?;
+    }
+    Err("JNI reflection operation budget exceeded".into())
+}
+
 /// Only explicit primitive thread mode may interleave these bounded
 /// guest worker controls; all actual JVM attach/detach acknowledgements
 /// originate from the owner native frame's real HotSpot thread lease.
@@ -288,8 +310,13 @@ pub(super) fn run(
         let [a,b,c] = packet.args;
         write!(gw, "C {id} {a} {b} {c} {} {} {} {} {}",
             packet.kind, packet.owner, u8::from(packet.alias), packet.utf16, packet.utf8)?;
-        if let Some(value) = packet.surface_int { write!(gw, " {value}")?; }
+        if let Some(value) = packet.trailing_scalar() { write!(gw, " {value}")?; }
         gw.write_all(b"\n")?;
+        if method.signature == g::REFLECTION {
+            gw.flush()?;
+            reflection_result(&mut gr, &mut gw, &mut jr, &mut jw)?;
+            continue;
+        }
         if packet.kind == g::REF_STRING { string_payload(&mut jr, &mut gw, packet.utf16, packet.utf8)?; }
         if method.signature == 34 {
             let len = line_into(&mut jr, &mut buf).ok_or("invalid second JNI String header")?;
