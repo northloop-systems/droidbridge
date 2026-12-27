@@ -85,6 +85,7 @@ struct Scope {
     active: usize,
     java_asset: *mut c_void,
     java_env: *mut c_void,
+    java_owner: usize,
     endpoint: Option<Endpoint>,
     failing: bool,
     generation: usize,
@@ -96,11 +97,17 @@ impl Scope {
         active: 0,
         java_asset: null_mut(),
         java_env: null_mut(),
+        java_owner: 0,
         endpoint: None,
         failing: false,
         generation: 0,
         slots: [Slot::EMPTY; MAX_OPEN],
     };
+
+    fn current_java_owner(&self) -> bool {
+        extern "C" { fn pthread_self() -> usize; }
+        self.java_owner != 0 && self.java_owner == unsafe { pthread_self() }
+    }
 
     fn issue(&mut self, kind: usize) -> Option<usize> {
         if self.generation == MAX_GENERATION { return None; }
@@ -192,6 +199,10 @@ unsafe fn attach(guest_java_env: *mut c_void, guest_java_asset: *mut c_void, con
         scope.failing = false;
         scope.java_asset = guest_java_asset;
         scope.java_env = guest_java_env;
+        // Only the installed validated JNI reference has an owner thread.
+        // Keep old authored proof-only attach (no JNIEnv) unchanged.
+        extern "C" { fn pthread_self() -> usize; }
+        scope.java_owner = if guest_java_env.is_null() { 0 } else { pthread_self() };
         scope.endpoint = Some(Endpoint { context, open, read, close, directories });
         token as *mut c_void
     }).unwrap_or(null_mut())
@@ -216,6 +227,7 @@ unsafe fn detach_asset_service(manager: *mut c_void) -> Detach {
         scope.active = 0;
         scope.java_asset = null_mut();
         scope.java_env = null_mut();
+        scope.java_owner = 0;
         scope.endpoint = None;
         scope.failing = false;
         Detach::Revoked(success)
@@ -224,7 +236,7 @@ unsafe fn detach_asset_service(manager: *mut c_void) -> Detach {
 
 fn binding_matches(manager: *mut c_void, env: *mut c_void, java_asset: *mut c_void) -> bool {
     with_scope(|scope| scope.active != 0 && scope.active == manager as usize
-        && !env.is_null() && !java_asset.is_null() && scope.java_env == env && scope.java_asset == java_asset)
+        && !env.is_null() && !java_asset.is_null() && scope.java_env == env && scope.java_asset == java_asset && scope.current_java_owner())
         .unwrap_or(false)
 }
 
@@ -238,7 +250,7 @@ pub extern "C" fn AAssetManager_fromJava(env: *mut c_void, java_asset: *mut c_vo
     if env.is_null() || java_asset.is_null() { return null_mut(); }
     with_scope(|scope| {
         if scope.active != 0 && !scope.failing && scope.java_asset == java_asset
-            && (scope.java_env.is_null() || scope.java_env == env) {
+            && (scope.java_env.is_null() || (scope.java_env == env && scope.current_java_owner())) {
             scope.active as *mut c_void
         } else {
             null_mut()
