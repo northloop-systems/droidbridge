@@ -17,6 +17,8 @@ extern "C" {
     fn eglCreateWindowSurface(display: Handle, config: Handle, window: Handle, attrs: *const i32) -> Handle;
     fn eglCreateContext(display: Handle, config: Handle, share: Handle, attrs: *const i32) -> Handle;
     fn eglMakeCurrent(display: Handle, draw: Handle, read: Handle, context: Handle) -> u32;
+    fn eglGetCurrentContext() -> Handle;
+    fn eglGetCurrentSurface(which: i32) -> Handle;
     fn glClearColor(r: f32, g: f32, b: f32, a: f32);
     fn glClear(mask: u32);
     fn glGetError() -> u32;
@@ -34,10 +36,20 @@ static RETIRED_CONTEXT: AtomicUsize = AtomicUsize::new(0);
 static FRAMES: AtomicU32 = AtomicU32::new(0);
 
 fn token(slot: &AtomicUsize) -> Handle { ptr::without_provenance_mut(slot.load(Ordering::Relaxed)) }
+unsafe fn no_current() -> bool {
+    eglGetCurrentContext().is_null() && eglGetCurrentSurface(0x3059).is_null()
+        && eglGetCurrentSurface(0x305a).is_null()
+}
+unsafe fn exact_current(context: Handle, surface: Handle) -> bool {
+    !context.is_null() && !surface.is_null() && eglGetCurrentContext()==context
+        && eglGetCurrentSurface(0x3059)==surface && eglGetCurrentSurface(0x305a)==surface
+        && eglGetCurrentSurface(0).is_null() && eglGetCurrentSurface(-1).is_null()
+}
 unsafe extern "system" fn color(_: *mut Env, _: Handle, value: i32) {
     COLOR.store(value as u32, Ordering::Relaxed);
 }
 unsafe extern "system" fn suspended_width(_: *mut Env, _: Handle) -> i32 {
+    if !no_current(){return -102;}
     let active=token(&WINDOW);
     if ddb_egl_wire(1,0,0,0,0)!=0 || !eglGetDisplay(ptr::null_mut()).is_null() { return -100; }
     if !active.is_null() && eglSwapBuffers(token(&DISPLAY),token(&SURFACE))!=0 { return -101; }
@@ -52,6 +64,7 @@ unsafe fn dimensions(window: Handle) -> i32 {
 struct ForeignCheck { env: *mut Env, surface: Handle, window: Handle, result: i32 }
 unsafe extern "C" fn foreign_check(data: Handle)->Handle {
     let state=&mut *data.cast::<ForeignCheck>();
+    if !no_current(){state.result=-25;return ptr::null_mut();}
     let foreign=ANativeWindow_fromSurface(state.env,state.surface);
     if !foreign.is_null() {
         ANativeWindow_release(foreign);
@@ -68,6 +81,7 @@ unsafe fn verify_foreign(env: *mut Env, surface: Handle, window: Handle)->bool {
         && pthread_join(worker,ptr::null_mut())==0 && check.result==0
 }
 unsafe extern "system" fn bind(env: *mut Env, _: Handle, surface: Handle) -> i32 {
+    if !no_current(){return -25;}
     if !token(&WINDOW).is_null() || !ANativeWindow_fromSurface(env,ptr::null_mut()).is_null(){return -1;}
     let window=ANativeWindow_fromSurface(env,surface);
     if window.is_null(){return -1;}
@@ -87,10 +101,15 @@ unsafe extern "system" fn bind(env: *mut Env, _: Handle, surface: Handle) -> i32
     let attrs=[0x3098,3,0x3038];
     let context=eglCreateContext(display,config,ptr::null_mut(),attrs.as_ptr());
     if egl_surface.is_null() || context.is_null(){return -5;}
+    if !no_current(){return -26;}
     let old_s=token(&RETIRED_SURFACE); let old_c=token(&RETIRED_CONTEXT);
     if !old_s.is_null() && (old_s==egl_surface || old_c==context
         || eglSwapBuffers(display,old_s)!=0 || eglMakeCurrent(display,egl_surface,egl_surface,old_c)!=0){return -6;}
     if eglMakeCurrent(display,egl_surface,egl_surface,context)!=1{return -7;}
+    if !exact_current(context,egl_surface){return -27;}
+    if !verify_foreign(env,surface,window){return -28;}
+    if eglMakeCurrent(display,egl_surface,egl_surface,ptr::null_mut())!=0
+        || !exact_current(context,egl_surface){return -29;}
     WINDOW.store(window.addr(),Ordering::Relaxed);
     DISPLAY.store(display.addr(),Ordering::Relaxed);
     SURFACE.store(egl_surface.addr(),Ordering::Relaxed);
@@ -109,6 +128,7 @@ unsafe extern "system" fn render(env:*mut Env,_:Handle,surface:Handle)->i32{
     let Some(window)=verify_window(env,surface) else{return -11;};
     let geometry=dimensions(window);
     if geometry<0{return geometry;}
+    if !exact_current(token(&CONTEXT),token(&SURFACE)){return -30;}
     let rgb=COLOR.load(Ordering::Relaxed);
     if rgb>0xffffff{return -12;}
     let value=match FRAMES.fetch_add(1,Ordering::Relaxed){
@@ -124,7 +144,9 @@ unsafe extern "system" fn retire(env:*mut Env,_:Handle,surface:Handle)->i32{
     let Some(window)=verify_window(env,surface) else{return -15;};
     let geometry=dimensions(window);
     if geometry<0{return geometry;}
+    if !exact_current(token(&CONTEXT),token(&SURFACE)){return -31;}
     if eglTerminate(token(&DISPLAY))!=1{return -16;}
+    if !no_current(){return -32;}
     ANativeWindow_release(window);
     RETIRED_WINDOW.store(WINDOW.swap(0,Ordering::Relaxed),Ordering::Relaxed);
     RETIRED_SURFACE.store(SURFACE.swap(0,Ordering::Relaxed),Ordering::Relaxed);

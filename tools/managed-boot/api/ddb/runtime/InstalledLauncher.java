@@ -29,6 +29,7 @@ public final class InstalledLauncher {
             System.load("/input/libddb_live_jni.so");
         }
         System.err.println("DDB launch: " + profile.packageName + "/" + profile.activityName);
+        BundledSupport.verify(Paths.get("/input/guest.jar"), InstalledLauncher.class.getClassLoader());
         try (URLClassLoader app = new URLClassLoader(
                 new URL[] {Paths.get("/input/guest.jar").toUri().toURL()},
                 InstalledLauncher.class.getClassLoader())) {

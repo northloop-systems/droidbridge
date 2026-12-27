@@ -38,7 +38,7 @@ bash "$bridge/build-installed-surface.sh" "$rustc" "$lld" "$bionic" "$stage/ndk"
 "$rustc" --edition=2021 -D warnings -C panic=abort --target=aarch64-linux-android -C relocation-model=pic -C opt-level=2 \
     --crate-name external_surface --crate-type lib --emit=obj --extern ddb_fixture_jni=libdeveloperjni.rlib "$app_source/native.rs" -o native.o
 "$lld" -flavor gnu -m aarch64linux --no-undefined -shared -z noexecstack --soname libexternal_entry.so \
-    -rpath '$ORIGIN' -o libexternal_entry.so native.o "$stage/ndk/libandroid.so" "$stage/ndk/libEGL.so" "$stage/ndk/libGLESv3.so"
+    -rpath '$ORIGIN' -o libexternal_entry.so native.o "$stage/ndk/libandroid.so" "$stage/ndk/libEGL.so" "$stage/ndk/libGLESv3.so" "$bionic/lib64/bionic/libc.so"
 readelf -h libexternal_entry.so | grep 'Machine:.*AArch64'
 javac -source 8 -target 8 -Xlint:all,-options -Werror -cp "$platform" -d app "${app_java[@]}"
 jar cf input.jar -C app .

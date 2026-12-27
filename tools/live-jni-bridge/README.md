@@ -397,3 +397,12 @@ native calls do not gain callback authority. Modes 11 and 12 retain their
 existing service-only and primitive-only behavior, respectively. The
 separate authenticated service pipes and all lifecycle, retirement and
 joint-publication checks are unchanged.
+
+Installed EGL supports `eglGetCurrentContext()` and
+`eglGetCurrentSurface(EGL_DRAW/EGL_READ)` for its bounded window profile.
+These return the actual current opaque guest handles only on the admitted
+Surface owner pthread in an active binding. Before make-current, while the
+persistent context is suspended, on foreign threads, after termination, and
+for unsupported selectors the result is null. No additional EGL context,
+surface, error-state or arbitrary graphics capability is implied. Both
+call-scoped and persistent windows bind their actual Bionic owner thread.

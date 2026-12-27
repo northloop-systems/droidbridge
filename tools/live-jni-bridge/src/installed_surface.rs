@@ -73,6 +73,10 @@ pub extern "C" fn ddb_surface_scope_begin(
         if s.window != 0 { return -1; }
         let window = unsafe { ddb_window_create(width, height) };
         if window.is_null() { return -1; }
+        if unsafe { ddb_window_bind_owner(window) } != 0 {
+            let _ = unsafe { ddb_window_release_owner(window) };
+            return -1;
+        }
         *s = Scope { env: env.addr(), surface: surface.addr(), generation, width, height, window: window.addr(), posted: false, persistent: false };
         0
     })

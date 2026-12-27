@@ -3,6 +3,10 @@ use core::{ptr, sync::atomic::{AtomicU32, AtomicUsize, Ordering}};
 use ddb_fixture_jni::{self as abi, Env, Handle, NativeMethod, Vm};
 
 extern "C" {
+    fn pthread_create(thread: *mut usize, attr: Handle, entry: unsafe extern "C" fn(Handle)->Handle, data: Handle)->i32;
+    fn pthread_join(thread: usize, result: *mut Handle)->i32;
+    fn eglGetCurrentContext() -> Handle;
+    fn eglGetCurrentSurface(which: i32) -> Handle;
     fn ANativeWindow_fromSurface(env: *mut Env, surface: Handle) -> Handle;
     fn ANativeWindow_getWidth(window: Handle) -> i32;
     fn ANativeWindow_getHeight(window: Handle) -> i32;
@@ -23,13 +27,33 @@ extern "C" {
 static COLOR: AtomicU32 = AtomicU32::new(u32::MAX);
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
 
+unsafe fn no_current() -> bool {
+    eglGetCurrentContext().is_null() && eglGetCurrentSurface(0x3059).is_null()
+        && eglGetCurrentSurface(0x305a).is_null()
+}
+#[repr(C)]
+struct ForeignCheck { window: Handle, result: i32 }
+unsafe extern "C" fn foreign_check(data: Handle)->Handle {
+    let state=&mut *data.cast::<ForeignCheck>();
+    state.result=if no_current() && ANativeWindow_getWidth(state.window)==-22
+        && eglGetDisplay(ptr::null_mut()).is_null() {0} else {-1};
+    ptr::null_mut()
+}
+unsafe fn verify_foreign(window: Handle)->bool {
+    let mut check=ForeignCheck{window,result:-2};
+    let mut worker=0usize;
+    pthread_create(&mut worker,ptr::null_mut(),foreign_check,ptr::addr_of_mut!(check).cast())==0
+        && pthread_join(worker,ptr::null_mut())==0 && check.result==0
+}
 unsafe extern "system" fn color(_: *mut Env, _: Handle, value: i32) {
     COLOR.store(value as u32, Ordering::Relaxed);
 }
 unsafe extern "system" fn stale_width(_: *mut Env, _: Handle) -> i32 {
+    if !no_current(){return -100;}
     ANativeWindow_getWidth(ptr::without_provenance_mut(WINDOW.load(Ordering::Relaxed)))
 }
 unsafe fn draw(window: Handle) -> i32 {
+    if !no_current(){return -101;}
     let width = ANativeWindow_getWidth(window);
     let height = ANativeWindow_getHeight(window);
     if width != 40 || height != 30 || ANativeWindow_getFormat(window) != 1 { return -2; }
@@ -46,10 +70,13 @@ unsafe fn draw(window: Handle) -> i32 {
     if surface.is_null() { return -5; }
     let attrs = [0x3098, 3, 0x3038];
     let context = eglCreateContext(display, config, ptr::null_mut(), attrs.as_ptr());
-    if context.is_null() || eglMakeCurrent(display, surface, surface, context) != 1 {
+    if context.is_null() || !no_current() || eglMakeCurrent(display, surface, surface, context) != 1 {
         let _ = eglTerminate(display);
         return -6;
     }
+    if eglGetCurrentContext()!=context || eglGetCurrentSurface(0x3059)!=surface
+        || eglGetCurrentSurface(0x305a)!=surface || !eglGetCurrentSurface(0).is_null()
+        || !verify_foreign(window) { return -102; }
     let rgb = COLOR.load(Ordering::Relaxed);
     if rgb > 0xffffff { let _ = eglTerminate(display); return -7; }
     glClearColor(((rgb >> 16) & 255) as f32 / 255.,
@@ -58,7 +85,7 @@ unsafe fn draw(window: Handle) -> i32 {
     let clean = glGetError() == 0;
     let posted = clean && eglSwapBuffers(display, surface) == 1;
     let terminated = eglTerminate(display) == 1;
-    if !posted || !terminated { return -8; }
+    if !posted || !terminated || !no_current() { return -8; }
     (width << 16) | height
 }
 unsafe extern "system" fn present(env: *mut Env, _: Handle, surface: Handle) -> i32 {
