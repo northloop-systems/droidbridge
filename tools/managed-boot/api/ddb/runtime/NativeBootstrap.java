@@ -51,6 +51,13 @@ final class NativeBootstrap {
         }
     }
 
+    private static boolean reservedNativeOwner(String name) {
+        return name.startsWith("java/") || name.startsWith("javax/")
+                || name.startsWith("jdk/") || name.startsWith("sun/")
+                || name.startsWith("com/sun/") || name.startsWith("android/")
+                || name.startsWith("ddb/");
+    }
+
     static void prepare(Activity receiver) { prepare(receiver, false); }
 
     static void prepareInstalled(Activity receiver) { prepare(receiver, true); }
@@ -76,7 +83,7 @@ final class NativeBootstrap {
         for (String line : expected) {
             String[] fields = line.split("\t", -1);
             if (fields.length != 4 || !fields[0].matches("[A-Za-z_$][A-Za-z0-9_$]*(/[A-Za-z_$][A-Za-z0-9_$]*)+")
-                    || fields[0].length() > 240 || !fields[1].matches("[A-Za-z_$][A-Za-z0-9_$]{0,63}")
+                    || reservedNativeOwner(fields[0]) || fields[0].length() > 240 || !fields[1].matches("[A-Za-z_$][A-Za-z0-9_$]{0,63}")
                     || !supportedDescriptor(fields[2]) || !fields[3].matches("[SI]")) {
                 throw new IllegalArgumentException("unsupported native declaration inventory entry");
             }
@@ -180,6 +187,8 @@ final class NativeBootstrap {
     }
 
     private static String declarations(Class<?> admitted, boolean installed) {
+        if (reservedNativeOwner(admitted.getName().replace('.', '/')))
+            throw new IllegalArgumentException("reserved runtime native declaration owner");
         String[] names = new String[4];
         Set<String> unique = new HashSet<>();
         for (Method method : admitted.getDeclaredMethods()) {

@@ -88,7 +88,7 @@ def dex_classes(data, declarations, native, general=False, surface=False, native
         if not re.fullmatch(r"L(?:[A-Za-z0-9_$]+/)*[A-Za-z0-9_$]+;", descriptor):
             fail("unsupported DEX class descriptor: " + descriptor)
         name = descriptor[1:-1]
-        if name.startswith(RESERVED):
+        if name.startswith(RESERVED) and not name.startswith("android/support/"):
             fail("reserved runtime class: " + descriptor)
         body = u32(entry + 24)
         if body:
@@ -116,6 +116,8 @@ def dex_classes(data, declarations, native, general=False, surface=False, native
                     _, body = uleb(body)
                     idx += delta
                     if flags & 0x100:
+                        if name.startswith(RESERVED):
+                            fail("reserved runtime native declaration: " + descriptor)
                         declaration = method(idx)
                         if not native:
                             fail("unsupported native method " + declaration + "; native admission required")

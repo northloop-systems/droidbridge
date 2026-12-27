@@ -491,3 +491,18 @@ bash tools/managed-boot/tests/external-app-ref/run.sh \
     SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR DDB_NESTED_APK_READER DDB_MANAGED_FIXTURE \
     QEMU CROSS LIBLLVM LLD RUSTC BIONIC
 ```
+
+### Bundled legacy support classes
+
+Managed APKs may include class definitions under the legacy
+`android/support/` namespace. DEX inventory and duplicate checks still
+apply, and the ordinary parent-first application loader refuses any
+bundled support class that conflicts with a parent definition before
+activity execution. Platform, JDK and DroidBridge namespaces otherwise
+remain reserved. This is managed class admission only: it does not
+expand native JNI descriptor or reference admission.
+
+The signed fixture in `tests/external-support/run.sh` verifies an
+application-owned nested support class and rendered output, rejects
+duplicate definitions and an attempted framework namespace definition,
+and checks refusal against a parent-owned support class.

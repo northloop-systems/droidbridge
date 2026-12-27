@@ -46,6 +46,30 @@ pub(super) fn current_tokens(draw: Token, read: Token, context: Token) -> bool {
         && read.addr() == surface && context.addr() == current_context
 }
 
+// Only the scoped owner pthread can observe the current guest binding.
+// Persistent native contexts are suspended between admitted Surface calls.
+fn current_binding() -> Option<(Token, Token)> {
+    if !scope_active() || CURRENT.load(Ordering::Relaxed) != 1 {
+        return None;
+    }
+    let context = CONTEXT.load(Ordering::Relaxed);
+    let surface = SURFACE.load(Ordering::Relaxed);
+    if context == 0 || surface == 0 { return None; }
+    Some((ptr::without_provenance_mut(context), ptr::without_provenance_mut(surface)))
+}
+
+#[no_mangle]
+pub extern "C" fn eglGetCurrentContext() -> Token {
+    current_binding().map_or(ptr::null_mut(), |(context, _)| context)
+}
+
+#[no_mangle]
+pub extern "C" fn eglGetCurrentSurface(which: i32) -> Token {
+    // The supported window profile binds one actual window for draw/read.
+    if !matches!(which, 0x3059 | 0x305A) { return ptr::null_mut(); }
+    current_binding().map_or(ptr::null_mut(), |(_, surface)| surface)
+}
+
 unsafe fn transfer(mut data: *mut u8, mut length: usize, send: bool) -> bool {
     while length != 0 {
         let n = if send { write(OUT_FD, data, length) } else { read(IN_FD, data, length) };
