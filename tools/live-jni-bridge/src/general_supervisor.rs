@@ -75,13 +75,28 @@ fn scalar_result(
     let mut callbacks = [None; g::MAX_CALLBACK_METHODS];
     let mut methods = 0;
     let mut controls = 0;
+    let mut context_step = 0;
     for _ in 0..=128 {
         let mut buf = [0u8; 160];
         let len = line_into(gr, &mut buf).ok_or("invalid general JNI result line")?;
         let line = &buf[..len];
         if let Some(result) = line.strip_prefix(b"GENERAL_RESULT ") {
             if worker.is_some() { return Err("JNI worker still attached before native result".into()); }
+            if signature==g::CONTEXT_ASSETS && context_step!=2 {return Err("missing actual Context.getAssets receipt".into());}
             return g::integer(result).filter(|&v| g::result_valid(signature, v)).ok_or_else(|| "invalid general JNI result".into());
+        }
+        if signature==g::CONTEXT_ASSETS {
+            let (expected,reply) = match context_step {
+                0 => (b"CONTEXT_LOOKUP".as_slice(),"CONTEXT_METHOD\n"),
+                1 => (b"CONTEXT_GET_ASSETS".as_slice(),"CONTEXT_ASSETS_READY\n"),
+                _ => return Err("repeated Context asset invocation".into()),
+            };
+            if line!=expected {return Err("invalid Context asset invocation".into());}
+            jw.write_all(line)?;jw.write_all(b"\n")?;jw.flush()?;
+            read(jr,reply)?;
+            gw.write_all(reply.as_bytes())?;gw.flush()?;
+            context_step+=1;
+            continue;
         }
         if line.starts_with(b"CALLBACK_") {
             if !callback_mode || is_static || !g::primitive_signature(signature) || controls == g::MAX_CALLBACK_CONTROLS {
@@ -331,7 +346,7 @@ pub(super) fn run(
             packet.kind, packet.owner, u8::from(packet.alias), packet.utf16, packet.utf8)?;
         if let Some(value) = packet.surface_int { write!(gw, " {value}")?; }
         gw.write_all(b"\n")?;
-        if packet.kind == g::REF_STRING { string_payload(&mut jr, &mut gw, packet.utf16, packet.utf8)?; }
+        if packet.kind == g::REF_STRING || method.string_payload(packet) { string_payload(&mut jr, &mut gw, packet.utf16, packet.utf8)?; }
         if method.signature == 34 {
             let len = line_into(&mut jr, &mut buf).ok_or("invalid second JNI String header")?;
             let header = buf[..len].strip_prefix(b"SECOND_STRING ")
@@ -395,7 +410,7 @@ pub(super) fn run(
         }
         let value = scalar_result(&mut gr, &mut gw, &mut jr, &mut jw,
             thread_mode, callback_mode, method.is_static, method.signature, &mut worker_progress)?;
-        if packet.kind == g::REF_ASSET {
+        if matches!(packet.kind, g::REF_ASSET | g::REF_CONTEXT) {
             if !native_asset_mode { return Err("native AssetManager argument outside admitted asset profile".into()); }
             native_asset_calls += 1;
         }

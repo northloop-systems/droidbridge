@@ -8,6 +8,7 @@ mod arrays;
 mod threads;
 mod strings;
 mod callbacks;
+mod context;
 
 // Never reissue a deleted class-token address in the same or a later call.
 const MULTI_CLASS_GENERATIONS: usize = 4;
@@ -43,6 +44,7 @@ struct State {
     strings: strings::Strings,
     second: strings::SecondInput,
     callbacks: callbacks::Callbacks,
+    context: context::ContextState,
     ready: bool,
     failed: bool,
 }
@@ -125,7 +127,7 @@ unsafe fn identity(state: &mut State, reference: Handle) -> Option<(u8, usize)> 
         for generation in 0..state.multi_class_next[i] {
             if state.multi_class_live[i][generation]
                 && reference == ptr::addr_of_mut!(state.multi_class_tokens[state.call][i][generation]).cast() {
-                return Some((2, method.argument_class(i)));
+                return Some((2, if method.argument_class(i) == g::STRING_CLASS { g::NO_OWNER } else { method.argument_class(i) }));
             }
         }
     }
@@ -153,6 +155,9 @@ unsafe fn identity(state: &mut State, reference: Handle) -> Option<(u8, usize)> 
     if state.arrays.class_live && reference == ptr::addr_of_mut!(state.arrays.output_class_token[state.call]).cast() {
         return Some((2, g::NO_OWNER + if state.arrays.output_kind == g::REF_BYTE_ARRAY { 2 } else { 3 }));
     }
+    if state.context.live && reference==state.context.manager(state.call) {
+        return Some((1,5));
+    }
     if state.argument_class_live && reference == ptr::addr_of_mut!(state.argument_class_tokens[state.call]).cast() {
         return Some((2, match state.packet.kind {
             g::REF_STRING => g::NO_OWNER,
@@ -160,6 +165,7 @@ unsafe fn identity(state: &mut State, reference: Handle) -> Option<(u8, usize)> 
             g::REF_BYTE_ARRAY => g::NO_OWNER + 2,
             g::REF_INT_ARRAY => g::NO_OWNER + 3,
             g::REF_ASSET => g::NO_OWNER + 4,
+            g::REF_CONTEXT => if state.packet.owner==g::NO_OWNER {g::NO_OWNER+5} else {state.packet.owner},
             _ => state.packet.owner,
         }));
     }
@@ -208,6 +214,10 @@ unsafe extern "system" fn object_class(env: *mut Env, object: Handle) -> Handle 
     }
     if state.argument_live && !state.argument_class_live
         && object == ptr::addr_of_mut!(state.argument_tokens[state.call]).cast() {
+        if state.packet.kind==g::REF_CONTEXT {
+            if state.context.class_issued {state.failed=true;return null_mut();}
+            state.context.class_issued=true;
+        }
         state.argument_class_live = true;
         return ptr::addr_of_mut!(state.argument_class_tokens[state.call]).cast();
     }
@@ -224,8 +234,11 @@ unsafe extern "system" fn delete_local(env: *mut Env, reference: Handle) {
         return;
     }
     if let Some(method) = state.active_method {
+        if context::delete(env,state,reference) {return;}
         for i in 0..g::multi_arity(state.plan.methods[method].signature) {
             if state.multi_live[i] && reference == ptr::addr_of_mut!(state.multi_tokens[state.call][i]).cast() {
+                if state.plan.methods[method].argument_class(i) == g::STRING_CLASS
+                    && (state.chars_borrowed || state.utf_borrowed) { state.failed = true; return; }
                 state.multi_live[i] = false; return;
             }
             for generation in 0..state.multi_class_next[i] {
@@ -276,7 +289,12 @@ unsafe extern "system" fn delete_local(env: *mut Env, reference: Handle) {
 enum StringLocation { First, Second, Created }
 /// A stale/foreign/null token is a fatal refusal.
 unsafe fn string_location(state: &mut State, string: Handle) -> Option<StringLocation> {
-    if state.active_method.is_some() {
+    if let Some(method) = state.active_method {
+        if let Some(i) = state.plan.methods[method].string_argument() {
+            if state.multi_live[i] && string == ptr::addr_of_mut!(state.multi_tokens[state.call][i]).cast() {
+                return Some(StringLocation::First);
+            }
+        }
         if state.packet.kind == g::REF_STRING && state.argument_live
             && string == ptr::addr_of_mut!(state.argument_tokens[state.call]).cast() { return Some(StringLocation::First); }
         if state.second.live && string == ptr::addr_of_mut!(state.second.token[state.call]).cast() { return Some(StringLocation::Second); }
@@ -408,7 +426,7 @@ unsafe fn call(function: Handle, env: *mut Env, receiver: Handle, signature: usi
             35 | 36 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, Handle)>(function)(env, receiver, reference),
             37 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i32, Handle)>(function)(env, receiver, packet.surface_int?, reference),
             38 => return Some(i64::from(core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i32, Handle) -> u8>(function)(env, receiver, packet.surface_int?, reference))),
-            22 | 29 => return Some(i64::from(core::mem::transmute::<Handle,
+            22 | 29 | g::CONTEXT_ASSETS => return Some(i64::from(core::mem::transmute::<Handle,
                 unsafe extern "system" fn(*mut Env, Handle, Handle) -> i32>(function)(env, receiver, reference))),
             _ => return None,
         }
@@ -456,6 +474,7 @@ unsafe fn surface_scope(persistent: bool) -> Option<SurfaceScope> {
     Some(SurfaceScope { begin: core::mem::transmute(begin), end: core::mem::transmute(end), finish })
 }
 
+#[derive(Clone, Copy)]
 struct AssetScope {
     begin: unsafe extern "C" fn(Handle, Handle) -> i32,
     end: unsafe extern "C" fn(Handle, Handle) -> i32,
@@ -521,7 +540,7 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             let method = state.plan.methods[id];
             if !method.valid_packet(packet, state.plan.class_count) { return None; }
             state.packet = packet;
-            if packet.kind == g::REF_STRING { string_payload(&mut state.utf16, &mut state.utf8, packet.utf16, packet.utf8)?; }
+            if packet.kind == g::REF_STRING || method.string_payload(packet) { string_payload(&mut state.utf16, &mut state.utf8, packet.utf16, packet.utf8)?; }
             if method.signature == 34 {
                 let mut line = [0u8; 80];
                 let len = read_name(&mut line)?;
@@ -540,7 +559,7 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             state.call = call_index;
             state.active_method = Some(id);
             state.receiver_live = true;
-            state.argument_live = matches!(packet.kind, g::REF_STRING | g::REF_OBJECT | g::REF_SURFACE | g::REF_BYTE_ARRAY | g::REF_INT_ARRAY | g::REF_ASSET);
+            state.argument_live = matches!(packet.kind, g::REF_STRING | g::REF_OBJECT | g::REF_SURFACE | g::REF_BYTE_ARRAY | g::REF_INT_ARRAY | g::REF_ASSET | g::REF_CONTEXT);
             let receiver = ptr::addr_of_mut!(state.receiver_tokens[call_index]).cast();
             let reference = if state.argument_live { ptr::addr_of_mut!(state.argument_tokens[call_index]).cast() }
                 else { null_mut() };
@@ -630,6 +649,11 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             if unsafe { (assets.end)(env.cast(), reference) } != 0 { return None; }
             asset_calls += 1;
             result?
+        } else if packet.kind==g::REF_CONTEXT {
+            let result=unsafe {call(function,env,receiver,signature,packet,reference,second,multi)};
+            unsafe {context::finish(env,&mut *env.cast::<State>())?;}
+            asset_calls+=1;
+            result?
         } else {
             unsafe { call(function, env, receiver, signature, packet, reference, second, multi)? }
         };
@@ -677,12 +701,13 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread
         let Some(finish) = (unsafe { audio_session() }) else { return 28; };
         Some(finish)
     } else { None };
+    let context_mode=plan.methods[..plan.method_count].iter().any(|m|m.signature==g::CONTEXT_ASSETS);
     let functions = Native {
         reserved: [null_mut(); 4], get_version: Some(get_version), slot5: null_mut(),
         find_class: Some(find_class), slots7_20: [null_mut(); 14], new_global_ref: None,
         delete_global_ref: None, delete_local_ref: Some(delete_local), is_same_object: Some(same_object),
         slots25_30: [null_mut(); 6], get_object_class: Some(object_class), is_instance_of: None,
-        get_method_id: if callback_mode { Some(callbacks::get_method_id) } else { None }, slots34_35: [null_mut(); 2], call_object_method_a: None,
+        get_method_id: if context_mode { Some(context::get_method_id) } else if callback_mode { Some(callbacks::get_method_id) } else { None }, slots34_35: [null_mut(); 2], call_object_method_a: if context_mode {Some(context::call_object)} else {None},
         slots37_50: [null_mut(); 14], call_int_method_a: if callback_mode { Some(callbacks::call_int_method_a) } else { None }, slots52_53: [null_mut(); 2], call_long_method_a: None, slots55_62: [null_mut(); 8], call_void_method_a: if callback_mode { Some(callbacks::call_void_method_a) } else { None }, slots64_112: [null_mut(); 49],
         get_static_method_id: None, slots114_118: [null_mut(); 5], call_static_boolean_method_a: None, slots120_162: [null_mut(); 43], new_string: Some(strings::new_string), get_string_length: Some(string_length), get_string_chars: Some(string_chars), release_string_chars: Some(release_chars), new_string_utf: Some(strings::new_string_utf),
         get_string_utf_length: Some(string_utf_length), get_string_utf_chars: Some(string_utf_chars), release_string_utf_chars: Some(release_utf_chars),
@@ -702,7 +727,7 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread
         multi_class_next: [0; 3],
         local_class_tokens: [0; MAX_CALLS], active_method: None, call: 0, class_live: false,
         argument_class_live: false, receiver_live: false, argument_live: false, packet: g::Call::primitives([0; 3]),
-        utf16: [0; g::MAX_UTF16], utf8: [0; g::MAX_UTF8 + 1], chars_borrowed: false, utf_borrowed: false, arrays: arrays::Arrays::new(), strings: strings::Strings::new(), second: strings::SecondInput::new(), callbacks: callbacks::Callbacks::new(callback_mode),
+        utf16: [0; g::MAX_UTF16], utf8: [0; g::MAX_UTF8 + 1], chars_borrowed: false, utf_borrowed: false, arrays: arrays::Arrays::new(), strings: strings::Strings::new(), second: strings::SecondInput::new(), callbacks: callbacks::Callbacks::new(callback_mode), context: context::ContextState::new(assets),
         ready: false, failed: false };
     let env = ptr::addr_of_mut!(state.prefix);
     let invoke = Invoke { reserved: [null_mut(); 3], destroy_vm: None, attach_current_thread: Some(threads::attach),

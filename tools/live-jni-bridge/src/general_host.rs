@@ -7,6 +7,7 @@ mod arrays;
 mod strings;
 mod threads;
 mod callbacks;
+mod context;
 enum Outcome { Scalar(i64), Reference(Handle) }
 
 struct Session {
@@ -159,12 +160,21 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
         if !matches || !no_exception(table, env) { return None; }
         let mut packet = g::Call::primitives(args);
         let count = g::multi_arity(method.signature);
+        let mut string = None;
         if let Some(values) = multi {
             if count == 0 || reference.is_some() || second.is_some()
                 || values[count..].iter().any(|value| !value.is_null()) { return None; }
             for i in 0..count {
                 let value = values[i];
                 if value.is_null() { packet.args[i] = -1; continue; }
+                if method.argument_class(i) == g::STRING_CLASS {
+                    let data = string_data(env, value)?;
+                    packet.utf16 = data.0.len();
+                    packet.utf8 = data.1.len();
+                    string = Some(data);
+                    packet.args[i] = (i + 1) as i64;
+                    continue;
+                }
                 let actual = table.get_object_class?(env, value);
                 if actual.is_null() { return None; }
                 let actual = LocalRef { table, env, reference: actual };
@@ -179,7 +189,6 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
                     } else { (i + 1) as i64 };
             }
         } else if count != 0 { return None; }
-        let mut string = None;
         let mut array = None;
         if let Some(reference) = reference {
             match method.signature {
@@ -222,6 +231,16 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
                         packet.args = [values.len() as i64, 0, 0];
                         array = Some(values);
                     }
+                },
+                g::CONTEXT_ASSETS => {
+                    context::admitted(env, reference)?;
+                    let actual=table.get_object_class?(env,reference);
+                    if actual.is_null(){return None;}
+                    let actual=LocalRef{table,env,reference:actual};
+                    packet.owner=(0..session.plan.class_count)
+                        .find(|&owner|same(env,actual.reference,session.classes[owner])!=0).unwrap_or(g::NO_OWNER);
+                    packet.alias=!method.is_static && same(env,receiver,reference)!=0;
+                    packet.kind=g::REF_CONTEXT;
                 },
                 29 | 35 => {
                     if admitted_asset_manager(env, reference).is_none() {
@@ -297,7 +316,9 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
         if g::array_signature(method.signature).is_some() {
             return arrays::finish(env, method.signature, packet, reference, &mut reader);
         }
-        let response = threads::scalar_reply(session.vm, method.signature, (!method.is_static).then_some((env, class, receiver)), &mut reader, &mut writer)?;
+        let response = if method.signature==g::CONTEXT_ASSETS {
+            context::reply(env,reference?,&mut reader,&mut writer)?
+        } else { threads::scalar_reply(session.vm, method.signature, (!method.is_static).then_some((env, class, receiver)), &mut reader, &mut writer)? };
         let result = response.strip_prefix("GENERAL_RETURN ")?.parse::<i64>().ok()?;
         // A concurrent release/geometry change during the scoped native
         // call invalidates any staged frame, even if the guest completed.
@@ -494,7 +515,7 @@ fn trampoline(signature: usize, id: usize) -> Option<Handle> {
         18 => slots!(call_two_int),
         19 => slots!(call_two_long),
         20 => slots!(call_jjz),
-        22 | 29 => slots!(call_surface), // same typed jobject -> jint ABI, distinct admission rules.
+        22 | 29 | g::CONTEXT_ASSETS => slots!(call_surface), // same typed jobject -> jint ABI, distinct admission rules.
         23 | 24 => slots!(call_string), // primitive array and object handle same ABI; true array transport selected by exact descriptor.
         25 | 26 | 30 => slots!(call_new_reference),
         27 | 28 | 31 => slots!(call_reference_return),

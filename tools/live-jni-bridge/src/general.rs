@@ -13,6 +13,8 @@ pub const APP_REFS_3_BOOL: usize = 44;
 pub const fn multi_arity(signature: usize) -> usize {
     match signature { 41 | 42 => 2, 43 | 44 => 3, _ => 0 }
 }
+pub const CONTEXT_ASSETS: usize = 60;
+pub const CONTEXT_DESCRIPTOR: &[u8] = b"(Landroid/content/Context;)I\0";
 pub const MAX_DESCRIPTOR: usize = 246;
 pub const SIGNATURES: [&[u8]; 39] = [
     b"()V\0", b"()I\0", b"()J\0", b"()Z\0",
@@ -52,6 +54,7 @@ impl Method {
     pub fn bytes(&self) -> &[u8] { &self.name[..self.len] }
     pub fn descriptor<'a>(&self, plan: &Plan, buffer: &'a mut [u8; MAX_DESCRIPTOR]) -> Option<&'a [u8]> {
         if let Some(sig) = SIGNATURES.get(self.signature) { return Some(sig); }
+        if self.signature == CONTEXT_ASSETS { return Some(CONTEXT_DESCRIPTOR); }
         let (count, result) = match self.signature {
             APP_REF_VOID => (1, b'V'), APP_REF_BOOL => (1, b'Z'),
             APP_REFS_2_VOID => (2, b'V'), APP_REFS_2_BOOL => (2, b'Z'),
@@ -61,7 +64,8 @@ impl Method {
         buffer[0] = b'(';
         let mut end = 1;
         for argument in 0..count {
-            let name = plan.classes.get(self.argument_class(argument))?.bytes();
+            let class = self.argument_class(argument);
+            let name = if class == STRING_CLASS { b"java/lang/String" } else { plan.classes.get(class)?.bytes() };
             *buffer.get_mut(end)? = b'L';
             end += 1;
             buffer.get_mut(end..end + name.len())?.copy_from_slice(name);
@@ -75,15 +79,25 @@ impl Method {
     pub fn argument_class(&self, index: usize) -> usize {
         if index == 0 { self.reference_class } else { self.extra_reference_classes[index - 1] }
     }
+    pub fn string_argument(&self) -> Option<usize> {
+        (0..multi_arity(self.signature)).find(|&i| self.argument_class(i) == STRING_CLASS)
+    }
+    pub fn string_payload(&self, packet: Call) -> bool {
+        self.string_argument().is_some_and(|i| packet.args[i] >= 0)
+    }
     pub fn valid_packet(&self, packet: Call, class_count: usize) -> bool {
         let count = multi_arity(self.signature);
         if count != 0 {
             if packet.kind != REF_NONE || packet.owner != NO_OWNER || packet.alias
-                || packet.surface_int.is_some() || packet.utf8 != 0 || packet.utf16 != 0
+                || packet.surface_int.is_some()
                 || packet.args[count..].iter().any(|&id| id != 0) { return false; }
+            if self.string_payload(packet) {
+                if packet.utf16 > MAX_UTF16 || packet.utf8 > MAX_UTF8
+                    || packet.utf8 < packet.utf16 || packet.utf8 > packet.utf16 * 3 { return false; }
+            } else if packet.utf8 != 0 || packet.utf16 != 0 { return false; }
             return packet.args[..count].iter().enumerate().all(|(i, &id)| {
                 let class = self.argument_class(i);
-                class < class_count && match id {
+                (class < class_count || class == STRING_CLASS) && match id {
                     -1 => true,
                     0 => !self.is_static && class == self.owner,
                     positive if (1..=i as i64 + 1).contains(&positive) => {
@@ -112,13 +126,15 @@ fn app_reference_names(descriptor: &[u8]) -> Option<([&[u8]; 3], usize)> {
         let class = args.strip_prefix(b"L")?;
         let end = class.iter().position(|&b| b == b';')?;
         let name = &class[..end];
-        if !super::valid_class(name) || !name.contains(&b'/')
+        if name != b"java/lang/String" && (!super::valid_class(name) || !name.contains(&b'/')
             || [b"java/".as_slice(), b"javax/", b"jdk/", b"sun/", b"com/sun/", b"android/", b"ddb/"]
-                .iter().any(|prefix| name.starts_with(prefix)) { return None; }
+                .iter().any(|prefix| name.starts_with(prefix))) { return None; }
         *names.get_mut(count)? = name;
         count += 1;
         args = &class[end + 1..];
     }
+    let strings = names.iter().filter(|&&name| name == b"java/lang/String").count();
+    if strings > 1 || strings == 1 && count < 2 { return None; }
     let signature = match (count, boolean) {
         (1, false) => APP_REF_VOID, (1, true) => APP_REF_BOOL,
         (2, false) => APP_REFS_2_VOID, (2, true) => APP_REFS_2_BOOL,
@@ -149,12 +165,12 @@ pub fn input_valid(signature: usize, value: i64) -> bool {
     }
 }
 pub fn surface_signature(signature: usize) -> bool { matches!(signature, 22 | 36..=38) }
-pub fn asset_signature(signature: usize) -> bool { matches!(signature, 29 | 35) }
+pub fn asset_signature(signature: usize) -> bool { matches!(signature, 29 | 35 | CONTEXT_ASSETS) }
 pub fn surface_int_signature(signature: usize) -> bool { matches!(signature, 37 | 38) }
 
 pub fn result_valid(signature: usize, value: i64) -> bool {
     if matches!(signature, 38 | APP_REF_BOOL | APP_REFS_2_BOOL | APP_REFS_3_BOOL) { return value == 0 || value == 1; }
-    if matches!(signature, 22 | 29) { return i32::try_from(value).is_ok(); }
+    if matches!(signature, 22 | 29 | CONTEXT_ASSETS) { return i32::try_from(value).is_ok(); }
     if signature >= 16 { return (signature < SIGNATURES.len() || matches!(signature, APP_REF_VOID | APP_REFS_2_VOID | APP_REFS_3_VOID)) && value == 0; }
     match signature % 4 {
         0 => value == 0,
@@ -176,9 +192,11 @@ pub const REF_SURFACE: usize = 4;
 pub const REF_BYTE_ARRAY: usize = 5;
 pub const REF_INT_ARRAY: usize = 6;
 pub const REF_ASSET: usize = 7;
+pub const REF_CONTEXT: usize = 8;
 pub const MAX_ARRAY_VALUES: usize = 4096;
 pub const MAX_ARRAY_HEX: usize = 8192;
 pub const NO_OWNER: usize = MAX_CLASSES;
+pub const STRING_CLASS: usize = MAX_CLASSES + 1;
 
 #[derive(Clone, Copy)]
 pub struct Call {
@@ -244,6 +262,9 @@ impl Call {
                      && usize::try_from(a).ok().and_then(|n| array_hex_len(input, n)).is_some())
             },
             25 | 26 => no_ref && a == 0 && b == 0 && c == 0,
+            CONTEXT_ASSETS => self.kind == REF_CONTEXT
+                && (self.owner < class_count || self.owner == NO_OWNER)
+                && self.utf16 == 0 && self.utf8 == 0 && a == 0 && b == 0 && c == 0,
             29 | 35 => self.kind == REF_ASSET && self.owner == NO_OWNER && !self.alias
                 && self.utf16 == 0 && self.utf8 == 0 && a == 0 && b == 0 && c == 0,
             30 => no_ref && a == 0 && b == 0 && c == 0,
@@ -502,12 +523,14 @@ impl Plan {
             let sig = fields.next()?;
             let (signature, classes) = if let Some(signature) = SIGNATURES.iter().position(|s| &s[..s.len()-1] == sig) {
                 (signature, [NO_OWNER; 3])
+            } else if sig == &CONTEXT_DESCRIPTOR[..CONTEXT_DESCRIPTOR.len()-1] {
+                (CONTEXT_ASSETS, [NO_OWNER; 3])
             } else {
                 let (names, signature) = app_reference_names(sig)?;
                 let mut classes = [NO_OWNER; 3];
                 for (slot, name) in classes.iter_mut().zip(names) {
                     if !name.is_empty() {
-                        *slot = plan.classes[..class_count].iter().position(|class| class.bytes() == name)?;
+                        *slot = if name == b"java/lang/String" { STRING_CLASS } else { plan.classes[..class_count].iter().position(|class| class.bytes() == name)? };
                     }
                 }
                 (signature, classes)

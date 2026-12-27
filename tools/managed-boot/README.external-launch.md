@@ -486,9 +486,14 @@ handles per call; deleting one never permits its token to be reissued. The peers
 class consistency and owner thread. Retention to another call, arbitrary
 reflection, object construction, object returns and general JNI field access
 are not implemented by this profile. The larger scalar class-budget profile
-does not admit these references. The added multi-reference forms do not mix
-application classes with platform references (including String), arrays, or
-primitive parameters; existing explicit descriptors are unchanged.
+does not admit these references. Two- and three-reference forms may have
+one ordinary java.lang.String in any argument position, with at least one
+application-defined class parameter. Actual String content is bounded to
+2048 UTF-16 units (6144 modified UTF-8 bytes); the host copies both JVM
+representations, the supervisor checks canonical payloads and the guest
+enforces scoped local references and matching release obligations.
+Other platform types, multiple Strings in these new forms, arrays and scalar
+mixes are not admitted; the existing explicit descriptors remain unchanged.
 
 The developer-owned fixture builds and signs an APK and asset split, exercises
 actual static/instance reference calls and checks the exact resulting Canvas

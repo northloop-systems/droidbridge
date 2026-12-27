@@ -26,12 +26,14 @@ def app_reference_classes(signature):
     args = signature[1:-2]
     classes = tuple(APP_REFERENCE_NAME.findall(args))
     if (1 <= len(classes) <= 3 and args == "".join("L" + name + ";" for name in classes)
-            and all(len(name) <= 240 and not name.startswith(RESERVED) for name in classes)):
-        return classes
+            and classes.count("java/lang/String") <= 1
+            and len(classes) > classes.count("java/lang/String")
+            and all(name == "java/lang/String" or (len(name) <= 240 and not name.startswith(RESERVED)) for name in classes)):
+        return tuple(name for name in classes if name != "java/lang/String")
     return ()
 
 
-ASSET_DESCRIPTORS = frozenset(("(Landroid/content/res/AssetManager;)I", "(Landroid/content/res/AssetManager;)V"))
+ASSET_DESCRIPTORS = frozenset(("(Landroid/content/Context;)I", "(Landroid/content/res/AssetManager;)I", "(Landroid/content/res/AssetManager;)V"))
 
 def fail(message):
     raise ValueError(message)

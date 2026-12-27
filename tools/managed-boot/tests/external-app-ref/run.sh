@@ -40,7 +40,7 @@ sign() {
         --v2-signing-enabled true --v3-signing-enabled true --out "$1.signed.apk" "$1.apk"
 }
 sign assets
-for control in normal subclass stale foreign-thread invalid-boolean deleted-class invalid-multi-boolean; do
+for control in normal subclass stale foreign-thread invalid-boolean deleted-class invalid-multi-boolean borrow-mixed-string deleted-mixed-string oversized-mixed-string stale-mixed-string; do
     sed "s/android:value=\"normal\"/android:value=\"$control\"/" "$here/AndroidManifest.xml" > "$control.xml"
     "$sdk/aapt2" link -I "$platform" --manifest "$control.xml" -o "$control.apk"
     python3 -I - "$control.apk" <<'PY'
@@ -58,12 +58,12 @@ mode=(--installed-general libexternal_entry.so "$stage/runtime" "$qemu" "$cross"
 args=("$sdk" "$platform" "$converter" "$reader" "$renderer" dev.ddb.external "$cert")
 bash "$launch" "${mode[@]}" "${args[@]}" normal-out normal.signed.apk assets.signed.apk 2>launch.stderr || { cat launch.stderr >&2; exit 1; }
 cat launch.stderr >&2
-grep -Fq '17 completed ARM64 calls' launch.stderr
+grep -Fq '22 completed ARM64 calls' launch.stderr
 python3 - <<'PYTEST'
 from pathlib import Path
 assert Path("normal-out/frame.ppm").read_bytes() == b"P6\n32 24\n255\n" + bytes((16,32,48))*32*24
 PYTEST
-for control in subclass stale foreign-thread invalid-boolean deleted-class invalid-multi-boolean; do
+for control in subclass stale foreign-thread invalid-boolean deleted-class invalid-multi-boolean borrow-mixed-string deleted-mixed-string oversized-mixed-string stale-mixed-string; do
     if bash "$launch" "${mode[@]}" "${args[@]}" "$control-out" "$control.signed.apk" assets.signed.apk 2>"$control.stderr"; then
         echo "Rejected reference case unexpectedly ran: $control" >&2; exit 1
     fi
@@ -71,7 +71,7 @@ for control in subclass stale foreign-thread invalid-boolean deleted-class inval
     case "$control" in
         subclass) grep -Fq 'DDB unsupported JNI object argument: class is outside admitted declarations' "$control.stderr";;
         foreign-thread) grep -Fq 'DDB native call refused' "$control.stderr";;
-        stale|invalid-boolean|deleted-class|invalid-multi-boolean) grep -Eq 'invalid general JNI result|native call refused' "$control.stderr";;
+        stale|invalid-boolean|deleted-class|invalid-multi-boolean|borrow-mixed-string|deleted-mixed-string|oversized-mixed-string|stale-mixed-string) grep -Eq 'invalid general JNI result|native call refused' "$control.stderr";;
     esac
     echo "Reference negative $control: no output"
 done
