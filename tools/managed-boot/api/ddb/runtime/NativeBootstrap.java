@@ -12,6 +12,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.io.IOException;
+import java.util.regex.Pattern;
+import java.util.regex.Matcher;
 
 /** Reflects bounded native declarations on the admitted Activity. */
 final class NativeBootstrap {
@@ -22,6 +24,32 @@ final class NativeBootstrap {
     private static native boolean bindInstalledClass(Class<?> admitted, String className, String declarations);
     private static native boolean bindGeneral(Class<?>[] owners, String declarationPlan);
     private static native boolean completeInstalled();
+
+    // Called only by the trusted host JNI bridge with the actual admitted
+    // native owner Class. Never resolve inheritance, platform classes,
+    // constructors, static methods, native recursion, or dynamic descriptors.
+    private static boolean ddbIsDeclaredCallback(Class<?> owner, String name, String descriptor) {
+        if (owner == null || name == null || descriptor == null
+                || !name.matches("[A-Za-z_$][A-Za-z0-9_$]{0,47}")) return false;
+        final Class<?> result;
+        final Class<?>[] args;
+        switch (descriptor) {
+            case "()V": result = void.class; args = new Class<?>[0]; break;
+            case "()I": result = int.class; args = new Class<?>[0]; break;
+            case "(I)V": result = void.class; args = new Class<?>[] {int.class}; break;
+            case "(I)I": result = int.class; args = new Class<?>[] {int.class}; break;
+            default: return false;
+        }
+        try {
+            Method method = owner.getDeclaredMethod(name, args);
+            int flags = method.getModifiers();
+            return method.getDeclaringClass() == owner && method.getReturnType() == result
+                    && Modifier.isPublic(flags) && !Modifier.isStatic(flags) && !Modifier.isNative(flags)
+                    && !Modifier.isAbstract(flags) && !method.isSynthetic() && !method.isBridge();
+        } catch (NoSuchMethodException | SecurityException denied) {
+            return false;
+        }
+    }
 
     static void prepare(Activity receiver) { prepare(receiver, false); }
 
@@ -43,6 +71,7 @@ final class NativeBootstrap {
         Set<String> expected = new TreeSet<>(lines);
         if (expected.isEmpty() || expected.size() != lines.size() || expected.size() > 128)
             throw new IllegalArgumentException("invalid native declaration inventory size");
+        Set<String> nativeNames = new TreeSet<>();
         Set<String> names = new TreeSet<>();
         for (String line : expected) {
             String[] fields = line.split("\t", -1);
@@ -51,7 +80,10 @@ final class NativeBootstrap {
                     || !supportedDescriptor(fields[2]) || !fields[3].matches("[SI]")) {
                 throw new IllegalArgumentException("unsupported native declaration inventory entry");
             }
+            nativeNames.add(fields[0]);
             names.add(fields[0]);
+            String reference = appReferenceClass(fields[2]);
+            if (reference != null) names.add(reference);
         }
         if (names.size() > 32) throw new IllegalArgumentException("native class count exceeds budget");
         List<String> owners = new ArrayList<>(names);
@@ -63,14 +95,15 @@ final class NativeBootstrap {
             if (clazz.getClassLoader() != loader)
                 throw new IllegalArgumentException("native declaration class escaped admitted loader");
             classes[index] = clazz;
+            if (!nativeNames.contains(owner)) continue;
             for (Method method : clazz.getDeclaredMethods()) {
                 int flags = method.getModifiers();
                 if (!Modifier.isNative(flags)) continue;
                 Class<?>[] args = method.getParameterTypes();
                 if (args.length > 4) throw new IllegalArgumentException("unsupported JNI argument list");
                 StringBuilder descriptor = new StringBuilder("(");
-                for (Class<?> arg : args) descriptor.append(typeDescriptor(arg, false));
-                String signature = descriptor.append(')').append(typeDescriptor(method.getReturnType(), true)).toString();
+                for (Class<?> arg : args) descriptor.append(typeDescriptor(arg, false, loader));
+                String signature = descriptor.append(')').append(typeDescriptor(method.getReturnType(), true, loader)).toString();
                 if (!supportedDescriptor(signature)) throw new IllegalArgumentException("unsupported JNI signature: " + signature);
                 actual.add(owner + "\t" + method.getName() + "\t" + signature + "\t"
                         + (Modifier.isStatic(flags) ? "S" : "I"));
@@ -102,11 +135,23 @@ final class NativeBootstrap {
             case "(JJJLjava/lang/String;)V": case "(JJLjava/lang/String;)V":
             case "(ILjava/lang/String;Ljava/lang/String;J)V":
                 return true;
-            default: return false;
+            default: return appReferenceClass(signature) != null;
         }
     }
 
-    private static String typeDescriptor(Class<?> type, boolean result) {
+    private static final Pattern APP_REFERENCE = Pattern.compile(
+            "\\(L([A-Za-z_$][A-Za-z0-9_$]*(?:/[A-Za-z_$][A-Za-z0-9_$]*)+);\\)[VZ]");
+    private static String appReferenceClass(String signature) {
+        Matcher matcher = APP_REFERENCE.matcher(signature);
+        if (!matcher.matches()) return null;
+        String name = matcher.group(1);
+        if (name.length() > 240 || name.startsWith("java/") || name.startsWith("javax/")
+                || name.startsWith("jdk/") || name.startsWith("sun/") || name.startsWith("com/sun/")
+                || name.startsWith("android/") || name.startsWith("ddb/")) return null;
+        return name;
+    }
+
+    private static String typeDescriptor(Class<?> type, boolean result, ClassLoader loader) {
         if (type == int.class) return "I";
         if (type == long.class) return "J";
         if (type == boolean.class) return "Z";
@@ -117,7 +162,11 @@ final class NativeBootstrap {
         if (!result && type == Object.class) return "Ljava/lang/Object;";
         if (!result && type == android.view.Surface.class) return "Landroid/view/Surface;";
         if (!result && type == android.content.res.AssetManager.class) return "Landroid/content/res/AssetManager;";
-        throw new IllegalArgumentException("unsupported JNI primitive type: " + type.getName());
+        if (!result && type.getClassLoader() == loader && !type.isArray() && !type.isPrimitive()) {
+            String descriptor = "L" + type.getName().replace('.', '/') + ";";
+            if (appReferenceClass("(" + descriptor + ")V") != null) return descriptor;
+        }
+        throw new IllegalArgumentException("unsupported JNI type: " + type.getName());
     }
 
     static void finishInstalled() {

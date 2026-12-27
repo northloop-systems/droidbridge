@@ -6,6 +6,7 @@ use std::{cell::RefCell, io::{self, Write}, ptr, sync::atomic::Ordering, thread}
 mod arrays;
 mod strings;
 mod threads;
+mod callbacks;
 enum Outcome { Scalar(i64), Reference(Handle) }
 
 struct Session {
@@ -171,12 +172,15 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
                     packet.utf8 = data.1.len();
                     string = Some(data);
                 },
-                21 => if reference.is_null() { packet.kind = g::REF_NULL; } else {
+                21 | g::APP_REF_VOID | g::APP_REF_BOOL => if reference.is_null() { packet.kind = g::REF_NULL; } else {
                     let actual = table.get_object_class?(env, reference);
                     if actual.is_null() { return None; }
                     let actual = LocalRef { table, env, reference: actual };
                     if !no_exception(table, env) { return None; }
+                    let declared = method.reference_class;
                     let Some(owner) = (0..session.plan.class_count)
+                        .filter(|&owner| if declared != g::NO_OWNER { owner == declared }
+                            else { session.registered[owner] })
                         .find(|&owner| same(env, actual.reference, session.classes[owner]) != 0) else {
                         eprintln!("DDB unsupported JNI object argument: class is outside admitted declarations");
                         return None;
@@ -241,7 +245,7 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
             (34, None) | (_, Some(_)) => return None,
             _ => None,
         };
-        if !packet.valid(method.signature, session.plan.class_count) || !no_exception(table, env) { return None; }
+        if !method.valid_packet(packet, session.plan.class_count) || !no_exception(table, env) { return None; }
         let mut reader = io::stdin().lock();
         let mut writer = io::stdout().lock();
         let [a,b,c] = packet.args;
@@ -272,7 +276,7 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
         if g::array_signature(method.signature).is_some() {
             return arrays::finish(env, method.signature, packet, reference, &mut reader);
         }
-        let response = threads::scalar_reply(session.vm, method.signature, &mut reader, &mut writer)?;
+        let response = threads::scalar_reply(session.vm, method.signature, (!method.is_static).then_some((env, class, receiver)), &mut reader, &mut writer)?;
         let result = response.strip_prefix("GENERAL_RETURN ")?.parse::<i64>().ok()?;
         // A concurrent release/geometry change during the scoped native
         // call invalidates any staged frame, even if the guest completed.
@@ -400,6 +404,10 @@ unsafe extern "system" fn call_int_surface_bool<const ID: usize>(env: *mut Env, 
     invoke(env, receiver, ID, [i64::from(value), 0, 0], Some(surface)) as u8
 }
 
+unsafe extern "system" fn call_app_ref_bool<const ID: usize>(env: *mut Env, receiver: Handle, reference: Handle) -> u8 {
+    invoke(env, receiver, ID, [0; 3], Some(reference)) as u8
+}
+
 fn trampoline(signature: usize, id: usize) -> Option<Handle> {
     macro_rules! slots {
         ($name:ident) => {{
@@ -441,7 +449,7 @@ fn trampoline(signature: usize, id: usize) -> Option<Handle> {
         13 => slots!(call_zi),
         14 => slots!(call_zj),
         15 => slots!(call_zz),
-        16 | 21 => slots!(call_string), // jstring and jobject share the JNI handle ABI.
+        16 | 21 | g::APP_REF_VOID => slots!(call_string), // jstring and jobject share the JNI handle ABI.
         17 => slots!(call_isj),
         18 => slots!(call_two_int),
         19 => slots!(call_two_long),
@@ -456,6 +464,7 @@ fn trampoline(signature: usize, id: usize) -> Option<Handle> {
         35 | 36 => slots!(call_string), // jobject -> void, exact service role validated separately.
         37 => slots!(call_int_surface_void),
         38 => slots!(call_int_surface_bool),
+        g::APP_REF_BOOL => slots!(call_app_ref_bool),
         _ => None,
     }
 }
@@ -505,15 +514,22 @@ unsafe fn bind(
         // succeeded and every admitted native declaration was registered.
         if read_line(&mut reader).ok()?.as_str() != "REGISTER_GENERAL" { return None; }
         for owner in 0..session.plan.class_count {
-            let mut entries = Vec::new();
+            let mut declarations = Vec::new();
             for (id, method) in session.plan.methods[..session.plan.method_count].iter().enumerate() {
                 if method.owner != owner { continue; }
-                entries.push(NativeMethod {
-                    name: method.name.as_ptr().cast(), signature: g::SIGNATURES[method.signature].as_ptr().cast(),
-                    function: trampoline(method.signature, id)?,
-                });
+                let mut signature = [0u8; g::MAX_DESCRIPTOR];
+                let mut scratch = [0u8; g::MAX_DESCRIPTOR];
+                let descriptor = method.descriptor(&session.plan, &mut scratch)?;
+                signature[..descriptor.len()].copy_from_slice(descriptor);
+                declarations.push((method.name.as_ptr().cast(), signature, trampoline(method.signature, id)?));
             }
-            if entries.is_empty() || register(env, session.classes[owner], entries.as_ptr(), entries.len() as i32) != 0 {
+            if declarations.is_empty() { continue; }
+            // Keep each complete, NUL-terminated descriptor in stable owned
+            // storage until the synchronous RegisterNatives returns.
+            let entries: Vec<_> = declarations.iter().map(|(name, signature, function)| NativeMethod {
+                name: *name, signature: signature.as_ptr().cast(), function: *function,
+            }).collect();
+            if register(env, session.classes[owner], entries.as_ptr(), entries.len() as i32) != 0 {
                 return None;
             }
             session.registered[owner] = true;

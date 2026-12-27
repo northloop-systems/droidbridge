@@ -1,6 +1,6 @@
 //! Real HotSpot Invocation API worker lease. Only the host-side native
 //! worker owns its JNIEnv; no VM/JNIEnv address crosses the transport.
-use super::{abi, Env, Handle};
+use super::{abi, Env, Handle, callbacks};
 use abi::Vm;
 use std::{ptr, sync::mpsc::{self, Receiver, Sender}, thread::{self, JoinHandle}, time::Duration};
 
@@ -105,16 +105,23 @@ impl Drop for Worker {
 /// only this narrow worker control protocol may interleave. An unjoined
 /// worker on any failure is detached via the lease guard.
 pub(super) fn scalar_reply(
-    vm: *mut Vm, signature: usize, reader: &mut impl std::io::BufRead, writer: &mut impl std::io::Write,
+    vm: *mut Vm, signature: usize, receiver: Option<(*mut Env, Handle, Handle)>, reader: &mut impl std::io::BufRead, writer: &mut impl std::io::Write,
 ) -> Option<String> {
     let mut worker: Option<Worker> = None;
     let mut last = 0u32;
+    let mut callback = callbacks::Callbacks::new();
     for _ in 0..=128 {
         let line = super::read_line(reader).ok()?;
         if line.starts_with("GENERAL_RETURN ") {
             return worker.is_none().then_some(line);
         }
-        if !(signature < 16 || matches!(signature, 18..=20)) { return None; }
+        if !abi::general::primitive_signature(signature) { return None; }
+        if line.starts_with("CALLBACK_") {
+            if worker.is_some() || last != 0 { return None; }
+            let (env, owner, actual) = receiver?;
+            unsafe { callback.handle(env, owner, actual, line.as_bytes(), writer)?; }
+            continue;
+        }
         let fields: Vec<_> = line.split(' ').collect();
         let [kind, ticket] = fields.as_slice() else { return None; };
         let ticket = ticket.parse::<u32>().ok().filter(|&n| (1..=64).contains(&n))?;

@@ -7,6 +7,7 @@ use core::{ffi::c_char, ptr::{self, null_mut}};
 mod arrays;
 mod threads;
 mod strings;
+mod callbacks;
 
 #[repr(C)]
 struct State {
@@ -33,6 +34,7 @@ struct State {
     arrays: arrays::Arrays,
     strings: strings::Strings,
     second: strings::SecondInput,
+    callbacks: callbacks::Callbacks,
     ready: bool,
     failed: bool,
 }
@@ -79,8 +81,9 @@ unsafe fn try_register(state: &mut State, class: Handle, methods: *const NativeM
         if native.function.is_null() { return None; }
         let id = (0..state.plan.method_count).find(|&i| {
             let entry = &state.plan.methods[i];
+            let mut descriptor = [0; g::MAX_DESCRIPTOR];
             entry.owner == owner && equals(native.name, &entry.name[..=entry.len])
-                && equals(native.signature, g::SIGNATURES[entry.signature])
+                && entry.descriptor(&state.plan, &mut descriptor).is_some_and(|d| equals(native.signature, d))
         })?;
         if !candidate[id].is_null() { return None; }
         candidate[id] = native.function;
@@ -349,7 +352,9 @@ unsafe fn call(function: Handle, env: *mut Env, receiver: Handle, signature: usi
     let [value, b, c] = packet.args;
     if signature >= 16 {
         match signature {
-            16 | 21 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, Handle)>(function)(env, receiver, reference),
+            16 | 21 | g::APP_REF_VOID => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, Handle)>(function)(env, receiver, reference),
+            g::APP_REF_BOOL => return Some(i64::from(core::mem::transmute::<Handle,
+                unsafe extern "system" fn(*mut Env, Handle, Handle) -> u8>(function)(env, receiver, reference))),
             17 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i32, Handle, i64)>(function)(env, receiver, value as i32, reference, b),
             18 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i32, i32)>(function)(env, receiver, value as i32, b as i32),
             19 => core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, i64, i64)>(function)(env, receiver, value, b),
@@ -471,8 +476,7 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             let state = &mut *env.cast::<State>();
             if id >= state.plan.method_count || state.native[id].is_null() || state.failed { return None; }
             let method = state.plan.methods[id];
-            if !packet.valid(method.signature, state.plan.class_count)
-                || (packet.alias && (method.is_static || packet.owner != method.owner)) { return None; }
+            if !method.valid_packet(packet, state.plan.class_count) { return None; }
             state.packet = packet;
             if packet.kind == g::REF_STRING { string_payload(&mut state.utf16, &mut state.utf8, packet.utf16, packet.utf8)?; }
             if method.signature == 34 {
@@ -594,17 +598,20 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
                 return None;
             }
             state.second.reset();
+            state.callbacks.reset();
         }
         if !write_result(result) { return None; }
         call_index += 1;
     }
 }
 
-pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread_mode: bool, persistent: bool) -> i32 {
+pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread_mode: bool, persistent: bool, callback_mode: bool) -> i32 {
     let Some(plan) = Plan::read(read_name) else { return 20; };
     if plan.methods[..plan.method_count].iter().any(|method| g::surface_signature(method.signature)) != surface_mode
         || plan.methods[..plan.method_count].iter().any(|method| g::asset_signature(method.signature)) != asset_mode
         || (surface_mode && asset_mode && !audio_mode) || thread_mode && (surface_mode || asset_mode || audio_mode) { return 20; }
+    if callback_mode && (thread_mode || (!(surface_mode && asset_mode && audio_mode && persistent)
+        && (surface_mode || asset_mode || audio_mode || plan.methods[..plan.method_count].iter().any(|method| !g::primitive_signature(method.signature))))) { return 20; }
     let scope = if surface_mode {
         let Some(scope) = (unsafe { surface_scope(persistent) }) else { return 26; };
         Some(scope)
@@ -622,8 +629,8 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread
         find_class: Some(find_class), slots7_20: [null_mut(); 14], new_global_ref: None,
         delete_global_ref: None, delete_local_ref: Some(delete_local), is_same_object: Some(same_object),
         slots25_30: [null_mut(); 6], get_object_class: Some(object_class), is_instance_of: None,
-        get_method_id: None, slots34_35: [null_mut(); 2], call_object_method_a: None,
-        slots37_50: [null_mut(); 14], call_int_method_a: None, slots52_53: [null_mut(); 2], call_long_method_a: None, slots55_112: [null_mut(); 58],
+        get_method_id: if callback_mode { Some(callbacks::get_method_id) } else { None }, slots34_35: [null_mut(); 2], call_object_method_a: None,
+        slots37_50: [null_mut(); 14], call_int_method_a: if callback_mode { Some(callbacks::call_int_method_a) } else { None }, slots52_53: [null_mut(); 2], call_long_method_a: None, slots55_62: [null_mut(); 8], call_void_method_a: if callback_mode { Some(callbacks::call_void_method_a) } else { None }, slots64_112: [null_mut(); 49],
         get_static_method_id: None, slots114_118: [null_mut(); 5], call_static_boolean_method_a: None, slots120_162: [null_mut(); 43], new_string: Some(strings::new_string), get_string_length: Some(string_length), get_string_chars: Some(string_chars), release_string_chars: Some(release_chars), new_string_utf: Some(strings::new_string_utf),
         get_string_utf_length: Some(string_utf_length), get_string_utf_chars: Some(string_utf_chars), release_string_utf_chars: Some(release_utf_chars),
         get_array_length: Some(arrays::length), slot172: null_mut(), get_object_array_element: None,
@@ -639,7 +646,7 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread
         argument_tokens: [0; MAX_CALLS], argument_class_tokens: [0; MAX_CALLS],
         local_class_tokens: [0; MAX_CALLS], active_method: None, call: 0, class_live: false,
         argument_class_live: false, receiver_live: false, argument_live: false, packet: g::Call::primitives([0; 3]),
-        utf16: [0; g::MAX_UTF16], utf8: [0; g::MAX_UTF8 + 1], chars_borrowed: false, utf_borrowed: false, arrays: arrays::Arrays::new(), strings: strings::Strings::new(), second: strings::SecondInput::new(),
+        utf16: [0; g::MAX_UTF16], utf8: [0; g::MAX_UTF8 + 1], chars_borrowed: false, utf_borrowed: false, arrays: arrays::Arrays::new(), strings: strings::Strings::new(), second: strings::SecondInput::new(), callbacks: callbacks::Callbacks::new(callback_mode),
         ready: false, failed: false };
     let env = ptr::addr_of_mut!(state.prefix);
     let invoke = Invoke { reserved: [null_mut(); 3], destroy_vm: None, attach_current_thread: Some(threads::attach),

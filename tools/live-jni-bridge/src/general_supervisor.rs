@@ -12,8 +12,8 @@ fn line_into(reader: &mut impl BufRead, buf: &mut [u8]) -> Option<usize> {
     Some(bytes.len())
 }
 
-fn send_plan(plan: &Plan, writer: &mut impl Write, surface_mode: bool, asset_mode: bool, audio_mode: bool, thread_mode: bool, persistent: bool) -> io::Result<()> {
-    writeln!(writer, "{}\n{} {}", if persistent && audio_mode && asset_mode && surface_mode { 11 } else if persistent { 10 } else if thread_mode { 8 } else if audio_mode && asset_mode && surface_mode { 9 } else if audio_mode { 7 } else if asset_mode { 6 } else if surface_mode { 5 } else { 4 }, plan.class_count, plan.method_count)?;
+fn send_plan(plan: &Plan, writer: &mut impl Write, surface_mode: bool, asset_mode: bool, audio_mode: bool, thread_mode: bool, persistent: bool, callback_mode: bool) -> io::Result<()> {
+    writeln!(writer, "{}\n{} {}", if callback_mode && persistent && audio_mode && asset_mode && surface_mode { 13 } else if callback_mode { 12 } else if persistent && audio_mode && asset_mode && surface_mode { 11 } else if persistent { 10 } else if thread_mode { 8 } else if audio_mode && asset_mode && surface_mode { 9 } else if audio_mode { 7 } else if asset_mode { 6 } else if surface_mode { 5 } else { 4 }, plan.class_count, plan.method_count)?;
     for class in &plan.classes[..plan.class_count] {
         writer.write_all(class.bytes())?;
         writer.write_all(b"\n")?;
@@ -22,7 +22,9 @@ fn send_plan(plan: &Plan, writer: &mut impl Write, surface_mode: bool, asset_mod
         write!(writer, "{} {} ", method.owner, if method.is_static { "S" } else { "I" })?;
         writer.write_all(method.bytes())?;
         writer.write_all(b" ")?;
-        let signature = g::SIGNATURES[method.signature];
+        let mut descriptor = [0; g::MAX_DESCRIPTOR];
+        let signature = method.descriptor(plan, &mut descriptor)
+            .ok_or_else(|| io::Error::other("invalid validated JNI descriptor"))?;
         writer.write_all(&signature[..signature.len()-1])?;
         writer.write_all(b"\n")?;
     }
@@ -67,9 +69,12 @@ struct WorkerProgress {
 /// originate from the owner native frame's real HotSpot thread lease.
 fn scalar_result(
     gr: &mut impl BufRead, gw: &mut impl Write, jr: &mut impl BufRead, jw: &mut impl Write,
-    mode: bool, signature: usize, progress: &mut WorkerProgress,
+    mode: bool, callback_mode: bool, is_static: bool, signature: usize, progress: &mut WorkerProgress,
 ) -> Result<i64, Box<dyn std::error::Error>> {
     let mut worker = None;
+    let mut callbacks = [None; g::MAX_CALLBACK_METHODS];
+    let mut methods = 0;
+    let mut controls = 0;
     for _ in 0..=128 {
         let mut buf = [0u8; 160];
         let len = line_into(gr, &mut buf).ok_or("invalid general JNI result line")?;
@@ -77,6 +82,39 @@ fn scalar_result(
         if let Some(result) = line.strip_prefix(b"GENERAL_RESULT ") {
             if worker.is_some() { return Err("JNI worker still attached before native result".into()); }
             return g::integer(result).filter(|&v| g::result_valid(signature, v)).ok_or_else(|| "invalid general JNI result".into());
+        }
+        if line.starts_with(b"CALLBACK_") {
+            if !callback_mode || is_static || !g::primitive_signature(signature) || controls == g::MAX_CALLBACK_CONTROLS {
+                return Err("unexpected control outside admitted app JNI callback scope".into());
+            }
+            controls += 1;
+            let request = g::CallbackRequest::parse(line).ok_or("invalid app JNI callback request")?;
+            let (slot, kind, lookup) = match request {
+                g::CallbackRequest::Lookup { slot, kind, .. } if slot == methods => (slot, kind, true),
+                g::CallbackRequest::Invoke { slot, kind, .. } if callbacks[slot] == Some(kind) => (slot, kind, false),
+                _ => return Err("invalid app JNI callback method token".into()),
+            };
+            jw.write_all(line)?;
+            jw.write_all(b"\n")?;
+            jw.flush()?;
+            let len = line_into(jr, &mut buf).ok_or("missing actual JVM callback reply")?;
+            let mut fields = buf[..len].split(|&b| b == b' ');
+            let command = fields.next();
+            if fields.next().and_then(g::index) != Some(slot) { return Err("invalid actual JVM callback token".into()); }
+            if lookup {
+                if command != Some(b"CALLBACK_METHOD") || fields.next().is_some() {
+                    return Err("invalid actual JVM callback method acknowledgement".into());
+                }
+                callbacks[slot] = Some(kind);
+                methods += 1;
+            } else if command != Some(b"CALLBACK_VALUE") || !fields.next().and_then(g::integer)
+                .is_some_and(|value| g::callback_value_valid(kind, value, true)) || fields.next().is_some() {
+                return Err("invalid actual JVM callback result".into());
+            }
+            gw.write_all(&buf[..len])?;
+            gw.write_all(b"\n")?;
+            gw.flush()?;
+            continue;
         }
         if !mode || !(signature < 16 || matches!(signature, 18..=20)) {
             return Err("unexpected worker control outside admitted JNI thread profile".into());
@@ -132,7 +170,7 @@ pub(super) struct SurfaceGraphics<'a> {
 
 pub(super) fn run(
     java_args: &[OsString], guest_args: &[OsString], endpoints: (Option<Endpoints>, Option<Endpoints>),
-    graphics: Option<SurfaceGraphics<'_>>, native_asset_mode: bool, audio_output: Option<&Path>, thread_mode: bool,
+    graphics: Option<SurfaceGraphics<'_>>, native_asset_mode: bool, audio_output: Option<&Path>, thread_mode: bool, callback_mode: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (jvm_assets, native_assets) = endpoints;
     if jvm_assets.is_none() { return Err("multi-class installed launch requires admitted Java asset service".into()); }
@@ -150,6 +188,10 @@ pub(super) fn run(
     if thread_mode && (graphics.is_some() || native_asset_mode || audio_output.is_some()
         || plan.methods[..plan.method_count].iter().any(|method| !(method.signature < 16 || matches!(method.signature, 18..=20)))) {
         return Err("JNI thread profile admits only bounded primitive callbacks".into());
+    }
+    if callback_mode && (thread_mode || (!(native_asset_mode && audio_output.is_some() && graphics.as_ref().is_some_and(|config| config.persistent))
+        && (graphics.is_some() || native_asset_mode || audio_output.is_some() || plan.methods[..plan.method_count].iter().any(|method| !g::primitive_signature(method.signature))))) {
+        return Err("JNI callback profile admits only bounded primitive app callbacks".into());
     }
     if let Some(config) = graphics.as_ref() {
         if config.output.exists() || config.output.is_symlink() { return Err("installed graphics output already exists".into()); }
@@ -195,7 +237,7 @@ pub(super) fn run(
     let mut guest = super::spawn_services(guest_args, guest_assets, audio_peer, graphics_peer)?;
     let mut gr = BufReader::new(guest.0.stdout.take().ok_or("guest output")?);
     let mut gw = guest.0.stdin.take().ok_or("guest input")?;
-    send_plan(&plan, &mut gw, graphics.is_some(), native_asset_mode, audio_output.is_some(), thread_mode, persistent)?;
+    send_plan(&plan, &mut gw, graphics.is_some(), native_asset_mode, audio_output.is_some(), thread_mode, persistent, callback_mode)?;
     read(&mut gr, "GENERAL_READY\n").map_err(|_| io::Error::new(
         io::ErrorKind::InvalidData, "multi-class guest JNI_OnLoad registration not accepted",
     ))?;
@@ -281,8 +323,7 @@ pub(super) fn run(
         let id = fields.next().and_then(g::index).filter(|&i| i < plan.method_count).ok_or("unadmitted JNI method ID")?;
         let packet = g::Call::parse(fields).ok_or("invalid JNI argument packet")?;
         let method = plan.methods[id];
-        if !packet.valid(method.signature, plan.class_count)
-            || (packet.alias && (method.is_static || packet.owner != method.owner)) {
+        if !method.valid_packet(packet, plan.class_count) {
             return Err("invalid JNI argument".into());
         }
         let [a,b,c] = packet.args;
@@ -353,7 +394,7 @@ pub(super) fn run(
             presented.extend(frames.into_iter().map(|pixels| (geometry, pixels)));
         }
         let value = scalar_result(&mut gr, &mut gw, &mut jr, &mut jw,
-            thread_mode, method.signature, &mut worker_progress)?;
+            thread_mode, callback_mode, method.is_static, method.signature, &mut worker_progress)?;
         if packet.kind == g::REF_ASSET {
             if !native_asset_mode { return Err("native AssetManager argument outside admitted asset profile".into()); }
             native_asset_calls += 1;

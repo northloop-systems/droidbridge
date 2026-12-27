@@ -362,3 +362,38 @@ must actually present through its bounded scoped EGL/ANativeWindow
 route; no-present or retained-window lifecycle callbacks are not yet
 supported. Unsupported declarations and invalid/stale service
 references continue to refuse the session.
+
+### Scoped actual app Java method callbacks
+
+The explicit `--installed-general-callbacks` profile permits only
+the existing bounded primitive native declarations and is separate
+from graphics, native assets, audio and worker-thread profiles.
+During a nonstatic native call, a guest may obtain the actual receiver
+class token through GetObjectClass and look up a public, ordinary
+instance method declared **on that exact admitted app class**.
+The trusted host verifies the real declared Java method and obtains
+the actual HotSpot jmethodID. Inherited, static, synthetic/bridge,
+abstract, native, nonpublic and unsupported signatures refuse.
+Only `()V`, `()I`, `(I)V` and `(I)I` are admitted, via
+GetMethodID and the correctly typed CallVoidMethodA or CallIntMethodA.
+The real Java receiver is the current native frame's actual instance;
+no host JVM pointer crosses the transport. At most eight scoped method
+lookups and 32 lookup/invoke controls are permitted per call.
+Method tokens expire at return, arbitrary class lookup, other Java
+objects, reflection through JNI, worker callbacks, exceptions and
+reentrant native calls are outside this profile and cannot publish a
+successful session. Public Android services are not exposed by this
+generic callback path.
+
+### Combined persistent services with scoped application callbacks
+
+The explicitly selected installed combined persistent callback profile
+(mode 13) composes the separately admitted persistent Surface, native
+AssetManager and asynchronous OpenSL services with the scoped owner-instance
+Java callback protocol. Lookup and invocation remain legal only during an
+ordinary **primitive, nonstatic native call** on its actual owner receiver;
+service-argument calls, worker threads, arbitrary Java objects and reentrant
+native calls do not gain callback authority. Modes 11 and 12 retain their
+existing service-only and primitive-only behavior, respectively. The
+separate authenticated service pipes and all lifecycle, retirement and
+joint-publication checks are unchanged.

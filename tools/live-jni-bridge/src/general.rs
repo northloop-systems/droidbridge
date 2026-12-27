@@ -4,6 +4,9 @@ pub const MAX_CLASSES: usize = 32;
 pub const MAX_METHODS: usize = 128;
 pub const MAX_CALLS: usize = 256;
 pub const MAX_PLAN_BYTES: usize = 32768;
+pub const APP_REF_VOID: usize = 39;
+pub const APP_REF_BOOL: usize = 40;
+pub const MAX_DESCRIPTOR: usize = 246;
 pub const SIGNATURES: [&[u8]; 39] = [
     b"()V\0", b"()I\0", b"()J\0", b"()Z\0",
     b"(I)V\0", b"(I)I\0", b"(I)J\0", b"(I)Z\0",
@@ -34,10 +37,44 @@ pub struct Method {
     pub owner: usize,
     pub signature: usize,
     pub is_static: bool,
+    pub reference_class: usize,
 }
 impl Method {
-    const EMPTY: Self = Self { name: [0; 65], len: 0, owner: 0, signature: 0, is_static: false };
+    const EMPTY: Self = Self { name: [0; 65], len: 0, owner: 0, signature: 0, is_static: false, reference_class: NO_OWNER };
     pub fn bytes(&self) -> &[u8] { &self.name[..self.len] }
+    pub fn descriptor<'a>(&self, plan: &Plan, buffer: &'a mut [u8; MAX_DESCRIPTOR]) -> Option<&'a [u8]> {
+        if let Some(sig) = SIGNATURES.get(self.signature) { return Some(sig); }
+        let suffix = match self.signature {
+            APP_REF_VOID => b";)V\0",
+            APP_REF_BOOL => b";)Z\0",
+            _ => return None,
+        };
+        let name = plan.classes.get(self.reference_class)?.bytes();
+        let end = 2 + name.len();
+        buffer[..2].copy_from_slice(b"(L");
+        buffer[2..end].copy_from_slice(name);
+        buffer[end..end+suffix.len()].copy_from_slice(suffix);
+        Some(&buffer[..end+suffix.len()])
+    }
+    pub fn valid_packet(&self, packet: Call, class_count: usize) -> bool {
+        packet.valid(self.signature, class_count)
+            && (!packet.alias || !self.is_static && packet.owner == self.owner)
+            && (self.reference_class == NO_OWNER || packet.kind == REF_NULL
+                || packet.owner == self.reference_class)
+    }
+}
+
+fn app_reference_name(descriptor: &[u8]) -> Option<(&[u8], usize)> {
+    let payload = descriptor.strip_prefix(b"(L")?;
+    let (name, signature) = if let Some(name) = payload.strip_suffix(b";)V") {
+        (name, APP_REF_VOID)
+    } else {
+        (payload.strip_suffix(b";)Z")?, APP_REF_BOOL)
+    };
+    if !super::valid_class(name) || !name.contains(&b'/')
+        || [b"java/".as_slice(), b"javax/", b"jdk/", b"sun/", b"com/sun/", b"android/", b"ddb/"]
+            .iter().any(|prefix| name.starts_with(prefix)) { return None; }
+    Some((name, signature))
 }
 
 pub struct Plan {
@@ -65,9 +102,9 @@ pub fn asset_signature(signature: usize) -> bool { matches!(signature, 29 | 35) 
 pub fn surface_int_signature(signature: usize) -> bool { matches!(signature, 37 | 38) }
 
 pub fn result_valid(signature: usize, value: i64) -> bool {
-    if signature == 38 { return value == 0 || value == 1; }
+    if matches!(signature, 38 | APP_REF_BOOL) { return value == 0 || value == 1; }
     if matches!(signature, 22 | 29) { return i32::try_from(value).is_ok(); }
-    if signature >= 16 { return signature < SIGNATURES.len() && value == 0; }
+    if signature >= 16 { return (signature < SIGNATURES.len() || signature == APP_REF_VOID) && value == 0; }
     match signature % 4 {
         0 => value == 0,
         1 => i32::try_from(value).is_ok(),
@@ -144,7 +181,7 @@ impl Call {
             18 => no_ref && i32::try_from(a).is_ok() && i32::try_from(b).is_ok() && c == 0,
             19 => no_ref && c == 0,
             20 => no_ref && (c == 0 || c == 1),
-            21 => object && a == 0 && b == 0 && c == 0,
+            21 | APP_REF_VOID | APP_REF_BOOL => object && a == 0 && b == 0 && c == 0,
             22 | 36..=38 => self.kind == REF_SURFACE && self.owner == NO_OWNER && !self.alias
                 && self.utf16 == 0 && self.utf8 == 0 && (1..=i32::MAX as i64).contains(&a)
                 && (1..=128).contains(&b) && (1..=128).contains(&c),
@@ -193,6 +230,43 @@ impl SecondString {
                 && self.utf8 >= self.utf16 && self.utf8 <= self.utf16 * 3
                 && (!self.alias || first.kind == REF_STRING && first.utf16 == self.utf16 && first.utf8 == self.utf8),
             _ => false,
+        }
+    }
+}
+
+pub const MAX_CALLBACK_METHODS: usize = 8;
+pub const MAX_CALLBACK_CONTROLS: usize = 32;
+pub const MAX_CALLBACK_NAME: usize = 48;
+pub const CALLBACK_SIGNATURES: [&[u8]; 4] = [b"()V\0", b"()I\0", b"(I)V\0", b"(I)I\0"];
+
+pub fn primitive_signature(signature: usize) -> bool { signature < 16 || matches!(signature, 18..=20) }
+pub fn callback_value_valid(kind: usize, value: i64, result: bool) -> bool {
+    if kind >= CALLBACK_SIGNATURES.len() { return false; }
+    let has_int = if result { kind % 2 == 1 } else { kind >= 2 };
+    if has_int { i32::try_from(value).is_ok() } else { value == 0 }
+}
+
+pub enum CallbackRequest<'a> {
+    Lookup { slot: usize, kind: usize, name: &'a [u8] },
+    Invoke { slot: usize, kind: usize, value: i32 },
+}
+impl<'a> CallbackRequest<'a> {
+    pub fn parse(line: &'a [u8]) -> Option<Self> {
+        let mut fields = line.split(|&b| b == b' ');
+        let command = fields.next()?;
+        let slot = index(fields.next()?)?;
+        let kind = index(fields.next()?)?;
+        if slot >= MAX_CALLBACK_METHODS || kind >= CALLBACK_SIGNATURES.len() { return None; }
+        let argument = fields.next()?;
+        if fields.next().is_some() { return None; }
+        match command {
+            b"CALLBACK_LOOKUP" if argument.len() <= MAX_CALLBACK_NAME && super::valid_identifier(argument) =>
+                Some(Self::Lookup { slot, kind, name: argument }),
+            b"CALLBACK_INVOKE" => {
+                let value = integer(argument)?;
+                callback_value_valid(kind, value, false).then_some(Self::Invoke { slot, kind, value: value as i32 })
+            }
+            _ => None,
         }
     }
 }
@@ -353,7 +427,7 @@ impl Plan {
     /// Canonical wire plan: counts line, class lines, method lines.
     /// All actual class references must already be admitted by the host.
     pub fn read(mut line: impl FnMut(&mut [u8]) -> Option<usize>) -> Option<Self> {
-        let mut buf = [0u8; 256];
+        let mut buf = [0u8; 384];
         let length = line(&mut buf)?;
         let mut header = buf.get(..length)?.split(|&b| b == b' ');
         let class_count = index(header.next()?)?;
@@ -375,9 +449,15 @@ impl Plan {
             let is_static = match fields.next()? { b"S" => true, b"I" => false, _ => return None };
             let name = fields.next()?;
             let sig = fields.next()?;
-            let signature = SIGNATURES.iter().position(|s| &s[..s.len()-1] == sig)?;
-            if owner >= class_count || !super::valid_identifier(name) || fields.next().is_some()
-                || plan.methods[..slot].iter().any(|m| m.owner == owner && m.signature == signature && m.bytes() == name) {
+            let (signature, reference_class) = if let Some(signature) = SIGNATURES.iter().position(|s| &s[..s.len()-1] == sig) {
+                (signature, NO_OWNER)
+            } else {
+                let (name, signature) = app_reference_name(sig)?;
+                let class = plan.classes[..class_count].iter().position(|class| class.bytes() == name)?;
+                (signature, class)
+            };
+            if owner >= class_count || !super::valid_identifier(name) || sig.len() >= MAX_DESCRIPTOR || fields.next().is_some()
+                || plan.methods[..slot].iter().any(|m| m.owner == owner && m.signature == signature && m.reference_class == reference_class && m.bytes() == name) {
                 return None;
             }
             let method = &mut plan.methods[slot];
@@ -386,8 +466,10 @@ impl Plan {
             method.owner = owner;
             method.signature = signature;
             method.is_static = is_static;
+            method.reference_class = reference_class;
         }
-        if (0..class_count).any(|owner| !plan.methods[..method_count].iter().any(|m| m.owner == owner)) { return None; }
+        if (0..class_count).any(|owner| !plan.methods[..method_count].iter()
+            .any(|m| m.owner == owner || m.reference_class == owner)) { return None; }
         Some(plan)
     }
 }
