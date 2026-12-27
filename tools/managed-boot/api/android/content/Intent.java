@@ -15,6 +15,7 @@ public class Intent {
     private String type;
     private Bundle extras;
     private ComponentName component;
+    private String packageName;
     private int flags;
     private final LinkedHashSet<String> categories = new LinkedHashSet<>();
 
@@ -25,7 +26,7 @@ public class Intent {
     public Intent(String action, Uri data) { this.action = action; this.data = data; }
     public Intent(Intent source) {
         action = source.action; data = source.data; type = source.type;
-        component = source.component; flags = source.flags; categories.addAll(source.categories);
+        component = source.component; packageName = source.packageName; flags = source.flags; categories.addAll(source.categories);
         extras = source.extras == null ? null : new Bundle(source.extras);
     }
 
@@ -73,6 +74,8 @@ public class Intent {
     }
     public Intent setComponent(ComponentName value) { component = value; return this; }
     public ComponentName getComponent() { return component; }
+    public Intent setPackage(String value) { packageName = value; return this; }
+    public String getPackage() { return packageName; }
     public int getFlags() { return flags; }
     public Intent setFlags(int value) { flags = value; return this; }
     public Intent addFlags(int value) { flags |= value; return this; }

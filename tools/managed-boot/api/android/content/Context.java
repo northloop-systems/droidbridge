@@ -4,6 +4,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
+import android.os.Handler;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -13,6 +14,7 @@ import java.io.FileOutputStream;
 public abstract class Context {
     public static final String WINDOW_SERVICE = "window";
     public static final int BIND_AUTO_CREATE = 1;
+    public static final int RECEIVER_VISIBLE_TO_INSTANT_APPS = 1, RECEIVER_EXPORTED = 2, RECEIVER_NOT_EXPORTED = 4;
     public static final int MODE_PRIVATE = 0;
     public static final int MODE_APPEND = 0x8000;
 
@@ -45,6 +47,34 @@ public abstract class Context {
         throw new UnsupportedOperationException("local service binding unavailable");
     }
     public void ddbDispatchLocalServices(Context caller) { }
+
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {
+        return ddbRegisterReceiver(this, receiver, filter, null, null, 0);
+    }
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, int flags) {
+        return ddbRegisterReceiver(this, receiver, filter, null, null, flags);
+    }
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, String permission, Handler scheduler) {
+        return ddbRegisterReceiver(this, receiver, filter, permission, scheduler, 0);
+    }
+    public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, String permission, Handler scheduler, int flags) {
+        return ddbRegisterReceiver(this, receiver, filter, permission, scheduler, flags);
+    }
+    public void unregisterReceiver(BroadcastReceiver receiver) { ddbUnregisterReceiver(this, receiver); }
+    public void sendBroadcast(Intent intent) { ddbSendBroadcast(this, intent, null); }
+    public void sendBroadcast(Intent intent, String permission) { ddbSendBroadcast(this, intent, permission); }
+    public void sendStickyBroadcast(Intent intent) { throw new UnsupportedOperationException("sticky broadcasts unavailable"); }
+    public void sendOrderedBroadcast(Intent intent, String permission) { throw new UnsupportedOperationException("ordered broadcasts unavailable"); }
+    public Intent ddbRegisterReceiver(Context caller, BroadcastReceiver receiver, IntentFilter filter, String permission, Handler scheduler, int flags) {
+        throw new UnsupportedOperationException("local broadcast registration unavailable");
+    }
+    public void ddbUnregisterReceiver(Context caller, BroadcastReceiver receiver) {
+        throw new UnsupportedOperationException("local broadcast registration unavailable");
+    }
+    public void ddbSendBroadcast(Context caller, Intent intent, String permission) {
+        throw new UnsupportedOperationException("local broadcasts unavailable");
+    }
+    public void ddbDispatchLocalBroadcasts(Context caller) { }
 
     public Object getSystemService(String name) {
         throw new UnsupportedOperationException("Android system services are not available in the DDB managed process");
