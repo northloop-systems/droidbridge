@@ -554,7 +554,13 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
                 if !matches!(disposition, 0 | 1) { return None; }
                 let words = [15u32, disposition as u32, generation as u32, width as u32, height as u32, 0];
                 let boundary: [u8; 24] = core::array::from_fn(|i| words[i / 4].to_le_bytes()[i % 4]);
-                if !emit(&boundary) { return None; }
+                // Combined services already dedicate FD7/8 to graphics.
+                // The trusted lifetime boundary follows the same isolated
+                // channel; JNI stdout remains exclusively typed control.
+                let fd = if assets.is_some() && audio.is_some() { 7 } else { 1 };
+                if unsafe { super::write(fd, boundary.as_ptr(), boundary.len()) } != boundary.len() as isize {
+                    return None;
+                }
             } else {
                 if disposition == -2 {
                     let message = b"DDB installed Surface call refused: no completed native post\n";

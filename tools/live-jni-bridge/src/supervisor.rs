@@ -206,12 +206,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = &args[usize::from(with_assets)..];
     let installed = args.first().is_some_and(|arg| arg == "--installed-native");
     let general = args.first().is_some_and(|arg| arg == "--installed-general");
-    let persistent = args.first().is_some_and(|arg| arg == "--installed-general-surface-persistent");
+    let persistent = args.first().is_some_and(|arg| arg == "--installed-general-surface-persistent" || arg == "--installed-general-combined-persistent");
     let surface = persistent || args.first().is_some_and(|arg| arg == "--installed-general-surface");
     let native_assets = args.first().is_some_and(|arg| arg == "--installed-general-assets");
     let audio = args.first().is_some_and(|arg| arg == "--installed-general-audio");
     let threads = args.first().is_some_and(|arg| arg == "--installed-general-threads");
-    let combined = args.first().is_some_and(|arg| arg == "--installed-general-combined");
+    let combined = args.first().is_some_and(|arg| arg == "--installed-general-combined" || arg == "--installed-general-combined-persistent");
     let args = &args[usize::from(installed || general || surface || native_assets || audio || combined || threads)..];
     let endpoints = if with_assets {
         let (jvm, guest) = asset_pipes::take_inherited()?;
@@ -226,7 +226,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let marker = right.iter().position(|arg| arg == "--installed-graphics").ok_or("missing installed renderer")?;
         let (guest, services) = right.split_at(marker);
         if services.len() != 6 || services[4] != "--installed-audio" || guest.is_empty() { return Err("invalid combined service command".into()); }
-        let graphics = general_supervisor::SurfaceGraphics { command: &services[1..3], output: Path::new(&services[3]), persistent: false };
+        let graphics = general_supervisor::SurfaceGraphics { command: &services[1..3], output: Path::new(&services[3]), persistent };
         return general_supervisor::run(java_args, guest, endpoints, Some(graphics), true, Some(Path::new(&services[5])), false);
     }
     if surface {

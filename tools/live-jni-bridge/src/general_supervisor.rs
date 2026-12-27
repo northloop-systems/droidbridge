@@ -13,7 +13,7 @@ fn line_into(reader: &mut impl BufRead, buf: &mut [u8]) -> Option<usize> {
 }
 
 fn send_plan(plan: &Plan, writer: &mut impl Write, surface_mode: bool, asset_mode: bool, audio_mode: bool, thread_mode: bool, persistent: bool) -> io::Result<()> {
-    writeln!(writer, "{}\n{} {}", if persistent { 10 } else if thread_mode { 8 } else if audio_mode && asset_mode && surface_mode { 9 } else if audio_mode { 7 } else if asset_mode { 6 } else if surface_mode { 5 } else { 4 }, plan.class_count, plan.method_count)?;
+    writeln!(writer, "{}\n{} {}", if persistent && audio_mode && asset_mode && surface_mode { 11 } else if persistent { 10 } else if thread_mode { 8 } else if audio_mode && asset_mode && surface_mode { 9 } else if audio_mode { 7 } else if asset_mode { 6 } else if surface_mode { 5 } else { 4 }, plan.class_count, plan.method_count)?;
     for class in &plan.classes[..plan.class_count] {
         writer.write_all(class.bytes())?;
         writer.write_all(b"\n")?;
@@ -161,8 +161,10 @@ pub(super) fn run(
         return Err("installed audio output already exists".into());
     }
     let persistent = graphics.as_ref().is_some_and(|config| config.persistent);
-    if persistent && (native_asset_mode || audio_output.is_some() || thread_mode) { return Err("persistent Surface requires standalone graphics profile".into()); }
     let combined = native_asset_mode && graphics.is_some() && audio_output.is_some();
+    if persistent && (thread_mode || (!combined && (native_asset_mode || audio_output.is_some()))) {
+        return Err("persistent Surface requires standalone or complete combined graphics profile".into());
+    }
     if native_asset_mode && (graphics.is_some() || audio_output.is_some()) && !combined { return Err("invalid partial combined profile".into()); }
     let mut audio_worker = AudioWorker(None);
     let mut audio_peer = None;
@@ -340,7 +342,11 @@ pub(super) fn run(
             let geometry = packet.args.map(|value| value as u32);
             let [generation, width, height] = geometry;
             let frames = if persistent {
-                persistent_graphics.call(&mut gr, &mut gw, config.command, geometry, MAX_PRESENTS - presented.len())?
+                if let Some((reader, writer)) = graphics_io.as_mut() {
+                    persistent_graphics.call(reader, writer, config.command, geometry, MAX_PRESENTS - presented.len())?
+                } else {
+                    persistent_graphics.call(&mut gr, &mut gw, config.command, geometry, MAX_PRESENTS - presented.len())?
+                }
             } else if let Some((reader, writer)) = graphics_io.as_mut() {
                 render_surface(reader, writer, config.command, generation, width, height, MAX_PRESENTS - presented.len())?
             } else { render_surface(&mut gr, &mut gw, config.command, generation, width, height, MAX_PRESENTS - presented.len())? };

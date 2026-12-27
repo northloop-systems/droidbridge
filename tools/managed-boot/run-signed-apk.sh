@@ -88,16 +88,16 @@ if [[ ${1:-} == --ndk-scalar-v1 || ${1:-} == --ndk-surface-v1 || ${1:-} == --ndk
     dependency_mode=dependencies
     shift 3
 fi
-if [[ ${1:-} == --installed-native || ${1:-} == --installed-native-load || ${1:-} == --installed-general || ${1:-} == --installed-general-surface || ${1:-} == --installed-general-assets || ${1:-} == --installed-general-audio || ${1:-} == --installed-general-threads || ${1:-} == --installed-general-surface-interaction || ${1:-} == --installed-general-surface-persistent || ${1:-} == --installed-general-surface-persistent-interaction || ${1:-} == --installed-general-combined ]]; then
+if [[ ${1:-} == --installed-native || ${1:-} == --installed-native-load || ${1:-} == --installed-general || ${1:-} == --installed-general-surface || ${1:-} == --installed-general-assets || ${1:-} == --installed-general-audio || ${1:-} == --installed-general-threads || ${1:-} == --installed-general-surface-interaction || ${1:-} == --installed-general-surface-persistent || ${1:-} == --installed-general-surface-persistent-interaction || ${1:-} == --installed-general-combined || ${1:-} == --installed-general-combined-persistent || ${1:-} == --installed-general-combined-persistent-interaction ]]; then
     if [[ $1 != --installed-native ]]; then normal_load=true; fi
     if [[ $1 != --installed-native && $1 != --installed-native-load ]]; then general=true; fi
     if [[ $1 == --installed-general-surface || $1 == --installed-general-surface-interaction || $1 == --installed-general-surface-persistent || $1 == --installed-general-surface-persistent-interaction ]]; then surface=true; fi
-    if [[ $1 == --installed-general-surface-interaction || $1 == --installed-general-surface-persistent-interaction ]]; then surface_interaction=true; fi
-    if [[ $1 == --installed-general-surface-persistent || $1 == --installed-general-surface-persistent-interaction ]]; then persistent_surface=true; fi
+    if [[ $1 == --installed-general-surface-interaction || $1 == --installed-general-surface-persistent-interaction || $1 == --installed-general-combined-persistent-interaction ]]; then surface_interaction=true; fi
+    if [[ $1 == --installed-general-surface-persistent || $1 == --installed-general-surface-persistent-interaction || $1 == --installed-general-combined-persistent || $1 == --installed-general-combined-persistent-interaction ]]; then persistent_surface=true; fi
     if [[ $1 == --installed-general-assets ]]; then native_assets=true; fi
     if [[ $1 == --installed-general-audio ]]; then audio=true; fi
     if [[ $1 == --installed-general-threads ]]; then threads=true; fi
-    if [[ $1 == --installed-general-combined ]]; then combined=true; surface=true; audio=true; native_assets=true; fi
+    if [[ $1 == --installed-general-combined || $1 == --installed-general-combined-persistent || $1 == --installed-general-combined-persistent-interaction ]]; then combined=true; surface=true; audio=true; native_assets=true; fi
     [[ $# -ge 17 ]] || { echo 'Missing explicit installed-native parameters' >&2; exit 1; }
     native=true
     dependency_mode=dependencies
@@ -122,7 +122,7 @@ if [[ $registry_audio != "$audio" ]]; then echo "Audio launch requires matching 
 if [[ $registry_surface != "$surface" ]]; then echo "Surface launch requires matching explicit Surface registry and mode" >&2; exit 1; fi
 if [[ $ndk == true && $native != true ]]; then echo "NDK profile requires explicit installed-native mode" >&2; exit 1; fi
 if [[ $# -lt 9 || $# -gt 16 ]]; then
-    echo "Usage: $0 [--managed-class-budget=N|--native-class-budget=N] [--asset-split-budget=BYTES] [--ndk-scalar-v1|--ndk-surface-v1|--ndk-audio-v1|--ndk-combined-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET] [--installed-native|--installed-native-load|--installed-general|--installed-general-surface|--installed-general-assets|--installed-general-audio|--installed-general-threads|--installed-general-surface-interaction|--installed-general-surface-persistent|--installed-general-surface-persistent-interaction|--installed-general-combined ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
+    echo "Usage: $0 [--managed-class-budget=N|--native-class-budget=N] [--asset-split-budget=BYTES] [--ndk-scalar-v1|--ndk-surface-v1|--ndk-audio-v1|--ndk-combined-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET] [--installed-native|--installed-native-load|--installed-general|--installed-general-surface|--installed-general-assets|--installed-general-audio|--installed-general-threads|--installed-general-surface-interaction|--installed-general-surface-persistent|--installed-general-surface-persistent-interaction|--installed-general-combined|--installed-general-combined-persistent|--installed-general-combined-persistent-interaction ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
     exit 1
 fi
 sdk=$(realpath -- "$1")
@@ -270,6 +270,7 @@ if [[ $native == true ]]; then
 
         if [[ $combined == true ]]; then
             transport=--installed-general-combined
+            if [[ $persistent_surface == true ]]; then transport=--installed-general-combined-persistent; fi
             [[ -f "$stage/guest-in/libOpenSLES.so" ]] || { echo "Combined profile requires admitted audio" >&2; exit 1; }
         fi
         for required in libandroid.so libEGL.so libGLESv3.so; do

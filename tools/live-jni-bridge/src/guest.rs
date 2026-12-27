@@ -247,7 +247,7 @@ mod general_guest;
 #[no_mangle]
 pub extern "C" fn ddb_fixture_main(_: i32, _: Handle, _: Handle) -> i32 {
     let mode = decimal();
-    if matches!(mode, Some(4) | Some(5) | Some(6) | Some(7) | Some(8) | Some(9) | Some(10)) { return general_guest::run(matches!(mode, Some(5)|Some(9)|Some(10)), matches!(mode, Some(6)|Some(9)), matches!(mode, Some(7)|Some(9)), mode == Some(8), mode == Some(10)); }
+    if matches!(mode, Some(4) | Some(5) | Some(6) | Some(7) | Some(8) | Some(9) | Some(10) | Some(11)) { return general_guest::run(matches!(mode, Some(5)|Some(9)|Some(10)|Some(11)), matches!(mode, Some(6)|Some(9)|Some(11)), matches!(mode, Some(7)|Some(9)|Some(11)), mode == Some(8), matches!(mode, Some(10)|Some(11))); }
     #[cfg(authored_interaction)]
     const CALLS: usize = 10;
     #[cfg(not(authored_interaction))]

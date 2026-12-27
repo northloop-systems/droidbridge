@@ -419,3 +419,28 @@ across resize, or an Android desktop window.
 The explicit `--installed-general-surface-persistent-interaction` variant
 uses the existing application-driven managed input acceptance fixture.
 Normal persistent mode does not inject those input events.
+
+### Combined persistent native services
+
+The explicit `--installed-general-combined-persistent` mode uses the
+same pinned `--ndk-combined-v1` registry as the strict combined profile
+but retains a real EGL context across validated Surface calls. Native
+asset scopes are still short-lived, tied to the actual current package
+AssetManager and the JNI owner pthread; a copied JNIEnv/reference from
+another pthread does not admit a manager. Existing scoped C handles and
+IPC limits are unchanged. Native OpenSL workers continue to deliver real
+bounded PCM concurrently. The channels remain independent: native assets
+use FDs 3/4, audio uses 5/6, and EGL including the trusted scoped call
+boundary uses 7/8. JNI control never consumes those binary records.
+
+Persistent graphics state is suspended outside actual Surface callbacks.
+The exact current managed generation/geometry must be revalidated on every
+render or retire call, and a context must be explicitly retired before
+resize/replacement; native asset handles must be revoked and audio workers
+joined before final END receipts. Only a clean entire session may publish
+the exact real frames and audio together through the existing atomic
+no-clobber publisher. The three-frame-per-context, eight-frame-per-session
+and PCM/asset bounds are unchanged. No device playback or desktop window
+is implied. The optional `--installed-general-combined-persistent-interaction`
+variant explicitly exercises the authored managed interaction driver; it is
+never enabled automatically.
