@@ -45,7 +45,7 @@ fn unknown_reserved_unused_duplicate_or_nonexact_types_fail() {
         "2 1\napp/Owner\njava/lang/Class\n0 S take (Ljava/lang/Class;)Z\n",
         "2 1\napp/Owner\napp/Other\n0 S take (Lapp/Owner;)V\n",
         "2 2\napp/Owner\napp/Token\n0 S take (Lapp/Token;)V\n0 I take (Lapp/Token;)V\n",
-        "1 1\napp/Owner\n0 I take (Lapp/Owner;Lapp/Owner;)V\n",
+        "1 1\napp/Owner\n0 I take (Lapp/Owner;Lapp/Owner;Lapp/Owner;Lapp/Owner;)V\n",
         "1 1\napp/Owner\n0 I take ([Lapp/Owner;)V\n",
         "1 1\napp/Owner\n0 S take (Lapp/Owner;)Lapp/Owner;\n",
     ] {
@@ -54,4 +54,25 @@ fn unknown_reserved_unused_duplicate_or_nonexact_types_fail() {
     let owner = format!("{}/{}/{}/{}", "a".repeat(64), "b".repeat(64), "c".repeat(64), "T".repeat(45));
     let source = format!("1 1\n{owner}\n0 I {} (L{owner};)V\n", "t".repeat(64));
     assert!(plan(&source).is_some());
+}
+
+#[test]
+fn multi_reference_plan_and_canonical_aliases() {
+    let parsed = plan("3 3\napp/Owner\napp/Token\napp/Other\n0 S take (Lapp/Token;Lapp/Token;)V\n0 I all (Lapp/Owner;Lapp/Other;Lapp/Other;)Z\n0 S take (Lapp/Token;Lapp/Other;)V\n").unwrap();
+    let [pair, triple, mixed] = [parsed.methods[0], parsed.methods[1], parsed.methods[2]];
+    let mut descriptor = [0; g::MAX_DESCRIPTOR];
+    assert_eq!(pair.descriptor(&parsed, &mut descriptor).unwrap(), b"(Lapp/Token;Lapp/Token;)V\0");
+    assert_eq!(mixed.descriptor(&parsed, &mut descriptor).unwrap(), b"(Lapp/Token;Lapp/Other;)V\0");
+    assert_eq!(triple.descriptor(&parsed, &mut descriptor).unwrap(), b"(Lapp/Owner;Lapp/Other;Lapp/Other;)Z\0");
+    for accepted in ["1 1 0", "1 2 0", "-1 2 0", "-1 -1 0"] {
+        assert!(pair.valid_packet(packet(&format!("{accepted} 0 32 0 0 0")), 3));
+    }
+    for rejected in ["0 1 0", "2 2 0", "-1 1 0", "1 1 1", "-2 1 0"] {
+        assert!(!pair.valid_packet(packet(&format!("{rejected} 0 32 0 0 0")), 3));
+    }
+    assert!(!mixed.valid_packet(packet("1 1 0 0 32 0 0 0"), 3));
+    assert!(triple.valid_packet(packet("0 2 2 0 32 0 0 0"), 3));
+    assert!(!triple.valid_packet(packet("0 2 1 0 32 0 0 0"), 3));
+    assert!(!triple.valid_packet(packet("0 2 2 3 0 0 0 0"), 3));
+    assert!(!g::result_valid(g::APP_REFS_3_BOOL, 2));
 }

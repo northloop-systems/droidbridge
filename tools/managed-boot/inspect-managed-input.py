@@ -17,14 +17,18 @@ GENERAL_EXTRA = frozenset(("(Ljava/lang/String;)V", "(ILjava/lang/String;J)V", "
                            "(JJ)V", "(JJZ)V", "(Ljava/lang/Object;)V", "([B)V", "([I)V", "()[B", "()[I", "([B)[B", "([I)[I", "()Ljava/lang/String;", "(Ljava/lang/String;)Ljava/lang/String;", "(JJJLjava/lang/String;)V", "(JJLjava/lang/String;)V", "(ILjava/lang/String;Ljava/lang/String;J)V"))
 
 SURFACE_DESCRIPTORS = frozenset(("(Landroid/view/Surface;)I", "(Landroid/view/Surface;)V", "(ILandroid/view/Surface;)V", "(ILandroid/view/Surface;)Z"))
-APP_REFERENCE_DESCRIPTOR = re.compile(r"\(L([A-Za-z_$][A-Za-z0-9_$]*(?:/[A-Za-z_$][A-Za-z0-9_$]*)+);\)[VZ]\Z")
+APP_REFERENCE_NAME = re.compile(r"L([A-Za-z_$][A-Za-z0-9_$]*(?:/[A-Za-z_$][A-Za-z0-9_$]*)+);")
 
 
-def app_reference_class(signature):
-    match = APP_REFERENCE_DESCRIPTOR.fullmatch(signature)
-    if match and len(match[1]) <= 240 and not match[1].startswith(RESERVED):
-        return match[1]
-    return None
+def app_reference_classes(signature):
+    if not (len(signature) < 246 and signature.startswith("(") and signature.endswith((")V", ")Z"))):
+        return ()
+    args = signature[1:-2]
+    classes = tuple(APP_REFERENCE_NAME.findall(args))
+    if (1 <= len(classes) <= 3 and args == "".join("L" + name + ";" for name in classes)
+            and all(len(name) <= 240 and not name.startswith(RESERVED) for name in classes)):
+        return classes
+    return ()
 
 
 ASSET_DESCRIPTORS = frozenset(("(Landroid/content/res/AssetManager;)I", "(Landroid/content/res/AssetManager;)V"))
@@ -128,7 +132,7 @@ def dex_classes(data, declarations, native, general=False, surface=False, native
                             fail("unsupported installed native declaration " + declaration)
                         staticness = "S" if flags & 8 else "I"
                         if general:
-                            if not re.fullmatch(r"\([IJZ]?\)[VIJZ]", signature) and signature not in GENERAL_EXTRA and not (class_budget == MAX_CLASSES and app_reference_class(signature)) and not (surface and signature in SURFACE_DESCRIPTORS) and not (native_assets and signature in ASSET_DESCRIPTORS):
+                            if not re.fullmatch(r"\([IJZ]?\)[VIJZ]", signature) and signature not in GENERAL_EXTRA and not (class_budget == MAX_CLASSES and app_reference_classes(signature)) and not (surface and signature in SURFACE_DESCRIPTORS) and not (native_assets and signature in ASSET_DESCRIPTORS):
                                 fail("unsupported installed JNI descriptor " + declaration)
                             if any(d[:3] == (owner, method_name, signature) for d in declarations):
                                 fail("duplicate installed native declaration " + declaration)
@@ -222,7 +226,7 @@ def scan(paths, native=None, general=False, dependencies=False, surface=False, n
         fail("base has no managed DEX classes")
     if general:
         owners = {owner[1:-1] for owner, _, _, _ in declarations}
-        reference_types = {app_reference_class(sig) for _, _, sig, _ in declarations} - {None}
+        reference_types = {name for _, _, sig, _ in declarations for name in app_reference_classes(sig)}
         if len(owners | reference_types) > 32:
             fail("installed JNI owner/reference class budget")
         if any(name + ".class" not in result for name in reference_types):

@@ -131,7 +131,7 @@ unsafe fn admitted_asset_manager(env: *mut Env, reference: Handle) -> Option<()>
     (admitted == 1 && no_exception(table, env)).then_some(())
 }
 
-unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3], reference: Option<Handle>, second: Option<Handle>) -> Outcome {
+unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3], reference: Option<Handle>, second: Option<Handle>, multi: Option<[Handle; 3]>) -> Outcome {
     let outcome = enter(|| SESSION.with(|slot| {
         if BOOT_OWNER.get() != Some(&thread::current().id()) || FINISHED.load(Ordering::Acquire) || receiver.is_null() {
             return None;
@@ -158,6 +158,27 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
         };
         if !matches || !no_exception(table, env) { return None; }
         let mut packet = g::Call::primitives(args);
+        let count = g::multi_arity(method.signature);
+        if let Some(values) = multi {
+            if count == 0 || reference.is_some() || second.is_some()
+                || values[count..].iter().any(|value| !value.is_null()) { return None; }
+            for i in 0..count {
+                let value = values[i];
+                if value.is_null() { packet.args[i] = -1; continue; }
+                let actual = table.get_object_class?(env, value);
+                if actual.is_null() { return None; }
+                let actual = LocalRef { table, env, reference: actual };
+                let expected = session.classes[method.argument_class(i)];
+                if !no_exception(table, env) || same(env, actual.reference, expected) == 0 {
+                    eprintln!("DDB unsupported JNI object argument: class is outside admitted declarations");
+                    return None;
+                }
+                packet.args[i] = if !method.is_static && same(env, receiver, value) != 0 { 0 }
+                    else if let Some(previous) = values[..i].iter().position(|&prior| !prior.is_null() && same(env, prior, value) != 0) {
+                        packet.args[previous]
+                    } else { (i + 1) as i64 };
+            }
+        } else if count != 0 { return None; }
         let mut string = None;
         let mut array = None;
         if let Some(reference) = reference {
@@ -297,13 +318,13 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3],
 }
 
 unsafe fn invoke(env: *mut Env, receiver: Handle, id: usize, args: [i64; 3], reference: Option<Handle>) -> i64 {
-    match invoke_any(env, receiver, id, args, reference, None) {
+    match invoke_any(env, receiver, id, args, reference, None, None) {
         Outcome::Scalar(value) => value,
         Outcome::Reference(_) => std::process::abort(),
     }
 }
 unsafe fn invoke_ref(env: *mut Env, receiver: Handle, id: usize, reference: Option<Handle>) -> Handle {
-    match invoke_any(env, receiver, id, [0; 3], reference, None) {
+    match invoke_any(env, receiver, id, [0; 3], reference, None, None) {
         Outcome::Reference(handle) => handle,
         Outcome::Scalar(_) => std::process::abort(),
     }
@@ -394,7 +415,7 @@ unsafe extern "system" fn call_jjs<const ID: usize>(env: *mut Env, receiver: Han
     let _ = invoke(env, receiver, ID, [a, b, 0], Some(string));
 }
 unsafe extern "system" fn call_issj<const ID: usize>(env: *mut Env, receiver: Handle, a: i32, first: Handle, second: Handle, b: i64) {
-    let _ = invoke_any(env, receiver, ID, [i64::from(a), b, 0], Some(first), Some(second));
+    let _ = invoke_any(env, receiver, ID, [i64::from(a), b, 0], Some(first), Some(second), None);
 }
 
 unsafe extern "system" fn call_int_surface_void<const ID: usize>(env: *mut Env, receiver: Handle, value: i32, surface: Handle) {
@@ -407,6 +428,25 @@ unsafe extern "system" fn call_int_surface_bool<const ID: usize>(env: *mut Env, 
 unsafe extern "system" fn call_app_ref_bool<const ID: usize>(env: *mut Env, receiver: Handle, reference: Handle) -> u8 {
     invoke(env, receiver, ID, [0; 3], Some(reference)) as u8
 }
+
+macro_rules! multi_trampoline {
+    ($name:ident, $result:ty, $($arg:ident),+) => {
+        unsafe extern "system" fn $name<const ID: usize>(env: *mut Env, receiver: Handle, $($arg: Handle),+) -> $result {
+            let mut values = [ptr::null_mut(); 3];
+            for (slot, value) in values.iter_mut().zip([$($arg),+]) { *slot = value; }
+            let Outcome::Scalar(result) = invoke_any(env, receiver, ID, [0; 3], None, None, Some(values))
+                else { std::process::abort(); };
+            <$result as MultiReturn>::value(result)
+        }
+    };
+}
+trait MultiReturn { fn value(result: i64) -> Self; }
+impl MultiReturn for () { fn value(_: i64) {} }
+impl MultiReturn for u8 { fn value(result: i64) -> Self { result as u8 } }
+multi_trampoline!(call_app_refs_2_void, (), a, b);
+multi_trampoline!(call_app_refs_2_bool, u8, a, b);
+multi_trampoline!(call_app_refs_3_void, (), a, b, c);
+multi_trampoline!(call_app_refs_3_bool, u8, a, b, c);
 
 fn trampoline(signature: usize, id: usize) -> Option<Handle> {
     macro_rules! slots {
@@ -465,6 +505,10 @@ fn trampoline(signature: usize, id: usize) -> Option<Handle> {
         37 => slots!(call_int_surface_void),
         38 => slots!(call_int_surface_bool),
         g::APP_REF_BOOL => slots!(call_app_ref_bool),
+        g::APP_REFS_2_VOID => slots!(call_app_refs_2_void),
+        g::APP_REFS_2_BOOL => slots!(call_app_refs_2_bool),
+        g::APP_REFS_3_VOID => slots!(call_app_refs_3_void),
+        g::APP_REFS_3_BOOL => slots!(call_app_refs_3_bool),
         _ => None,
     }
 }

@@ -1,0 +1,4 @@
+{
+ global: zlibVersion; inflateInit_; inflateInit2_; inflate; inflateReset; inflateEnd;
+ local: *;
+};

@@ -89,8 +89,7 @@ final class NativeBootstrap {
             }
             nativeNames.add(fields[0]);
             names.add(fields[0]);
-            String reference = appReferenceClass(fields[2]);
-            if (reference != null) names.add(reference);
+            names.addAll(appReferenceClasses(fields[2]));
         }
         if (names.size() > 32) throw new IllegalArgumentException("native class count exceeds budget");
         List<String> owners = new ArrayList<>(names);
@@ -142,20 +141,28 @@ final class NativeBootstrap {
             case "(JJJLjava/lang/String;)V": case "(JJLjava/lang/String;)V":
             case "(ILjava/lang/String;Ljava/lang/String;J)V":
                 return true;
-            default: return appReferenceClass(signature) != null;
+            default: return !appReferenceClasses(signature).isEmpty();
         }
     }
 
-    private static final Pattern APP_REFERENCE = Pattern.compile(
-            "\\(L([A-Za-z_$][A-Za-z0-9_$]*(?:/[A-Za-z_$][A-Za-z0-9_$]*)+);\\)[VZ]");
-    private static String appReferenceClass(String signature) {
-        Matcher matcher = APP_REFERENCE.matcher(signature);
-        if (!matcher.matches()) return null;
-        String name = matcher.group(1);
-        if (name.length() > 240 || name.startsWith("java/") || name.startsWith("javax/")
-                || name.startsWith("jdk/") || name.startsWith("sun/") || name.startsWith("com/sun/")
-                || name.startsWith("android/") || name.startsWith("ddb/")) return null;
-        return name;
+    private static final Pattern APP_REFERENCE_NAME = Pattern.compile(
+            "L([A-Za-z_$][A-Za-z0-9_$]*(?:/[A-Za-z_$][A-Za-z0-9_$]*)+);");
+    private static List<String> appReferenceClasses(String signature) {
+        if (signature.length() >= 246 || !signature.startsWith("(")
+                || !(signature.endsWith(")V") || signature.endsWith(")Z"))) return java.util.Collections.emptyList();
+        Matcher matcher = APP_REFERENCE_NAME.matcher(signature.substring(1, signature.length() - 2));
+        List<String> names = new ArrayList<>();
+        int position = 0;
+        while (matcher.find()) {
+            String name = matcher.group(1);
+            if (matcher.start() != position || names.size() == 3 || name.length() > 240
+                    || name.startsWith("java/") || name.startsWith("javax/") || name.startsWith("jdk/")
+                    || name.startsWith("sun/") || name.startsWith("com/sun/") || name.startsWith("android/")
+                    || name.startsWith("ddb/")) return java.util.Collections.emptyList();
+            names.add(name);
+            position = matcher.end();
+        }
+        return position == signature.length() - 3 ? names : java.util.Collections.emptyList();
     }
 
     private static String typeDescriptor(Class<?> type, boolean result, ClassLoader loader) {
@@ -171,7 +178,7 @@ final class NativeBootstrap {
         if (!result && type == android.content.res.AssetManager.class) return "Landroid/content/res/AssetManager;";
         if (!result && type.getClassLoader() == loader && !type.isArray() && !type.isPrimitive()) {
             String descriptor = "L" + type.getName().replace('.', '/') + ";";
-            if (appReferenceClass("(" + descriptor + ")V") != null) return descriptor;
+            if (!appReferenceClasses("(" + descriptor + ")V").isEmpty()) return descriptor;
         }
         throw new IllegalArgumentException("unsupported JNI type: " + type.getName());
     }

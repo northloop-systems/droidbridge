@@ -21,6 +21,12 @@ public final class RefActivity extends Activity {
     private static native void retain(Token value);
     private static native void useRetained(Token value);
     private static native boolean badBoolean(Token value);
+    private static native void pair(Token first, Other second);
+    private static native boolean pair(Token first, Token second);
+    private native boolean triple(RefActivity first, Token second, Token third);
+    private static native void triple(Token first, Other second, Token third);
+    private static native void classAfterDeletion(Token first, Token second);
+    private static native boolean badMultiBoolean(Token first, Token second);
     private static native int color(int value);
 
     @Override protected void onCreate(Bundle state) {
@@ -33,18 +39,23 @@ public final class RefActivity extends Activity {
                 || !present(token) || present(null)) {
             throw new AssertionError("incorrect typed JNI identity or boolean");
         }
+        pair(token, new Other());
+        if (!pair(token, token) || pair(token, new Token()) || !pair(null, (Token) null)
+                || !triple(this, token, token) || triple(new RefActivity(), token, token)
+                || triple(this, token, null)) throw new AssertionError("incorrect multi-reference identity");
+        triple(token, new Other(), token);
         String mode = getApplicationInfo().metaData.getString("ref-mode");
         if ("subclass".equals(mode)) {
-            accept(new Subtype());
+            pair(token, new Subtype());
             throw new AssertionError("subtype unexpectedly crossed exact-class boundary");
         }
         if ("stale".equals(mode)) {
-            retain(token);
+            pair(token, new Other());
             useRetained(token);
             throw new AssertionError("stale token accepted");
         }
         if ("foreign-thread".equals(mode)) {
-            Thread other = new Thread(() -> present(token));
+            Thread other = new Thread(() -> pair(token, token));
             other.start();
             try { other.join(); }
             catch (InterruptedException failure) { throw new AssertionError(failure); }
@@ -53,6 +64,14 @@ public final class RefActivity extends Activity {
         if ("invalid-boolean".equals(mode)) {
             badBoolean(token);
             throw new AssertionError("noncanonical JNI boolean accepted");
+        }
+        if ("deleted-class".equals(mode)) {
+            classAfterDeletion(token, token);
+            throw new AssertionError("deleted class token accepted");
+        }
+        if ("invalid-multi-boolean".equals(mode)) {
+            badMultiBoolean(token, token);
+            throw new AssertionError("noncanonical multi-reference boolean accepted");
         }
         final int rgb;
         try (InputStream stream = getAssets().open("fixture/color.bin")) {

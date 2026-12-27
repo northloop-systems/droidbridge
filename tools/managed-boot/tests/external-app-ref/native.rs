@@ -46,8 +46,67 @@ unsafe extern "system" fn use_retained(env: *mut Env, _: Handle, value: Handle) 
     }
 }
 unsafe extern "system" fn bad_boolean(_: *mut Env, _: Handle, _: Handle) -> u8 { 2 }
+unsafe extern "system" fn pair_distinct(env: *mut Env, _: Handle, first: Handle, second: Handle) {
+    let Some(table) = abi::table(env) else { return; };
+    let (Some(class), Some(same), Some(delete)) = (table.get_object_class, table.is_same_object, table.delete_local_ref) else { return; };
+    let first_class = class(env, first);
+    let second_class = class(env, second);
+    if !first_class.is_null() && !second_class.is_null() && same(env, first_class, second_class) == 0 {
+        COVER.fetch_or(256, Relaxed);
+    }
+    delete(env, first_class);
+    delete(env, second_class);
+    RETAINED.store(second, Relaxed);
+}
+unsafe extern "system" fn pair_alias(env: *mut Env, _: Handle, first: Handle, second: Handle) -> u8 {
+    let Some(same) = abi::table(env).and_then(|t| t.is_same_object) else { return 0; };
+    let result = same(env, first, second);
+    COVER.fetch_or(if first.is_null() && second.is_null() { 512 } else if result == 1 { 1024 } else { 2048 }, Relaxed);
+    result
+}
+unsafe extern "system" fn triple_alias(env: *mut Env, owner: Handle, first: Handle, second: Handle, third: Handle) -> u8 {
+    let Some(same) = abi::table(env).and_then(|t| t.is_same_object) else { return 0; };
+    let owner_alias = same(env, owner, first);
+    let argument_alias = same(env, second, third);
+    COVER.fetch_or(if owner_alias == 0 { 4096 } else if argument_alias == 0 { 8192 } else { 16384 }, Relaxed);
+    owner_alias & argument_alias
+}
+unsafe extern "system" fn triple_distinct(env: *mut Env, _: Handle, first: Handle, second: Handle, third: Handle) {
+    let Some(table) = abi::table(env) else { return; };
+    let (Some(class), Some(same), Some(delete)) = (table.get_object_class, table.is_same_object, table.delete_local_ref) else { return; };
+    let c1 = class(env, first);
+    let c2 = class(env, second);
+    let c3 = class(env, third);
+    if !c1.is_null() && !c2.is_null() && !c3.is_null() && same(env, c1, c3) == 1
+        && same(env, c1, c2) == 0 && same(env, first, third) == 1 && same(env, second, third) == 0 {
+        delete(env, c1);
+        let replacement = class(env, first);
+        delete(env, first);
+        if replacement != c1 && !replacement.is_null() && same(env, replacement, c3) == 1
+            && same(env, third, third) == 1 { COVER.fetch_or(32768, Relaxed); }
+        delete(env, replacement);
+    } else {
+        delete(env, c1);
+    }
+    delete(env, c2);
+    delete(env, c3);
+}
+unsafe extern "system" fn class_after_deletion(env: *mut Env, _: Handle, first: Handle, _: Handle) {
+    let Some(table) = abi::table(env) else { return; };
+    let (Some(class), Some(same), Some(delete)) = (table.get_object_class, table.is_same_object, table.delete_local_ref) else { return; };
+    let old = class(env, first);
+    if old.is_null() { return; }
+    delete(env, old);
+    let current = class(env, first);
+    if current.is_null() { return; }
+    // The deleted token must be refused even if a new token for that exact
+    // class was created in the same callback and still remains live.
+    let _ = same(env, old, current);
+    delete(env, current);
+}
+unsafe extern "system" fn bad_multi_boolean(_: *mut Env, _: Handle, _: Handle, _: Handle) -> u8 { 2 }
 unsafe extern "system" fn color(_: *mut Env, _: Handle, rgb: i32) -> i32 {
-    if COVER.load(Relaxed) == 255 { rgb ^ 0x010203 } else { -1 }
+    if COVER.load(Relaxed) == 65535 { rgb ^ 0x010203 } else { -1 }
 }
 
 #[no_mangle]
@@ -65,6 +124,12 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut Vm, _: Handle) -> i32 {
         NativeMethod { name: c"retain".as_ptr(), signature: c"(Ldev/ddb/external/RefActivity$Token;)V".as_ptr(), function: retain as Handle },
         NativeMethod { name: c"useRetained".as_ptr(), signature: c"(Ldev/ddb/external/RefActivity$Token;)V".as_ptr(), function: use_retained as Handle },
         NativeMethod { name: c"badBoolean".as_ptr(), signature: c"(Ldev/ddb/external/RefActivity$Token;)Z".as_ptr(), function: bad_boolean as Handle },
+        NativeMethod { name: c"pair".as_ptr(), signature: c"(Ldev/ddb/external/RefActivity$Token;Ldev/ddb/external/RefActivity$Other;)V".as_ptr(), function: pair_distinct as Handle },
+        NativeMethod { name: c"pair".as_ptr(), signature: c"(Ldev/ddb/external/RefActivity$Token;Ldev/ddb/external/RefActivity$Token;)Z".as_ptr(), function: pair_alias as Handle },
+        NativeMethod { name: c"triple".as_ptr(), signature: c"(Ldev/ddb/external/RefActivity;Ldev/ddb/external/RefActivity$Token;Ldev/ddb/external/RefActivity$Token;)Z".as_ptr(), function: triple_alias as Handle },
+        NativeMethod { name: c"triple".as_ptr(), signature: c"(Ldev/ddb/external/RefActivity$Token;Ldev/ddb/external/RefActivity$Other;Ldev/ddb/external/RefActivity$Token;)V".as_ptr(), function: triple_distinct as Handle },
+        NativeMethod { name: c"classAfterDeletion".as_ptr(), signature: c"(Ldev/ddb/external/RefActivity$Token;Ldev/ddb/external/RefActivity$Token;)V".as_ptr(), function: class_after_deletion as Handle },
+        NativeMethod { name: c"badMultiBoolean".as_ptr(), signature: c"(Ldev/ddb/external/RefActivity$Token;Ldev/ddb/external/RefActivity$Token;)Z".as_ptr(), function: bad_multi_boolean as Handle },
         NativeMethod { name: c"color".as_ptr(), signature: c"(I)I".as_ptr(), function: color as Handle },
     ];
     if register(env, class, methods.as_ptr(), methods.len() as i32) == 0 { abi::VERSION } else { -1 }

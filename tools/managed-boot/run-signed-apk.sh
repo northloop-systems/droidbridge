@@ -52,6 +52,7 @@ threads=false
 callbacks=false
 combined=false
 registry_combined=false
+registry_inflate=false
 registry_audio=false
 registry_surface=false
 registry_names=()
@@ -59,14 +60,17 @@ dependency_mode=single
 ndk_args=()
 entry=
 abi=
-if [[ ${1:-} == --ndk-scalar-v1 || ${1:-} == --ndk-surface-v1 || ${1:-} == --ndk-audio-v1 || ${1:-} == --ndk-combined-v1 ]]; then
+if [[ ${1:-} == --ndk-scalar-v1 || ${1:-} == --ndk-inflate-v1 || ${1:-} == --ndk-surface-v1 || ${1:-} == --ndk-audio-v1 || ${1:-} == --ndk-combined-v1 ]]; then
     [[ $# -ge 4 ]]
     ndk=true
     profile=$1
     ndk_dir=$(realpath -- "$2")
     registry_manifest="$ndk_dir/${profile#--}.sha256"
     registry_names=(libandroid.so liblog.so)
-    if [[ $profile == --ndk-surface-v1 ]]; then
+    if [[ $profile == --ndk-inflate-v1 ]]; then
+        registry_inflate=true
+        registry_names+=(libz.so)
+    elif [[ $profile == --ndk-surface-v1 ]]; then
         registry_surface=true
         registry_names+=(libEGL.so libGLESv3.so host-egl)
     elif [[ $profile == --ndk-combined-v1 ]]; then
@@ -125,7 +129,7 @@ if [[ $registry_audio != "$audio" ]]; then echo "Audio launch requires matching 
 if [[ $registry_surface != "$surface" ]]; then echo "Surface launch requires matching explicit Surface registry and mode" >&2; exit 1; fi
 if [[ $ndk == true && $native != true ]]; then echo "NDK profile requires explicit installed-native mode" >&2; exit 1; fi
 if [[ $# -lt 9 || $# -gt 16 ]]; then
-    echo "Usage: $0 [--managed-class-budget=N|--native-class-budget=N] [--asset-split-budget=BYTES] [--ndk-scalar-v1|--ndk-surface-v1|--ndk-audio-v1|--ndk-combined-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET] [--installed-native|--installed-native-load|--installed-general|--installed-general-surface|--installed-general-assets|--installed-general-audio|--installed-general-threads|--installed-general-callbacks|--installed-general-surface-interaction|--installed-general-surface-persistent|--installed-general-surface-persistent-interaction|--installed-general-combined|--installed-general-combined-persistent|--installed-general-combined-persistent-interaction|--installed-general-combined-persistent-callbacks-interaction ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
+    echo "Usage: $0 [--managed-class-budget=N|--native-class-budget=N] [--asset-split-budget=BYTES] [--ndk-scalar-v1|--ndk-inflate-v1|--ndk-surface-v1|--ndk-audio-v1|--ndk-combined-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET] [--installed-native|--installed-native-load|--installed-general|--installed-general-surface|--installed-general-assets|--installed-general-audio|--installed-general-threads|--installed-general-callbacks|--installed-general-surface-interaction|--installed-general-surface-persistent|--installed-general-surface-persistent-interaction|--installed-general-combined|--installed-general-combined-persistent|--installed-general-combined-persistent-interaction|--installed-general-combined-persistent-callbacks-interaction ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC] SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR READER RENDERER EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]" >&2
     exit 1
 fi
 sdk=$(realpath -- "$1")
@@ -252,7 +256,7 @@ if [[ $native == true ]]; then
     # Only exact runtime dependencies reported by trusted signed-graph admission
     # come from the explicitly selected, separately built runtime registry.
     while IFS= read -r dependency; do
-        [[ $ndk == true && ( "$dependency" == liblog.so || "$dependency" == libandroid.so ||
+        [[ $ndk == true && ( "$dependency" == liblog.so || "$dependency" == libandroid.so || ( $registry_inflate == true && "$dependency" == libz.so ) ||
             ( $surface == true && ( "$dependency" == libEGL.so || "$dependency" == libGLESv3.so ) ) ||
             ( $audio == true && "$dependency" == libOpenSLES.so ) ) ]]
         digest=$(awk -v dep="$dependency" '$2 == dep {print $1}' "$registry_manifest")

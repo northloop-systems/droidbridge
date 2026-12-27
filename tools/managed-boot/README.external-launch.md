@@ -465,9 +465,10 @@ mode/output controls. No joint output is published after a refused call.
 
 ### Exact app-owned JNI reference inputs
 
-The ordinary explicit general profile accepts one application-defined reference
-parameter with a void or boolean result, e.g.
-`(Ldev/example/Token;)Z`. Its declared parameter class must appear in the
+The explicit general profile supports one to three application-defined
+reference parameters with a void or boolean result, for example
+`(Ldev/example/Token;Ldev/example/Selection;)Z`. The complete descriptor is
+bounded to 245 bytes. Every declared parameter class must appear in the
 admitted signed DEX set and resolve in the same managed application loader.
 Argument-only classes do not need native declarations of their own. Exact
 descriptor matching preserves overloads; a non-null actual argument must be
@@ -476,15 +477,24 @@ class. Null is supported.
 
 Guest references are opaque, owner-thread, call-local tokens corresponding to
 the actual JVM arguments and their exact class/identity; no object fields or
-host pointer values cross the channel. Retention to another call, arbitrary
+host pointer values cross the channel. For two or three references, the host
+checks each non-null argument with actual JVM class and identity operations.
+The wire carries only canonical call-local identity indices (null, receiver,
+or earliest matching argument). Each argument has its own local handle even
+when two arguments alias. Each object argument permits four fresh local class
+handles per call; deleting one never permits its token to be reissued. The peers independently enforce the arity, indices,
+class consistency and owner thread. Retention to another call, arbitrary
 reflection, object construction, object returns and general JNI field access
 are not implemented by this profile. The larger scalar class-budget profile
-does not admit these references.
+does not admit these references. The added multi-reference forms do not mix
+application classes with platform references (including String), arrays, or
+primitive parameters; existing explicit descriptors are unchanged.
 
 The developer-owned fixture builds and signs an APK and asset split, exercises
 actual static/instance reference calls and checks the exact resulting Canvas
-pixels. It also rejects subclass input, stale tokens, a foreign Java thread and
-a noncanonical native boolean without publishing any output:
+pixels. It also rejects subclass input, stale call tokens, a deleted same-call
+class token, a foreign Java thread, and noncanonical native booleans in
+single- and multi-reference calls without publishing any output:
 
 ```sh
 bash tools/managed-boot/tests/external-app-ref/run.sh \
@@ -506,3 +516,17 @@ The signed fixture in `tests/external-support/run.sh` verifies an
 application-owned nested support class and rendered output, rejects
 duplicate definitions and an attempted framework namespace definition,
 and checks refusal against a parent-owned support class.
+
+### Disabled application tracing
+
+The public Android `android.os.Trace` API is available in the managed
+runtime with tracing disabled because no tracing backend is configured.
+`isEnabled()` returns false; synchronous and asynchronous section and
+counter calls are side-effect-free. This matches the disabled path of
+[Android 15 Trace](https://android.googlesource.com/platform/frameworks/base/+/android-15.0.0_r1/core/java/android/os/Trace.java):
+name validation and event recording only occur while tracing is enabled.
+No section names, events, counters or host trace data are stored or
+published. Enabled tracing and hidden/system tracing APIs remain unsupported.
+The signed `tests/external-trace/run.sh` fixture checks the disabled API
+during managed Activity startup, drawing, teardown and worker activity,
+including repeated launches.
