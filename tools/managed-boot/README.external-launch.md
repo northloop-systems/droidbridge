@@ -625,3 +625,45 @@ metrics, animation/traversal phases, or GPU presentation. The normal launcher
 still draws one synchronous Activity frame and ends; future main-Looper frame
 callbacks are not a recurring Activity render loop. Worker Loopers execute
 actual callbacks while alive. API reference: [Choreographer](https://developer.android.com/reference/android/view/Choreographer).
+
+### Fixed-window Activity orientation and attributes
+
+The admitted launcher manifest's numeric `screenOrientation` (public values -1–14)
+is reflected in ActivityInfo snapshots and initial Activity requested orientation.
+`setRequestedOrientation` changes only that logical request; it does not rotate,
+resize, re-create the Activity, or fake a configuration callback. Display metrics and
+rotation describe the actual fixed software fixture. Window LayoutParams expose a
+bounded mutable value subset and platform changed-mask copy semantics; Window keeps
+its own attribute object and applies a validated copy on its main Looper. Direct
+mutations to its returned attribute object are not applied until an explicit setter.
+Only the fixed, opaque, match-parent application window and `FLAG_NOT_TOUCHABLE`
+(which gates real Activity input dispatch) are supported. Other enabled flags,
+including fullscreen, display power, or secure-window requests, non-default geometry,
+window orientation and formats explicitly refuse application. No device policy,
+physical rotation or refresh changes are implied. `FEATURE_NO_TITLE` requests are
+supported before content installation for the existing title-free software window;
+unsupported features return false, and late requests throw. Applied attribute
+changes invoke the Activity's own `onWindowAttributesChanged` callback.
+The signed `tests/external-window-orientation/run.sh` exercises manifest default and
+explicit requests, state/copy/mask behavior, exact Activity frame and refusal controls.
+`tests/run-window-input-contract.sh` exercises the real driver input gate and
+rejects a malformed orientation report. Platform references: [Activity](https://developer.android.com/reference/android/app/Activity#getRequestedOrientation()),
+[Window](https://developer.android.com/reference/android/view/Window), and [WindowManager.LayoutParams](https://developer.android.com/reference/android/view/WindowManager.LayoutParams).
+
+### Local Intent values and URI syntax
+
+The supported in-process `Intent` stores data URI, MIME type and typed scalar
+extras (String and the eight Java primitive types). `setData`/`setType` clear
+the corresponding type/data field, while `setDataAndType` preserves both.
+Extras are copied on access and replacement, preserve null String membership,
+and return exact-type values or caller defaults. URI parsing supports strict
+`java.net.URI` syntax up to 8192 characters, raw source identity, encoded and
+decoded components; Android's more permissive parsing, builders, Parcelable,
+URI grants, content access, external component lookup, dispatch and network
+access are not implemented. Existing raw WebView error-request URI objects
+retain their original text but do not supply parsed components. See
+[Intent](https://developer.android.com/reference/android/content/Intent)
+and [Uri](https://developer.android.com/reference/android/net/Uri).
+The signed `tests/external-intent-resources/run.sh` fixture exercises these
+local APIs and actual default scalar ARGB resources through Canvas, never an
+external intent launch.

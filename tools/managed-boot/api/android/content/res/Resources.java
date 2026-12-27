@@ -49,7 +49,7 @@ public class Resources {
             this.name = Objects.requireNonNull(name);
             this.value = value;
             if (value != null && !((type.equals("string") && value instanceof String)
-                    || (type.equals("integer") && value instanceof Integer)
+                    || ((type.equals("integer") || type.equals("color")) && value instanceof Integer)
                     || (type.equals("bool") && value instanceof Boolean)))
                 throw new IllegalArgumentException("resource value does not match its declared scalar type");
         }
@@ -70,6 +70,14 @@ public class Resources {
     public CharSequence getText(int id) { return getString(id); }
     public int getInteger(int id) { return value(id, Integer.class, "integer"); }
     public boolean getBoolean(int id) { return value(id, Boolean.class, "bool"); }
+
+    /** Theme resolution itself is not implemented in this default-scalar profile. */
+    public static final class Theme { private Theme() { } }
+    public int getColor(int id) { return getColor(id, null); }
+    public int getColor(int id, Theme theme) {
+        if (theme != null) throw new UnsupportedOperationException("themed resource resolution unsupported");
+        return value(id, Integer.class, "color");
+    }
 
     public String getResourcePackageName(int id) { entry(id); return packageName; }
     public String getResourceEntryName(int id) { return entry(id).name; }
@@ -101,7 +109,7 @@ public class Resources {
 
     private <T> T value(int id, Class<T> expected, String type) {
         Entry e = entry(id);
-        if (!expected.isInstance(e.value)) throw missing(id, "no supported default " + type);
+        if (!type.equals(e.type) || !expected.isInstance(e.value)) throw missing(id, "no supported default " + type);
         return expected.cast(e.value);
     }
 

@@ -1,6 +1,7 @@
 package ddb.runtime;
 
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.res.Resources;
 import android.os.Bundle;
 import java.io.IOException;
@@ -37,6 +38,7 @@ final class StartupProfile {
     final String applicationName;
     final String factoryName;
     final String activityName;
+    final int requestedOrientation;
     final int minSdk;
     final int targetSdk;
     final Bundle applicationMetadata;
@@ -50,7 +52,7 @@ final class StartupProfile {
     final String literalLabel;
     final boolean unavailableLiteralLabel;
 
-    private StartupProfile(String packageName, String applicationName, String factoryName, String activityName, int minSdk,
+    private StartupProfile(String packageName, String applicationName, String factoryName, String activityName, int requestedOrientation, int minSdk,
             int targetSdk, Bundle metadata, Bundle activityMetadata, List<Provider> providers, Map<Integer, String> strings,
             Resources packageResources, long longVersionCode, String versionName, int labelRes, String literalLabel,
             boolean unavailableLiteralLabel) {
@@ -58,6 +60,7 @@ final class StartupProfile {
         this.applicationName = applicationName;
         this.factoryName = factoryName;
         this.activityName = activityName;
+        this.requestedOrientation = requestedOrientation;
         this.minSdk = minSdk;
         this.targetSdk = targetSdk;
         this.applicationMetadata = metadata;
@@ -129,6 +132,7 @@ final class StartupProfile {
 
         String launcher = null;
         Bundle launchMetadata = null;
+        int orientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
         List<Provider> providers = new ArrayList<>();
         Set<String> components = new LinkedHashSet<>();
         Set<String> authorities = new LinkedHashSet<>();
@@ -145,6 +149,9 @@ final class StartupProfile {
                 localProcess(child, packageName);
                 launcher = component(packageName, child.optional("name"), null);
                 launchMetadata = metadata(child, values);
+                orientation = optionalInt(child.optional("screenOrientation"), ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                if (orientation < ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED || orientation > ActivityInfo.SCREEN_ORIENTATION_LOCKED)
+                    throw reject("unsupported screenOrientation value");
             }
             if (!"provider".equals(child.tag)) continue;
             if (!flag(child.optional("enabled"), true, values)) continue;
@@ -192,7 +199,7 @@ final class StartupProfile {
                 unavailableLiteralLabel = true;
             }
         }
-        return new StartupProfile(packageName, appName, factory, launcher, minSdk, targetSdk, metadata(app, values), launchMetadata,
+        return new StartupProfile(packageName, appName, factory, launcher, orientation, minSdk, targetSdk, metadata(app, values), launchMetadata,
                 providers, strings, packageResources, (long) major << 32 | versionCode, versionName, labelRes, literalLabel,
                 unavailableLiteralLabel);
     }

@@ -2,6 +2,7 @@ package android.app;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.os.Bundle;
@@ -21,6 +22,20 @@ public class Activity extends ContextThemeWrapper {
     private Application application;
     private Intent intent;
     private FragmentManager fragments;
+    private volatile int requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+
+    public int getRequestedOrientation() { return requestedOrientation; }
+    public void setRequestedOrientation(int orientation) {
+        requireMainThread();
+        if (application == null) throw new IllegalStateException("Activity not attached");
+        checkOrientation(orientation);
+        // The logical request is retained; the fixed software display does not rotate or recreate.
+        requestedOrientation = orientation;
+    }
+    private static void checkOrientation(int orientation) {
+        if (orientation < ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED || orientation > ActivityInfo.SCREEN_ORIENTATION_LOCKED)
+            throw new IllegalArgumentException("unsupported requested orientation");
+    }
     // Per-instance registrations are available even before Activity attachment.
     private final ArrayList<Application.ActivityLifecycleCallbacks> lifecycleCallbacks = new ArrayList<>();
 
@@ -52,9 +67,11 @@ public class Activity extends ContextThemeWrapper {
     public Intent getIntent() { return intent; }
     public void setIntent(Intent value) { intent = value; }
 
-    public final void ddbAttach(Context context, Application owner, Intent initialIntent) {
+    public final void ddbAttach(Context context, Application owner, Intent initialIntent, int orientation) {
         requireMainThread();
         if (owner == null || initialIntent == null || application != null) throw new IllegalStateException("activity not attachable");
+        checkOrientation(orientation);
+        requestedOrientation = orientation;
         application = owner;
         intent = initialIntent;
         attachBaseContext(context);
@@ -82,11 +99,13 @@ public class Activity extends ContextThemeWrapper {
     private boolean launchAttempted;
 
     public final boolean dispatchTouchEvent(MotionEvent event) {
-        if (event == null || !running) return false;
+        if (event == null || !running || !window.ddbAcceptsTouch()) return false;
         return onTouchEvent(event);
     }
 
     public Window getWindow() { return window; }
+    public final boolean requestWindowFeature(int feature) { return window.requestFeature(feature); }
+    public void onWindowAttributesChanged(WindowManager.LayoutParams params) { }
     public WindowManager getWindowManager() { return window.getWindowManager(); }
     @Override public Object getSystemService(String name) {
         return WINDOW_SERVICE.equals(name) ? getWindowManager() : super.getSystemService(name);
