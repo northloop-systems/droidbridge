@@ -667,3 +667,56 @@ and [Uri](https://developer.android.com/reference/android/net/Uri).
 The signed `tests/external-intent-resources/run.sh` fixture exercises these
 local APIs and actual default scalar ARGB resources through Canvas, never an
 external intent launch.
+
+### Local bound services (no Binder IPC)
+
+An explicitly named, enabled, non-exported, unprivileged, same-process service
+from the verified manifest can be bound by the active Application or Activity
+with `BIND_AUTO_CREATE`. Unsupported declarations (remote, exported, isolated,
+permissioned, filtered, foreground, etc.) are not admitted. Missing/external
+components return false; implicit requests and unsupported flags refuse binding.
+Service/connection callbacks run on the actual main Looper; Application startup
+queue drains before Activity entry and the bounded synchronous Activity driver
+also drains service work after launch and after interactive input. A service is
+created once per live explicit filter and its actual app-authored `Binder` is
+returned to connected clients, or `onNullBinding` when `onBind` returns null.
+A copied Intent prevents later mutation from altering the bind/unbind arguments.
+Owner+connection identity tracks registrations; duplicates and alternate live
+filters refuse, pending canceled binds do not callback. Last client retirement
+calls real `onUnbind` and `onDestroy`; Activity clients retire at Activity exit
+and remaining Application clients before output publication. Normal unbind does
+not synthesize a disconnection. Uncaught callback/teardown failures deny output.
+No started/foreground service, persistent service or rebind, service-as-client,
+implicit dispatch, system services, remote Binder, Parcel, IPC, networking or
+external/package permission effects are implemented. Locally retained Java
+Binder references are ordinary Java objects, not revocable remote capabilities.
+See [Bound services](https://developer.android.com/develop/background-work/services/bound-services)
+and [ServiceConnection](https://developer.android.com/reference/android/content/ServiceConnection).
+The signed `tests/external-local-services/run.sh` fixture tests actual lifecycle,
+identity, null binding, owner isolation, cancellation and failures.
+
+### Truthful software display capability and local logging
+
+The managed package manager reports only the supported unversioned landscape
+software screen feature. The signed launcher's Canvas is 32×24, density 160,
+and the explicit interaction fixture resizes to 40×30. This does not assert
+physical display or touch hardware, sensor, radio, camera, microphone, GPU,
+or Android device identity; unknown, unsupported and higher-version features
+return false. Manifest minSdk/targetSdk remain app declarations, not platform
+identity. `Build.VERSION.SDK_INT`, device model, serial, attestation and ABI
+identity are not fabricated by this managed JVM profile. See Android
+[PackageManager](https://developer.android.com/reference/android/content/pm/PackageManager).
+
+`android.util.Log` supports local caller-supplied message text and severity
+(Info through Assert; Debug/Verbose filtered), including println, Throwable
+overloads with details deliberately omitted, and isLoggable. Each process
+allows 128 emitted records, tag up to 64 and message up to 1024 UTF-16 code
+units; filtered or over-budget input returns zero. Control/format characters,
+line breaks, backslashes and surrogate code units are escaped into a single
+record. Positive return indicates emitted record size. Unknown priority and
+null message are refused. `wtf` emits Assert, not a platform fatal policy.
+The sink is the existing local stderr diagnostic stream, without logcat,
+Android system property configuration, implicit exception/host metadata,
+credential lookup, or external transport. Apps should not log credentials;
+this is not an arbitrary message-content secret classifier. See Android
+[Log](https://developer.android.com/reference/android/util/Log).
