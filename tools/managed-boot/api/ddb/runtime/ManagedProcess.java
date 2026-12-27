@@ -8,6 +8,7 @@ import android.content.ContentProvider;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.ServiceConnection;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
@@ -74,9 +75,14 @@ final class ManagedProcess {
                             result.frame = Objects.requireNonNull(entry.run(activity), "activity result");
                         } finally {
                             ProcessContext context = CURRENT_CONTEXT.get();
-                            if (context != null) context.activity = null;
+                            if (context != null) {
+                                context.activity = null;
+                                context.services.retire(activity);
+                            }
                         }
                         enqueue(queue, () -> {
+                            ProcessContext context = CURRENT_CONTEXT.get();
+                            if (context != null) context.services.close();
                             result.completed = true;
                             main.quit();
                         });
@@ -86,9 +92,14 @@ final class ManagedProcess {
             } catch (StartupFailure failure) {
                 throw (ReflectiveOperationException) failure.getCause();
             } finally {
-                CURRENT_ASSETS.remove();
-                CURRENT_CONTEXT.remove();
-                main.quit();
+                try {
+                    ProcessContext context = CURRENT_CONTEXT.get();
+                    if (context != null && context.services != null) context.services.close();
+                } finally {
+                    CURRENT_ASSETS.remove();
+                    CURRENT_CONTEXT.remove();
+                    main.quit();
+                }
             }
             if (!result.completed) throw new IllegalStateException("managed Activity did not finish");
             return result.frame;
@@ -120,6 +131,7 @@ final class ManagedProcess {
         Application application = factory.instantiateApplication(loader, profile.applicationName);
         if (application == null) throw new IllegalStateException("application factory returned no Application");
         context.application = application;
+        context.services = new LocalServices(profile, context, loader, factory);
         application.ddbAttach(context);
 
         // Android creates local ContentProviders after attaching Application but
@@ -153,6 +165,21 @@ final class ManagedProcess {
         final Map<String, ContentProvider> liveProviders = new LinkedHashMap<>();
         Application application;
         Activity activity;
+        LocalServices services;
+
+        private void serviceOwner(Context caller) {
+            if (caller == null || (caller != application && caller != activity))
+                throw new IllegalStateException("local service owner not active");
+        }
+        @Override public boolean ddbBindService(Context caller, Intent service, ServiceConnection connection, int flags) {
+            serviceOwner(caller); return services.bind(caller, service, connection, flags);
+        }
+        @Override public void ddbUnbindService(Context caller, ServiceConnection connection) {
+            serviceOwner(caller); services.unbind(caller, connection);
+        }
+        @Override public void ddbDispatchLocalServices(Context caller) {
+            serviceOwner(caller); services.drain();
+        }
 
         ProcessContext(StartupProfile profile, ClassLoader loader, AssetManager assets, AppStorage storage) {
             this.storage = storage;

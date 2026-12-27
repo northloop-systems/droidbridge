@@ -126,8 +126,9 @@ public class Activity extends ContextThemeWrapper {
     private String drive(boolean interactive) {
         launch();
         try {
+            getBaseContext().ddbDispatchLocalServices(this);
             window.ddbShow();
-            if (interactive) interact();
+            if (interactive) { interact(); getBaseContext().ddbDispatchLocalServices(this); }
             return finishCanvas();
         } finally {
             running = false;

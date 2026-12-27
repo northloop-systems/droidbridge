@@ -23,6 +23,11 @@ public class AppComponentFactory {
         return ddbInstantiate(loader, name, Activity.class);
     }
 
+    public Service instantiateService(ClassLoader loader, String name, Intent intent)
+            throws InstantiationException, IllegalAccessException, ClassNotFoundException {
+        return ddbInstantiate(loader, name, Service.class);
+    }
+
     public static <T> T ddbInstantiate(ClassLoader loader, String name, Class<T> component)
             throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         try {

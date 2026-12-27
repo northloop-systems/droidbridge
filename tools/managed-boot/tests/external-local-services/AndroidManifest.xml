@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.northloop.external" android:versionCode="1">
+  <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+  <application android:label="Local Service Fixture" android:name=".ServiceApplication">
+    <meta-data android:name="service-mode" android:value="normal"/>
+    <service android:name=".ServiceApplication$Local" android:exported="false"/>
+    <service android:name=".ServiceApplication$NullService" android:exported="false"/>
+    <service android:name=".ServiceApplication$Forbidden" android:exported="true"/>
+    <service android:name=".ServiceApplication$Remote" android:exported="false" android:process=":worker"/>
+    <service android:name=".ServiceApplication$Permissioned" android:exported="false" android:permission="org.northloop.external.PRIVATE"/>
+    <activity android:name=".ExternalActivity" android:exported="true">
+      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+    </activity>
+  </application>
+</manifest>

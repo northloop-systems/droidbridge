@@ -17,6 +17,14 @@ final class LocalPackageManager extends PackageManager {
 
     LocalPackageManager(StartupProfile profile) { this.profile = profile; }
 
+    @Override public boolean hasSystemFeature(String name, int version) {
+        // The admitted software display is landscape (32x24; fixture interaction
+        // can resize to 40x30). It is not a physical Android device or sensor.
+        // Only this unversioned display capability is implemented. Manifest
+        // requests and host hardware must never become declared capabilities.
+        return version <= 0 && FEATURE_SCREEN_LANDSCAPE.equals(name);
+    }
+
     @Override public ApplicationInfo getApplicationInfo(String name, int flags) throws NameNotFoundException {
         requireLocal(name);
         return appInfo(metadata(flags));

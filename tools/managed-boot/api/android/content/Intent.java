@@ -20,6 +20,8 @@ public class Intent {
 
     public Intent() { }
     public Intent(String action) { this.action = action; }
+    public Intent(Context context, Class<?> type) { component = new ComponentName(context, type); }
+    public Intent setClass(Context context, Class<?> type) { return setComponent(new ComponentName(context, type)); }
     public Intent(String action, Uri data) { this.action = action; this.data = data; }
     public Intent(Intent source) {
         action = source.action; data = source.data; type = source.type;

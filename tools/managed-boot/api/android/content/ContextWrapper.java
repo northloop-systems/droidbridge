@@ -49,5 +49,12 @@ public class ContextWrapper extends Context {
     @Override public PackageManager getPackageManager() { return attached().getPackageManager(); }
     @Override public Resources getResources() { return attached().getResources(); }
     @Override public AssetManager getAssets() { return attached().getAssets(); }
+    @Override public boolean ddbBindService(Context caller, Intent service, ServiceConnection connection, int flags) {
+        return attached().ddbBindService(caller, service, connection, flags);
+    }
+    @Override public void ddbUnbindService(Context caller, ServiceConnection connection) {
+        attached().ddbUnbindService(caller, connection);
+    }
+    @Override public void ddbDispatchLocalServices(Context caller) { attached().ddbDispatchLocalServices(caller); }
     @Override public Object getSystemService(String name) { return attached().getSystemService(name); }
 }

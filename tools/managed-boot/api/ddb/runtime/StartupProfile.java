@@ -44,6 +44,7 @@ final class StartupProfile {
     final Bundle applicationMetadata;
     final Bundle activityMetadata;
     final List<Provider> providers;
+    final Set<String> localBoundServices;
     final Map<Integer, String> strings;
     final Resources packageResources;
     final long longVersionCode;
@@ -53,7 +54,7 @@ final class StartupProfile {
     final boolean unavailableLiteralLabel;
 
     private StartupProfile(String packageName, String applicationName, String factoryName, String activityName, int requestedOrientation, int minSdk,
-            int targetSdk, Bundle metadata, Bundle activityMetadata, List<Provider> providers, Map<Integer, String> strings,
+            int targetSdk, Bundle metadata, Bundle activityMetadata, List<Provider> providers, Set<String> localBoundServices, Map<Integer, String> strings,
             Resources packageResources, long longVersionCode, String versionName, int labelRes, String literalLabel,
             boolean unavailableLiteralLabel) {
         this.packageName = packageName;
@@ -66,6 +67,7 @@ final class StartupProfile {
         this.applicationMetadata = metadata;
         this.activityMetadata = activityMetadata;
         this.providers = Collections.unmodifiableList(providers);
+        this.localBoundServices = Collections.unmodifiableSet(localBoundServices);
         this.strings = Collections.unmodifiableMap(strings);
         this.packageResources = packageResources;
         this.longVersionCode = longVersionCode;
@@ -134,6 +136,8 @@ final class StartupProfile {
         Bundle launchMetadata = null;
         int orientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
         List<Provider> providers = new ArrayList<>();
+        Set<String> services = new LinkedHashSet<>();
+        Set<String> serviceNames = new LinkedHashSet<>();
         Set<String> components = new LinkedHashSet<>();
         Set<String> authorities = new LinkedHashSet<>();
         for (Node child : app.children) {
@@ -152,6 +156,19 @@ final class StartupProfile {
                 orientation = optionalInt(child.optional("screenOrientation"), ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
                 if (orientation < ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED || orientation > ActivityInfo.SCREEN_ORIENTATION_LOCKED)
                     throw reject("unsupported screenOrientation value");
+            }
+            if ("service".equals(child.tag)) {
+                String name = component(packageName, child.optional("name"), null);
+                if (serviceNames.size() == 32 || !serviceNames.add(name)) throw reject("duplicate or excessive service declarations");
+                // Only explicitly local, unprivileged, non-exported bound services without filters.
+                String process = child.optional("process");
+                if (flag(child.optional("enabled"), true, values) && !flag(child.optional("exported"), false, values)
+                        && (process == null || packageName.equals(requiredQuoted(process)))
+                        && child.children.isEmpty() && app.optional("permission") == null && child.optional("permission") == null
+                        && !flag(child.optional("isolatedProcess"), false, values) && !flag(child.optional("externalService"), false, values)
+                        && !flag(child.optional("singleUser"), false, values) && !flag(child.optional("directBootAware"), false, values)
+                        && child.optional("foregroundServiceType") == null) services.add(name);
+                continue;
             }
             if (!"provider".equals(child.tag)) continue;
             if (!flag(child.optional("enabled"), true, values)) continue;
@@ -200,7 +217,7 @@ final class StartupProfile {
             }
         }
         return new StartupProfile(packageName, appName, factory, launcher, orientation, minSdk, targetSdk, metadata(app, values), launchMetadata,
-                providers, strings, packageResources, (long) major << 32 | versionCode, versionName, labelRes, literalLabel,
+                providers, services, strings, packageResources, (long) major << 32 | versionCode, versionName, labelRes, literalLabel,
                 unavailableLiteralLabel);
     }
 
