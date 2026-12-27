@@ -17,6 +17,16 @@ GENERAL_EXTRA = frozenset(("(Ljava/lang/String;)V", "(ILjava/lang/String;J)V", "
                            "(JJ)V", "(JJZ)V", "(Ljava/lang/Object;)V", "([B)V", "([I)V", "()[B", "()[I", "([B)[B", "([I)[I", "()Ljava/lang/String;", "(Ljava/lang/String;)Ljava/lang/String;", "(JJJLjava/lang/String;)V", "(JJLjava/lang/String;)V", "(ILjava/lang/String;Ljava/lang/String;J)V"))
 
 SURFACE_DESCRIPTORS = frozenset(("(Landroid/view/Surface;)I", "(Landroid/view/Surface;)V", "(ILandroid/view/Surface;)V", "(ILandroid/view/Surface;)Z"))
+APP_REFERENCE_DESCRIPTOR = re.compile(r"\(L([A-Za-z_$][A-Za-z0-9_$]*(?:/[A-Za-z_$][A-Za-z0-9_$]*)+);\)[VZ]\Z")
+
+
+def app_reference_class(signature):
+    match = APP_REFERENCE_DESCRIPTOR.fullmatch(signature)
+    if match and len(match[1]) <= 240 and not match[1].startswith(RESERVED):
+        return match[1]
+    return None
+
+
 ASSET_DESCRIPTORS = frozenset(("(Landroid/content/res/AssetManager;)I", "(Landroid/content/res/AssetManager;)V"))
 
 def fail(message):
@@ -116,7 +126,7 @@ def dex_classes(data, declarations, native, general=False, surface=False, native
                             fail("unsupported installed native declaration " + declaration)
                         staticness = "S" if flags & 8 else "I"
                         if general:
-                            if not re.fullmatch(r"\([IJZ]?\)[VIJZ]", signature) and signature not in GENERAL_EXTRA and not (surface and signature in SURFACE_DESCRIPTORS) and not (native_assets and signature in ASSET_DESCRIPTORS):
+                            if not re.fullmatch(r"\([IJZ]?\)[VIJZ]", signature) and signature not in GENERAL_EXTRA and not (class_budget == MAX_CLASSES and app_reference_class(signature)) and not (surface and signature in SURFACE_DESCRIPTORS) and not (native_assets and signature in ASSET_DESCRIPTORS):
                                 fail("unsupported installed JNI descriptor " + declaration)
                             if any(d[:3] == (owner, method_name, signature) for d in declarations):
                                 fail("duplicate installed native declaration " + declaration)
@@ -208,6 +218,13 @@ def scan(paths, native=None, general=False, dependencies=False, surface=False, n
                     fail("split resources unsupported: " + name)
     if not result:
         fail("base has no managed DEX classes")
+    if general:
+        owners = {owner[1:-1] for owner, _, _, _ in declarations}
+        reference_types = {app_reference_class(sig) for _, _, sig, _ in declarations} - {None}
+        if len(owners | reference_types) > 32:
+            fail("installed JNI owner/reference class budget")
+        if any(name + ".class" not in result for name in reference_types):
+            fail("installed JNI reference parameter must name an admitted DEX class")
     if native_assets and not any(d[2] in ASSET_DESCRIPTORS for d in declarations):
         fail("installed native-assets profile requires exact AssetManager JNI declaration")
     if surface and not any(d[2] in SURFACE_DESCRIPTORS for d in declarations):
@@ -243,11 +260,13 @@ def main():
     if command == "apk":
         classes, _ = scan(paths, class_budget=class_budget, asset_budget=asset_budget)
         Path(inventory).write_text("\n".join(sorted(classes)) + "\n")
-    elif command in ("apk-native", "apk-general", "apk-surface", "apk-assets", "apk-combined"):
+    elif command in ("apk-native", "apk-general", "apk-surface", "apk-assets", "apk-combined", "apk-callbacks"):
         basename, owner_out, dependency_mode, *paths = paths
         if dependency_mode not in ("single", "dependencies"):
             fail("unknown native dependency preflight mode")
         classes, declarations = scan(paths, basename, command != "apk-native", dependency_mode == "dependencies", command in ("apk-surface", "apk-combined"), command in ("apk-assets", "apk-combined"), class_budget, asset_budget)
+        if command == "apk-callbacks" and any(not re.fullmatch(r"\([IJZ]?\)[VIJZ]", d[2]) and d[2] not in ("(II)V", "(JJ)V", "(JJZ)V") for d in declarations):
+            fail("Java callback profile requires admitted primitive native declarations")
         Path(inventory).write_text("\n".join(sorted(classes)) + "\n")
         if command != "apk-native":
             lines = ["\t".join((owner[1:-1], name, desc, mode)) for owner, name, desc, mode in declarations]

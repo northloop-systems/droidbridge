@@ -444,3 +444,50 @@ and PCM/asset bounds are unchanged. No device playback or desktop window
 is implied. The optional `--installed-general-combined-persistent-interaction`
 variant explicitly exercises the authored managed interaction driver; it is
 never enabled automatically.
+
+### Combined persistent services and owner-instance Java callbacks
+
+Use the explicit `--installed-general-combined-persistent-callbacks-interaction`
+interaction-only launch flag with the existing `--ndk-combined-v1` registry to combine the
+persistent Surface lifecycle, native AssetManager access and asynchronous
+PCM capture with bounded app-owned Java callbacks. Callback calls use
+primitive native declarations and the actual owner receiver; graphics and
+asset arguments are still handled only by their separate service calls.
+This does not permit arbitrary JVM object arguments or worker callbacks.
+
+The signed developer-owned witness is
+`tools/managed-boot/tests/external-combined-persistent-callbacks/run.sh`
+with the same eleven pinned tool arguments as the persistent service
+fixture. It checks callback results on two independent receivers across
+all four rendered frames, signed integer extrema, the original graphics
+and audio oracles, ten callback refusals, the nine service refusals and
+mode/output controls. No joint output is published after a refused call.
+
+### Exact app-owned JNI reference inputs
+
+The ordinary explicit general profile accepts one application-defined reference
+parameter with a void or boolean result, e.g.
+`(Ldev/example/Token;)Z`. Its declared parameter class must appear in the
+admitted signed DEX set and resolve in the same managed application loader.
+Argument-only classes do not need native declarations of their own. Exact
+descriptor matching preserves overloads; a non-null actual argument must be
+of precisely that class, not a subclass, framework class, or foreign-loader
+class. Null is supported.
+
+Guest references are opaque, owner-thread, call-local tokens corresponding to
+the actual JVM arguments and their exact class/identity; no object fields or
+host pointer values cross the channel. Retention to another call, arbitrary
+reflection, object construction, object returns and general JNI field access
+are not implemented by this profile. The larger scalar class-budget profile
+does not admit these references.
+
+The developer-owned fixture builds and signs an APK and asset split, exercises
+actual static/instance reference calls and checks the exact resulting Canvas
+pixels. It also rejects subclass input, stale tokens, a foreign Java thread and
+a noncanonical native boolean without publishing any output:
+
+```sh
+bash tools/managed-boot/tests/external-app-ref/run.sh \
+    SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR DDB_NESTED_APK_READER DDB_MANAGED_FIXTURE \
+    QEMU CROSS LIBLLVM LLD RUSTC BIONIC
+```

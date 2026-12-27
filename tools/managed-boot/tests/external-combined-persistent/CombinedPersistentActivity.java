@@ -11,7 +11,7 @@ import android.widget.FrameLayout;
 import java.io.InputStream;
 import java.io.IOException;
 
-public final class CombinedPersistentActivity extends Activity implements SurfaceHolder.Callback {
+public class CombinedPersistentActivity extends Activity implements SurfaceHolder.Callback {
     private FrameLayout root;
     private SurfaceView view;
     private Surface live, first, retired;
@@ -84,9 +84,11 @@ public final class CombinedPersistentActivity extends Activity implements Surfac
     private int dimensions() {
         return view.getHolder().getSurfaceFrame().width()<<16 | view.getHolder().getSurfaceFrame().height();
     }
+    protected void onRendered(int index, int color) {}
     private void render() {
         if(!active || PersistentRenderer.render(live)!=dimensions())throw new AssertionError("persistent actual native render");
         rendered++;
+        onRendered(rendered, signedColor);
         if(rendered==1 && "asset-closed".equals(mode)) {
             getAssets().close();
             NativeAssets.readVoid(getAssets());
