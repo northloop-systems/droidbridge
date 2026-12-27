@@ -139,7 +139,7 @@ final class ManagedProcess {
                 .setComponent(new ComponentName(profile.packageName, profile.activityName));
         Activity activity = factory.instantiateActivity(loader, profile.activityName, intent);
         if (activity == null) throw new IllegalStateException("activity factory returned no Activity");
-        activity.ddbAttach(context, application, intent);
+        activity.ddbAttach(context, application, intent, profile.requestedOrientation);
         context.activity = activity;
         return activity;
     }

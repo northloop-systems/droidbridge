@@ -9,10 +9,13 @@ A caller's mutable package/application/metadata object is not authority; fresh
 queries return fresh snapshots.
 
 Resource IDs and names are local to the package. Scalar lookup supports
-unambiguous strings, booleans, signed/hex integers and same-type reference chains
+unambiguous strings, booleans, signed/hex integers, canonical AAPT #AARRGGBB
+scalar colors and same-type reference chains
 of at most 16 hops using default values only. Lookup does not select Android
 configurations, decode rich/escaped strings, merge split overlays, or support
-drawable, style, array, color and framework resource values. Unimplemented,
+drawable, style, array, state-list, themed and framework resource values.
+`Resources.getColor(id)` and `getColor(id, null)` consume only local default
+color entries; numerically encoded integer resources do not become colors. Unimplemented,
 foreign, cyclic, wrong-type and missing values report `Resources.NotFoundException`;
 unknown names return 0. The index can name declared unimplemented entries without
 claiming their values are usable. Unsupported optional display-only version names

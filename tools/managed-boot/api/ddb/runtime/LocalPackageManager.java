@@ -40,6 +40,7 @@ final class LocalPackageManager extends PackageManager {
         ActivityInfo info = new ActivityInfo();
         component(info, profile.activityName, meta);
         info.exported = true;
+        info.screenOrientation = profile.requestedOrientation;
         info.metaData = meta && profile.activityMetadata.size() != 0 ? new Bundle(profile.activityMetadata) : null;
         return info;
     }

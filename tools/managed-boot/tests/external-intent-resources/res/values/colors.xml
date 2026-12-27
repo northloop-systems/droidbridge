@@ -1,0 +1,8 @@
+<resources>
+ <color name="swatch">#ff112233</color>
+ <color name="alias">@color/swatch</color>
+ <color name="alpha">#80445566</color>
+ <color name="short_rgb">#abc</color>
+ <integer name="number">42</integer>
+ <string name="word">fixture</string>
+</resources>

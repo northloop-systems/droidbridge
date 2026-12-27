@@ -76,6 +76,8 @@ final class LocalResources {
         if ("bool".equals(type)) {
             return "true".equals(raw) || "false".equals(raw) ? Boolean.valueOf(raw) : null;
         }
+        if ("color".equals(type) && raw.matches("#[0-9a-fA-F]{8}"))
+            return Integer.parseUnsignedInt(raw.substring(1), 16);
         if ("integer".equals(type)) {
             try {
                 if (raw.matches("0x[0-9a-fA-F]{1,8}")) return Integer.parseUnsignedInt(raw.substring(2), 16);
