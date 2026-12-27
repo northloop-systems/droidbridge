@@ -76,3 +76,19 @@ fn multi_reference_plan_and_canonical_aliases() {
     assert!(!triple.valid_packet(packet("0 2 2 3 0 0 0 0"), 3));
     assert!(!g::result_valid(g::APP_REFS_3_BOOL, 2));
 }
+
+#[test]
+fn string_payload_is_bounded_and_only_at_one_declared_slot() {
+    let p = plan("2 2\napp/Owner\napp/Token\n0 I label (Ljava/lang/String;Lapp/Token;)Z\n0 S decorate (Lapp/Token;Ljava/lang/String;Lapp/Token;)V\n").unwrap();
+    let [one, two] = [p.methods[0], p.methods[1]];
+    assert_eq!(one.string_argument(), Some(0));
+    assert_eq!(two.string_argument(), Some(1));
+    let mut descriptor = [0; g::MAX_DESCRIPTOR];
+    assert_eq!(two.descriptor(&p, &mut descriptor).unwrap(), b"(Lapp/Token;Ljava/lang/String;Lapp/Token;)V\0");
+    assert!(two.valid_packet(packet("1 2 1 0 32 0 5 11"), 2));
+    assert!(!two.valid_packet(packet("1 1 1 0 32 0 5 11"), 2));
+    assert!(!two.valid_packet(packet("1 -1 1 0 32 0 5 11"), 2));
+    assert!(two.valid_packet(packet("1 -1 1 0 32 0 0 0"), 2));
+    assert!(!two.valid_packet(packet("1 2 1 0 32 0 2049 2049"), 2));
+    assert!(plan("1 1\napp/Owner\n0 I pair (Ljava/lang/String;Ljava/lang/String;)V\n").is_none());
+}

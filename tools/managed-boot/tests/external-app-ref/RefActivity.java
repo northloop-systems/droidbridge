@@ -27,6 +27,11 @@ public final class RefActivity extends Activity {
     private static native void triple(Token first, Other second, Token third);
     private static native void classAfterDeletion(Token first, Token second);
     private static native boolean badMultiBoolean(Token first, Token second);
+    private native boolean label(String label, Token value);
+    private static native void decorate(Token first, String label, Token last);
+    private static native void suffix(Token first, Token second, String text);
+    private static native void retainLabel(Token value, String text);
+    private static native void checkRetainedLabel(Token value, String text);
     private static native int color(int value);
 
     @Override protected void onCreate(Bundle state) {
@@ -44,6 +49,11 @@ public final class RefActivity extends Activity {
                 || !triple(this, token, token) || triple(new RefActivity(), token, token)
                 || triple(this, token, null)) throw new AssertionError("incorrect multi-reference identity");
         triple(token, new Other(), token);
+        if (!label("A\u0000\u00e9\ud83d\ude00", token) || !label(null, null))
+            throw new AssertionError("incorrect mixed label identity or content");
+        decorate(token, "A\u0000\u00e9\ud83d\ude00", token);
+        suffix(token, token, "A\u0000\u00e9\ud83d\ude00");
+        suffix(token, token, "");
         String mode = getApplicationInfo().metaData.getString("ref-mode");
         if ("subclass".equals(mode)) {
             pair(token, new Subtype());
@@ -72,6 +82,23 @@ public final class RefActivity extends Activity {
         if ("invalid-multi-boolean".equals(mode)) {
             badMultiBoolean(token, token);
             throw new AssertionError("noncanonical multi-reference boolean accepted");
+        }
+        if ("borrow-mixed-string".equals(mode)) {
+            decorate(token, "leak", token);
+            throw new AssertionError("borrowed mixed String accepted");
+        }
+        if ("deleted-mixed-string".equals(mode)) {
+            decorate(token, "gone!!", token);
+            throw new AssertionError("deleted mixed String accepted");
+        }
+        if ("oversized-mixed-string".equals(mode)) {
+            label(new String(new char[2049]), token);
+            throw new AssertionError("oversized mixed String accepted");
+        }
+        if ("stale-mixed-string".equals(mode)) {
+            retainLabel(token, "remember");
+            checkRetainedLabel(token, "remember");
+            throw new AssertionError("stale mixed String accepted");
         }
         final int rgb;
         try (InputStream stream = getAssets().open("fixture/color.bin")) {

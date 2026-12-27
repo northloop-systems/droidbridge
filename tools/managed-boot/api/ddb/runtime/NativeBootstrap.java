@@ -136,7 +136,7 @@ final class NativeBootstrap {
             case "(Landroid/view/Surface;)I": case "(Landroid/view/Surface;)V":
             case "(ILandroid/view/Surface;)V": case "(ILandroid/view/Surface;)Z":
             case "([B)V": case "([I)V": case "()[B": case "()[I": case "([B)[B": case "([I)[I":
-            case "(Landroid/content/res/AssetManager;)I": case "(Landroid/content/res/AssetManager;)V":
+            case "(Landroid/content/Context;)I": case "(Landroid/content/res/AssetManager;)I": case "(Landroid/content/res/AssetManager;)V":
             case "()Ljava/lang/String;": case "(Ljava/lang/String;)Ljava/lang/String;":
             case "(JJJLjava/lang/String;)V": case "(JJLjava/lang/String;)V":
             case "(ILjava/lang/String;Ljava/lang/String;J)V":
@@ -153,9 +153,17 @@ final class NativeBootstrap {
         Matcher matcher = APP_REFERENCE_NAME.matcher(signature.substring(1, signature.length() - 2));
         List<String> names = new ArrayList<>();
         int position = 0;
+        int strings = 0;
+        int count = 0;
         while (matcher.find()) {
             String name = matcher.group(1);
-            if (matcher.start() != position || names.size() == 3 || name.length() > 240
+            if (matcher.start() != position || ++count > 3) return java.util.Collections.emptyList();
+            if (name.equals("java/lang/String")) {
+                if (++strings > 1) return java.util.Collections.emptyList();
+                position = matcher.end();
+                continue;
+            }
+            if (name.length() > 240
                     || name.startsWith("java/") || name.startsWith("javax/") || name.startsWith("jdk/")
                     || name.startsWith("sun/") || name.startsWith("com/sun/") || name.startsWith("android/")
                     || name.startsWith("ddb/")) return java.util.Collections.emptyList();
@@ -175,6 +183,7 @@ final class NativeBootstrap {
         if (type == String.class) return "Ljava/lang/String;";
         if (!result && type == Object.class) return "Ljava/lang/Object;";
         if (!result && type == android.view.Surface.class) return "Landroid/view/Surface;";
+        if (!result && type == android.content.Context.class) return "Landroid/content/Context;";
         if (!result && type == android.content.res.AssetManager.class) return "Landroid/content/res/AssetManager;";
         if (!result && type.getClassLoader() == loader && !type.isArray() && !type.isPrimitive()) {
             String descriptor = "L" + type.getName().replace('.', '/') + ";";
