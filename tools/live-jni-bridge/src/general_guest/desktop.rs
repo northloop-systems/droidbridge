@@ -38,13 +38,59 @@ unsafe fn class(namespace: &CStr, name: &CStr) -> Option<Handle> {
         (!class.is_null()).then_some(class)
     })
 }
-/// Call a static method without arguments.
-unsafe fn invoke(class: Handle, name: &CStr) -> Option<Handle> {
+/// Call a method without arguments; `object` is null for a static one.
+/// Returns its result, or None if it is missing or threw.
+unsafe fn call(class: Handle, object: Handle, name: &CStr) -> Option<Handle> {
     let method = api!(c"il2cpp_class_get_method_from_name", unsafe extern "C" fn(Handle, *const c_char, i32) -> Handle)(class, name.as_ptr(), 0);
     if method.is_null() { return None; }
     let mut error = ptr::null_mut();
-    let result = api!(c"il2cpp_runtime_invoke", Invoke)(method, ptr::null_mut(), ptr::null(), &mut error);
-    (error.is_null() && !result.is_null()).then_some(result)
+    let result = api!(c"il2cpp_runtime_invoke", Invoke)(method, object, ptr::null(), &mut error);
+    error.is_null().then_some(result)
+}
+unsafe fn invoke(class: Handle, name: &CStr) -> Option<Handle> { call(class, ptr::null_mut(), name).filter(|r| !r.is_null()) }
+/// A static field that holds a reference or a number.
+unsafe fn static_field<T: Default>(class: Handle, name: &CStr) -> Option<T> {
+    let field = api!(c"il2cpp_class_get_field_from_name", Member)(class, name.as_ptr());
+    if field.is_null() { return None; }
+    let mut value = T::default();
+    api!(c"il2cpp_field_static_get_value", unsafe extern "C" fn(Handle, Handle))(field, ptr::from_mut(&mut value).cast());
+    Some(value)
+}
+/// A Unity object behind a reference. Destroyed or unset ones keep a managed
+/// shell whose native pointer, right after the object header, is null.
+unsafe fn alive(object: Handle) -> Option<Handle> {
+    (!object.is_null() && !(*object.cast::<Handle>().add(2)).is_null()).then_some(object)
+}
+unsafe fn position(component: Handle) -> Option<[f32; 2]> {
+    let class = api!(c"il2cpp_object_get_class", Get);
+    let transform = alive(call(class(component), component, c"get_transform")?)?;
+    let boxed = call(class(transform), transform, c"get_position")?;
+    if boxed.is_null() { return None; }
+    Some(*api!(c"il2cpp_object_unbox", Get)(boxed).cast::<[f32; 2]>())
+}
+/// In a vent, a direction key takes the arrow that points that way. The game
+/// itself only accepts clicks on the arrows. Call between frames.
+pub(super) unsafe fn steer(key: i32) -> Option<()> {
+    // Android key codes of W A S D and the arrow keys.
+    let direction = match key { 51 | 19 => [0.0, 1.0], 29 | 21 => [-1.0, 0.0], 47 | 20 => [0.0, -1.0], 32 | 22 => [1.0, 0.0], _ => return None };
+    let class = class(c"", c"Vent")?;
+    let vent = alive(static_field::<usize>(class, c"currentVent")? as Handle)?;
+    let from = position(vent)?;
+    let buttons = *field(vent, c"Buttons")?.cast::<Handle>();
+    if buttons.is_null() { return None; }
+    // Buttons are in this order. An il2cpp array is its length, then elements.
+    let ways = [(c"Right", c"ClickRight"), (c"Left", c"ClickLeft"), (c"Center", c"ClickCenter")];
+    let mut best = None;
+    for (i, (neighbour, click)) in ways.into_iter().enumerate().take(*buttons.cast::<usize>().add(3)) {
+        if field(vent, neighbour).and_then(|f| alive(*f.cast::<Handle>())).is_none() { continue; }
+        let Some(to) = alive(*buttons.cast::<Handle>().add(4 + i)).and_then(|b| position(b)) else { continue; };
+        let [x, y] = [to[0] - from[0], to[1] - from[1]];
+        let along = x * direction[0] + y * direction[1];
+        // Compare squared cosines, and ignore arrows more than 75 degrees away.
+        let closeness = along * along / (x * x + y * y);
+        if along > 0.0 && closeness > 0.067 && best.is_none_or(|(b, _)| closeness > b) { best = Some((closeness, click)); }
+    }
+    call(class, vent, best?.1).map(|_| ())
 }
 unsafe fn select() -> Option<()> {
     let class = class(c"AmongUs.Data", c"DataManager")?;
@@ -58,11 +104,7 @@ unsafe fn select() -> Option<()> {
 }
 /// What the game takes for the last used input: 0 gamepad, 1 keyboard, 2 touch.
 pub(super) unsafe fn input_type() -> Option<i32> {
-    let field = api!(c"il2cpp_class_get_field_from_name", Member)(class(c"", c"ActiveInputManager")?, c"currentControlType".as_ptr());
-    if field.is_null() { return None; }
-    let mut value = 0i32;
-    api!(c"il2cpp_field_static_get_value", unsafe extern "C" fn(Handle, *mut i32))(field, &mut value);
-    Some(value)
+    static_field(class(c"", c"ActiveInputManager")?, c"currentControlType")
 }
 /// Call from Unity's main thread, between frames.
 pub(super) unsafe fn apply(call: usize) {

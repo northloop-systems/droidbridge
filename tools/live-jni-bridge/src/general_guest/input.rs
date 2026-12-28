@@ -3,7 +3,7 @@
 //! KeyEvent whose getters are answered here. Unity can read an event after the
 //! native call returns, so events live in a small ring instead of a call-scoped
 //! token. Keys typed while a text field is open go to `softinput` instead.
-use super::{dlopen, dlsym, diag_class, diag_text, equals, intern_ascii, softinput, tag, Env, Handle};
+use super::{desktop, dlopen, dlsym, diag_class, diag_text, equals, intern_ascii, softinput, tag, Env, Handle};
 use core::{ffi::c_char, ptr};
 
 type Next = unsafe extern "C" fn(*mut i32, *mut f32, *mut f32) -> i32;
@@ -214,6 +214,7 @@ pub(super) unsafe fn deliver(env: *mut Env) {
             continue;
         }
         if let Some(last) = moved.take() { send(env, inject, last); }
+        if event.key != 0 && event.action == 0 && event.repeat == 0 { let _ = desktop::steer(event.key); }
         send(env, inject, event);
     }
     if let Some(last) = moved { send(env, inject, last); }
