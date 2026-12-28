@@ -189,9 +189,10 @@ fn spawn(argv: &[OsString], assets: Option<asset_pipes::Endpoints>) -> Result<Pe
 }
 
 fn spawn_services(argv: &[OsString], assets: Option<asset_pipes::Endpoints>, audio: Option<asset_pipes::Endpoints>, graphics: Option<asset_pipes::Endpoints>) -> Result<Peer, Box<dyn std::error::Error>> {
-    let (script, rest) = argv.split_first().ok_or("empty fixture command")?;
-    let mut command = Command::new("bash");
-    command.arg(script);
+    let (program, rest) = argv.split_first().ok_or("empty fixture command")?;
+    // The developer tools pass scripts; AmongUsClip passes programs.
+    let mut command = Command::new(if Path::new(program).extension().is_some_and(|e| e == "sh") { "bash".as_ref() } else { program.as_os_str() });
+    if command.get_program() == "bash" { command.arg(program); }
     if let Some(endpoints) = assets {
         endpoints.install(&mut command);
     }
