@@ -179,8 +179,39 @@ unsafe fn select() -> Option<()> {
 pub(super) unsafe fn input_type() -> Option<i32> {
     static_field(class(c"", c"ActiveInputManager")?, c"currentControlType")
 }
+/// With a `practice` file in the live directory, go straight to a practice
+/// match on The Skeld, without signing in. Returns None until it has started.
+unsafe fn practice() -> Option<()> {
+    // The game signs in once per run, from its first main menu. Tell it that
+    // this has happened, as on every later visit to the menu.
+    let kind = class(c"", c"EOSManager")?;
+    let account = find(kind, |a| enabled(a))?;
+    *field(account, c"hasRunLoginFlow")? = 1;
+    if *field(account, c"loginFlowFinished")? == 0 {
+        // Once the menu has loaded, do what its Play Offline button does.
+        if *field(account, c"FinishedAssets")? != 0 { call(kind, account, c"ContinueInOfflineMode")?; }
+        return None;
+    }
+    let kind = class(c"", c"MainMenuManager")?;
+    let menu = find(kind, |m| enabled(m))?;
+    // The menu settles for a second first.
+    static mut WAIT: u32 = 30;
+    if WAIT > 0 { WAIT -= 1; return None; }
+    call(kind, menu, c"OpenGameModeMenu")?;
+    let kind = class(c"", c"FreeplayPopover")?;
+    let maps = find(kind, |m| enabled(m))?;
+    call(kind, maps, c"Show")?;
+    let mut skeld = 0i32;
+    call_with(kind, maps, c"PlayMap", &[ptr::from_mut(&mut skeld).cast()])?;
+    diag_text(b"practice: started\0".as_ptr().cast());
+    Some(())
+}
 /// Call from Unity's main thread, between frames.
 pub(super) unsafe fn apply(call: usize) {
+    extern "C" { fn access(path: *const c_char, mode: i32) -> i32; }
+    static mut PRACTICE: i32 = -1; // Not looked for yet, then no or yes.
+    if PRACTICE < 0 { PRACTICE = (access(c"/ddb-live/practice".as_ptr(), 0) == 0) as i32; }
+    if PRACTICE == 1 && !export(c"il2cpp_init").is_null() && practice().is_some() { PRACTICE = 0; }
     if OPENING > 0 { let _ = focus_chat(); }
     static mut DONE: bool = false;
     if DONE || call % 30 != 0 || export(c"il2cpp_init").is_null() { return; }
