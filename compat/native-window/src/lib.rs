@@ -33,7 +33,7 @@ pub struct ARect {
 }
 
 type Window = *mut ANativeWindow;
-const MAX_DIMENSION: i32 = 2048;
+const MAX_DIMENSION: i32 = 4096;
 /// CPU-drawn frames use fixed storage, so `lock` refuses larger windows. GPU
 /// rendering never touches that storage.
 const MAX_LOCK_DIMENSION: i32 = 128;
@@ -389,6 +389,19 @@ pub extern "C" fn ddb_window_resume(window: Window) -> i32 {
     with_state(|s| {
         if !s.matches(window) || !s.suspended || !s.owner_thread() || s.refs <= 1 || s.locked { return BUSY; }
         s.suspended = false;
+        0
+    })
+}
+/// The user gave the window another size. The app sees it like any other change
+/// of geometry, from the thread that draws or not.
+#[no_mangle]
+pub extern "C" fn ddb_window_resize(width: i32, height: i32) -> i32 {
+    let Some(geometry) = Geometry::valid(width, height) else { return INVALID };
+    with_state(|s| {
+        if s.refs == 0 { return INVALID; }
+        if s.locked { return BUSY; }
+        s.base = geometry;
+        s.current = geometry;
         0
     })
 }

@@ -35,6 +35,8 @@ static mut POINTER: (f32, f32) = (0.0, 0.0);
 const KEYBOARD: i32 = 0x101;
 /// Record actions from this value on are key events: down, then up.
 const KEY_DOWN: i32 = 16;
+/// The window has another size: its width and height as raw bits.
+const WINDOW: i32 = 32;
 /// Android key code.
 const ESCAPE: u32 = 111;
 const KEYS: usize = 320;
@@ -205,6 +207,7 @@ pub(super) unsafe fn deliver(env: *mut Env) {
     for _ in 0..RING / 2 {
         let (mut action, mut x, mut y) = (0, 0.0f32, 0.0f32);
         if next(&mut action, &mut x, &mut y) == 0 { break; }
+        if action == WINDOW { patch::resize(x.to_bits() as i32, y.to_bits() as i32); continue; }
         let time = uptime() / 1_000_000;
         let event = if action == KEY_DOWN || action == KEY_DOWN + 1 {
             let code = x.to_bits();

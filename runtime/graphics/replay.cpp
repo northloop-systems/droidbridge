@@ -99,6 +99,7 @@ int main(int argc,char **argv) try {
             if(auto err=glGetError(); err && ++errors<=16) cerr<<"frame GL error 0x"<<hex<<err<<dec<<'\n';
             continue;
         }
+        if(int w=0,h=0; live && sscanf(line.c_str(),"DGL size %d %d",&w,&h)==2) { live->resize(w,h); continue; }
         total+=line.size();
         check(live || (total<=2048ull*1024*1024 && line.size()<130u*1024*1024),"capture too large");
         if(line.compare(0,4,"DGL ")) continue;

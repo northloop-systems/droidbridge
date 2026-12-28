@@ -7,6 +7,23 @@ extern int ANativeWindow_getWidth(void*),ANativeWindow_getHeight(void*);
 typedef void *H;
 static H window,context,drawing,reading;
 
+// Tell the viewer when the app has given its window's buffers another size.
+static void measure(void){
+    static void (*size)(int,int);
+    static int width,height;
+    if(!window)return;
+    int w=ANativeWindow_getWidth(window),h=ANativeWindow_getHeight(window);
+    if(w<=0||h<=0||(w==width&&h==height))return;
+    if(!size){
+        H gles=dlopen("/fixture/libGLESv2.so",2);
+        if(gles)*(H*)&size=dlsym(gles,"ddb_gl_size");
+    }
+    if(!size)return;
+    if(width)size(w,h); // The viewer already knows the first size.
+    width=w;height=h;
+}
+
+
 H eglGetDisplay(H native){return native?0:(H)1;}
 unsigned eglInitialize(H d,int *major,int *minor){
     if(d!=(H)1)return 0;
@@ -21,9 +38,9 @@ unsigned eglChooseConfig(H d,const int *attrs,H *out,int max,int *count){
     return 1;
 }
 H eglCreateContext(H d,H c,H share,const int *attrs){return (H)4;}
-H eglCreateWindowSurface(H d,H c,H w,const int *attrs){window=w;return (H)3;}
+H eglCreateWindowSurface(H d,H c,H w,const int *attrs){window=w;measure();return (H)3;}
 H eglCreatePbufferSurface(H d,H c,const int *a){return (H)5;}
-unsigned eglMakeCurrent(H d,H a,H b,H c){context=c;drawing=a;reading=b;return 1;}
+unsigned eglMakeCurrent(H d,H a,H b,H c){context=c;drawing=a;reading=b;measure();return 1;}
 H eglGetCurrentContext(void){return context;}
 H eglGetCurrentSurface(int which){return which==0x3059?drawing:reading;}
 unsigned eglQuerySurface(H d,H s,int a,int *v){
@@ -59,12 +76,14 @@ unsigned eglSwapBuffers(H d,H s){
         if(gles)*(H*)&swap=dlsym(gles,"ddb_gl_swap");
     }
     if(swap)swap();
+    measure();
     return d==(H)1&&s==(H)3;
 }
 
 // One record per call. Pointer: action, x and y in window pixels
 // (for the wheel, 0 and steps). Key: action 16
 // or 17, then key code and character as raw bits; plain copies preserve them.
+// Window: action 32, then its new width and height as raw bits.
 int ddb_pointer_next(int *action,float *x,float *y){
     static int input=-1;
     static struct {int action;float x,y;} record;

@@ -29,6 +29,9 @@ class Live {
     static inline volatile std::sig_atomic_t wantShot=0;
     std::string dir,title;
     int width,height,outWidth,outHeight;
+    int toldWidth,toldHeight; // The last window size the app was told.
+    std::chrono::steady_clock::time_point resized{};
+    GLuint screenColor=0,screenDepth=0;
     int commands=-1,input=-1;
     Display *x=nullptr;
     Window win=0;
@@ -107,7 +110,11 @@ class Live {
             XEvent e;
             XNextEvent(x,&e);
             if(e.type==ClientMessage&&Atom(e.xclient.data.l[0])==closing)std::exit(0);
-            if(e.type==ConfigureNotify){outWidth=std::max(1,e.xconfigure.width);outHeight=std::max(1,e.xconfigure.height);}
+            if(e.type==ConfigureNotify){
+                outWidth=std::max(1,e.xconfigure.width);
+                outHeight=std::max(1,e.xconfigure.height);
+                resized=std::chrono::steady_clock::now();
+            }
             if(e.type==Expose&&shown)show();
             if(e.type==KeyPress||e.type==KeyRelease)key(e.xkey);
             if(e.type==MappingNotify)XRefreshKeyboardMapping(&e.xmapping);
@@ -126,6 +133,41 @@ class Live {
             }
         }
         if(moved)send(pressed?Drag:Hover,mx,my);
+    }
+    /// Once the user has finished resizing the window, tell the app. If it then
+    /// draws at that size, `resize` follows; until then its picture is scaled.
+    void tellSize() {
+        if(outWidth==toldWidth&&outHeight==toldHeight)return;
+        if(std::chrono::steady_clock::now()-resized<std::chrono::milliseconds(200))return;
+        double scale=std::min({1.,4096./outWidth,4096./outHeight});
+        struct {int32_t action;uint32_t width,height;} record={32,uint32_t(std::max(1.,outWidth*scale)),uint32_t(std::max(1.,outHeight*scale))};
+        static_assert(sizeof record==12);
+        if(write(input,&record,sizeof record)<0)return; // Full: try again next frame.
+        toldWidth=outWidth;toldHeight=outHeight;
+    }
+    /// Give the guest's default framebuffer a new, empty image.
+    void allocate() {
+        GLint texture,renderbuffer,read,draw;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D,&texture);
+        glGetIntegerv(GL_RENDERBUFFER_BINDING,&renderbuffer);
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&draw);
+        glDeleteTextures(1,&screenColor);
+        glDeleteRenderbuffers(1,&screenDepth);
+        glGenTextures(1,&screenColor);
+        glBindTexture(GL_TEXTURE_2D,screenColor);
+        glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,width,height);
+        glGenRenderbuffers(1,&screenDepth);
+        glBindRenderbuffer(GL_RENDERBUFFER,screenDepth);
+        glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH24_STENCIL8,width,height);
+        glBindFramebuffer(GL_FRAMEBUFFER,screenBuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,screenColor,0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_STENCIL_ATTACHMENT,GL_RENDERBUFFER,screenDepth);
+        need(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE,"screen buffer incomplete");
+        glBindTexture(GL_TEXTURE_2D,texture);
+        glBindRenderbuffer(GL_RENDERBUFFER,renderbuffer);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,read);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,draw);
     }
     void show() {
         GLint read,draw;
@@ -189,7 +231,7 @@ class Live {
 public:
     std::vector<unsigned char> payload;
 
-    Live(std::string where,std::string name,int w,int h):dir(where),title(name),width(w),height(h),outWidth(w),outHeight(h) {
+    Live(std::string where,std::string name,int w,int h):dir(where),title(name),width(w),height(h),outWidth(w),outHeight(h),toldWidth(w),toldHeight(h) {
         commands=open((dir+"/gl").c_str(),O_RDONLY|O_NONBLOCK|O_CLOEXEC);
         input=open((dir+"/input").c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC);
         need(commands>=0&&input>=0,"missing gl or input pipe");
@@ -231,23 +273,18 @@ public:
         auto extensions=reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
         if(extensions&&strstr(extensions,"GL_KHR_texture_compression_astc_ldr"))
             close(open((dir+"/astc").c_str(),O_WRONLY|O_CREAT|O_CLOEXEC,0600));
-        GLuint color,depth;
-        glGenTextures(1,&color);
-        glBindTexture(GL_TEXTURE_2D,color);
-        glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA8,w,h);
-        glBindTexture(GL_TEXTURE_2D,0);
-        glGenRenderbuffers(1,&depth);
-        glBindRenderbuffer(GL_RENDERBUFFER,depth);
-        glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH24_STENCIL8,w,h);
-        glBindRenderbuffer(GL_RENDERBUFFER,0);
         glGenFramebuffers(1,&screenBuffer);
+        allocate();
         glBindFramebuffer(GL_FRAMEBUFFER,screenBuffer);
-        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,color,0);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_STENCIL_ATTACHMENT,GL_RENDERBUFFER,depth);
-        need(glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE,"screen buffer incomplete");
         glViewport(0,0,w,h);
         glClear(GL_COLOR_BUFFER_BIT);
         show();
+    }
+    /// The app now draws frames of this size.
+    void resize(int w,int h) {
+        need(w>0&&h>0&&w<=4096&&h<=4096,"bad frame size");
+        width=w;height=h;
+        allocate();
     }
     /// The guest's default framebuffer.
     GLuint screen() const {return screenBuffer;}
@@ -287,6 +324,7 @@ public:
         last=now;
         received=0;
         events();
+        tellSize();
         show();
         if(wantShot){wantShot=0;shot();}
     }

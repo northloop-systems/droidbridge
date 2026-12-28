@@ -76,6 +76,7 @@ below or brings along; the guest has no libc++ or NDK besides the app's own.
 | `void ddb_patch_frame(void)` | Before each frame. Optional. |
 | `int ddb_patch_key(int code, int meta, int typing)` | When a key goes down, with Android's key code and meta state. `typing` is 1 while a text field is open. Return 1 to hide the key from the app. Optional. |
 | `int ddb_patch_submit(void)` | After Enter in a single-line text field, once the app has the text. Return 1 to keep the field open. Optional. |
+| `void ddb_patch_resize(int width, int height)` | After the user gave the window another size, in pixels. Until the app draws at another size, its picture is scaled to fit. Optional. |
 
 All calls come from the app's main thread, between frames.
 

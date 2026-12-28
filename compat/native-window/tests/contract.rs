@@ -19,13 +19,18 @@ fn lifecycle_padded_stride_and_posted_frame_isolation() {
     assert_eq!(offset_of!(ANativeWindowBuffer, reserved), 24);
     assert_eq!(size_of::<ARect>(), 16);
     assert!(ddb_window_create(0, 4).is_null());
-    assert!(ddb_window_create(2049, 4).is_null());
+    assert!(ddb_window_create(4097, 4).is_null());
     let first = ddb_window_create(5, 3);
     assert!(!first.is_null());
     assert!(ddb_window_create(1, 1).is_null());
     assert_eq!(ANativeWindow_getWidth(first), 5);
     assert_eq!(ANativeWindow_getHeight(first), 3);
     assert_eq!(ANativeWindow_getFormat(first), 1);
+    // The user resizes the window and puts it back.
+    assert_eq!(ddb_window_resize(0, 3), -22);
+    assert_eq!(ddb_window_resize(9, 7), 0);
+    assert_eq!((ANativeWindow_getWidth(first), ANativeWindow_getHeight(first)), (9, 7));
+    assert_eq!(ddb_window_resize(5, 3), 0);
     assert_eq!(ANativeWindow_setBuffersGeometry(first, 0, 1, 1), -22);
     assert_eq!(ANativeWindow_setBuffersGeometry(first, 5, 3, 2), -22);
     assert_eq!(ddb_window_posted_sequence(first), 0);

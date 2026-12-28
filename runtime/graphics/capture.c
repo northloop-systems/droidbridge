@@ -53,6 +53,8 @@ static int astc(void){
 }
 /// Called by the EGL library when a frame is complete.
 void ddb_gl_swap(void){if(streaming()){say("DGL swap\n");flush();}}
+/// Called by the EGL library when the app has chosen another size for its frames.
+void ddb_gl_size(int width,int height){if(streaming()){say("DGL size %d %d\n",width,height);flush();}}
 static unsigned usage_suffix;
 static void blob(const void *p,long n){
     if(streaming()){

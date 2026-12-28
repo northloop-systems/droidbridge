@@ -19,10 +19,12 @@ static HOST: Host = Host { version: VERSION, find, log, option };
 
 type Frame = unsafe extern "C" fn();
 type Key = unsafe extern "C" fn(code: i32, meta: i32, typing: i32) -> i32;
+type Resize = unsafe extern "C" fn(width: i32, height: i32);
 type Submit = unsafe extern "C" fn() -> i32;
 static mut LOADED: bool = false;
 static mut FRAME: Option<Frame> = None;
 static mut KEY: Option<Key> = None;
+static mut RESIZE: Option<Resize> = None;
 static mut SUBMIT: Option<Submit> = None;
 
 unsafe extern "C" fn log(text: *const c_char) { diag_text(text); }
@@ -72,6 +74,7 @@ unsafe fn load() {
     FRAME = transmute::<Handle, Option<Frame>>(symbol(c"ddb_patch_frame"));
     KEY = transmute::<Handle, Option<Key>>(symbol(c"ddb_patch_key"));
     SUBMIT = transmute::<Handle, Option<Submit>>(symbol(c"ddb_patch_submit"));
+    RESIZE = transmute::<Handle, Option<Resize>>(symbol(c"ddb_patch_resize"));
     diag_text(c"the app's patch is loaded".as_ptr());
 }
 /// Before each frame.
@@ -81,6 +84,16 @@ pub(super) unsafe fn frame() {
 }
 /// A key was pressed. Returns true if the app should not see it.
 pub(super) unsafe fn key(code: i32, meta: i32, typing: bool) -> bool { KEY.is_some_and(|key| key(code, meta, i32::from(typing)) != 0) }
+/// The user gave the window another size.
+/// Only a patch can make an app draw at another size, so without one the window
+/// that the app sees keeps its size and the viewer scales the picture.
+pub(super) unsafe fn resize(width: i32, height: i32) {
+    let Some(resize) = RESIZE else { return; };
+    let module = dlopen(b"/fixture/libandroid.so\0".as_ptr(), 2);
+    let window = if module.is_null() { module } else { dlsym(module, b"ddb_window_resize\0".as_ptr()) };
+    if window.is_null() || transmute::<Handle, unsafe extern "C" fn(i32, i32) -> i32>(window)(width, height) != 0 { return; }
+    resize(width, height);
+}
 /// Enter was pressed in a text field, and the app has the text. Returns true
 /// if the field should stay open for more.
 pub(super) unsafe fn submit() -> bool { SUBMIT.is_some_and(|submit| submit() != 0) }

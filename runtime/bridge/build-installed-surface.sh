@@ -48,7 +48,7 @@ for component in ("configuration", "native-window"):
         if not name.startswith("ddb_"): symbols.append(name)
 symbols.extend(("ANativeWindow_fromSurface","ddb_surface_scope_begin","ddb_surface_scope_end",
                 "ddb_surface_egl_acquire","ddb_surface_egl_release","ddb_surface_egl_post",
-                "ddb_surface_persistent_begin","ddb_surface_persistent_end","ddb_surface_persistent_finish","ddb_surface_scope_active"))
+                "ddb_surface_persistent_begin","ddb_surface_persistent_end","ddb_surface_persistent_finish","ddb_surface_scope_active","ddb_window_resize"))
 assets = (repo/"runtime/bridge/src/installed_assets.exports").read_text().splitlines()
 assert len(assets) == 22 and all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name) for name in assets)
 looper = re.findall(r"^\s+([A-Za-z][A-Za-z0-9_]*);$", (repo/"compat/looper/exports.map").read_text(), re.M)
@@ -56,7 +56,7 @@ assert len(looper) == 9
 symbols.extend(assets)
 symbols.extend(looper)
 symbols.extend(re.findall(r'pub (?:unsafe )?extern "C" fn (ASensor\w+)\(', (repo/"runtime/bridge/src/sensors.rs").read_text()))
-assert len(symbols) == len(set(symbols)) == 74
+assert len(symbols) == len(set(symbols)) == 75
 out.write_text("{\n  global:\n" + "".join("    "+s+";\n" for s in sorted(symbols)) + "  local: *;\n};\n")
 PY
 unshare -Urn -- "$lld" "${shared[@]}" --version-script="$scratch/android.map" --soname libandroid.so \
