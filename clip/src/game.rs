@@ -19,7 +19,7 @@ impl Ready {
 }
 
 /// Whether the file was written in the last day.
-fn recent(path: &Path) -> bool { fs::metadata(path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e < Duration::from_secs(24 * 3600))) }
+pub fn recent(path: &Path) -> bool { fs::metadata(path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e < Duration::from_secs(24 * 3600))) }
 
 /// The installed versions, newest first.
 pub fn installed(data: &Path) -> Vec<Game> {
@@ -171,7 +171,8 @@ pub fn tidy(data: &Path, ready: &Ready, runtime: &Path) -> Result<()> {
     for game in installed(data) { if game.code < playing { fs::remove_dir_all(game.dir)?; } }
     for keep in [ready.prepared.as_path(), runtime] {
         for entry in fs::read_dir(keep.parent().ok_or("no folder")?)?.flatten() {
-            if entry.path() != keep && entry.path().is_dir() { fs::remove_dir_all(entry.path())?; }
+            // One that was rejected today stays, so that it is not fetched again.
+            if entry.path() != keep && entry.path().is_dir() && !recent(&entry.path().join("rejected")) { fs::remove_dir_all(entry.path())?; }
         }
     }
     Ok(())

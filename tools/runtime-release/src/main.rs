@@ -1,10 +1,9 @@
-//! Builds the runtime that AmongUsClip carries and packs it into the program.
+//! Builds everything a launcher needs to run an Android game with DroidBridge,
+//! as one archive: runtime-release OUT.tar.zst
 //! Needs three folders or files that are not in the repository:
 //!   DDB_BOOTSTRAP  target/bootstrap/install, from tools/bootstrap/run.sh
 //!   DDB_BIONIC     the Android runtime folder with libm, from tools/bionic-probe
 //!   DDB_JDK        the Temurin JDK archive pinned below; its Java runs anywhere
-//! AMONGUSCLIP_FEED and AMONGUSCLIP_KEY (hex) say where updates of the program
-//! come from. Without them it does not update itself.
 use sha2::Digest;
 use std::{env, ffi::OsStr, fs, os::unix::{fs::{symlink, PermissionsExt}, process::CommandExt}, path::{Path, PathBuf}, process::Command};
 
@@ -28,8 +27,7 @@ fn unshare() -> ! {
 }
 
 fn input(name: &str) -> PathBuf {
-    println!("cargo:rerun-if-env-changed={name}");
-    let path = env::var(name).unwrap_or_else(|_| panic!("set {name}; see clip/README.md"));
+    let path = env::var(name).unwrap_or_else(|_| panic!("set {name}; see tools/runtime-release/src/main.rs"));
     fs::canonicalize(&path).unwrap_or_else(|e| panic!("{name}={path}: {e}"))
 }
 
@@ -53,13 +51,11 @@ fn java_files(folder: &Path, found: &mut Vec<PathBuf>) {
 fn main() {
     if env::args_os().next().is_some_and(|name| Path::new(&name).file_name() == Some("unshare".as_ref())) { unshare(); }
     let (b, bionic, jdk) = (input("DDB_BOOTSTRAP"), input("DDB_BIONIC"), input("DDB_JDK"));
-    let repo = fs::canonicalize("..").unwrap();
+    let out = PathBuf::from(env::args_os().nth(1).expect("usage: runtime-release OUT.tar.zst"));
+    let out = std::path::absolute(out).unwrap();
+    let repo = fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap();
     let tools = repo.join("tools");
-    for path in ["build.rs", "../tools/live-jni-bridge", "../tools/gles-probe", "../tools/managed-boot/api", "../tools/nested-apk-proof/src", "../compat", "../runtime", "../src"] {
-        println!("cargo:rerun-if-changed={path}");
-    }
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let work = out.join("work");
+    let work = out.with_extension("work");
     if work.exists() { fs::remove_dir_all(&work).unwrap(); }
     let p = work.join("payload");
     for folder in ["shim", "tmp", "jdk", "api", "payload/bin", "payload/java/broker", "payload/aapt/lib64", "payload/runtime"] { fs::create_dir_all(work.join(folder)).unwrap(); }
@@ -125,8 +121,7 @@ fn main() {
     archive.follow_symlinks(false);
     pack(&mut archive, &p, &p);
     let packed = zstd::bulk::Compressor::new(19).and_then(|mut z| { z.multithread(8)?; z.compress(&archive.into_inner()?) }).unwrap();
-    fs::write(out.join("payload.id"), format!("{:x}", sha2::Sha256::digest(&packed)).split_at(16).0).unwrap();
-    fs::write(out.join("payload.tar.zst"), packed).unwrap();
+    fs::write(&out, packed).unwrap();
     fs::remove_dir_all(&work).unwrap();
 }
 

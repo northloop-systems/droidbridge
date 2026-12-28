@@ -1,0 +1,13 @@
+[package]
+name = "runtime-release"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Builds the DroidBridge runtime that launchers such as AmongUsClip download"
+
+[workspace]
+
+[dependencies]
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+zstd = { version = "0.13", features = ["zstdmt"] }

@@ -1,5 +1,5 @@
-//! AmongUsClip: fetches the official Among Us package, prepares it once and runs
-//! it with DroidBridge. The game itself is never part of this program.
+//! AmongUsClip: fetches DroidBridge and the official Among Us package, prepares
+//! the game once and runs it. Neither is part of this program.
 mod audio;
 mod convert;
 mod game;
@@ -8,6 +8,7 @@ mod menu;
 mod net;
 mod progress;
 mod run;
+mod runtime;
 mod update;
 
 use progress::Progress;
@@ -15,8 +16,6 @@ use std::{env, fs, io, os::unix::fs::{DirBuilderExt, PermissionsExt}, path::{Pat
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-static PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.tar.zst"));
-const PAYLOAD_ID: &str = include_str!(concat!(env!("OUT_DIR"), "/payload.id"));
 const HELP: &str = "\
 Usage: amongusclip [OPTIONS]        download, update and play Among Us
   --practice          straight into an offline practice match, with a separate save
@@ -41,22 +40,6 @@ fn data_dir() -> Result<PathBuf> {
     };
     let dir = base.join("amongusclip");
     private_dir(&dir)?;
-    Ok(dir)
-}
-
-/// Unpack the built-in runtime, once for each version of it.
-fn runtime(data: &Path, progress: &mut Progress) -> Result<PathBuf> {
-    let root = data.join("runtime");
-    let dir = root.join(PAYLOAD_ID);
-    if !dir.is_dir() {
-        progress.say("Unpacking DroidBridge");
-        let partial = root.join("new.part");
-        if partial.exists() { fs::remove_dir_all(&partial)?; }
-        private_dir(&partial)?;
-        let mut archive = tar::Archive::new(zstd::Decoder::new(PAYLOAD)?);
-        archive.unpack(&partial)?;
-        fs::rename(&partial, &dir)?;
-    }
     Ok(dir)
 }
 
@@ -95,6 +78,7 @@ fn parse() -> Result<Options> {
             "--uninstall" => options.uninstall = true,
             "--version" => {
                 println!("AmongUsClip {}", env!("CARGO_PKG_VERSION"));
+                if let Some(runtime) = runtime::installed(&data_dir()?).first() { println!("DroidBridge {}", runtime.version); }
                 if let Some(game) = game::installed(&data_dir()?).first() { println!("Among Us {}", game.name); }
                 std::process::exit(0);
             }
@@ -131,7 +115,7 @@ fn start() -> Result<()> {
     if options.install { menu::add(&data)?; }
     if options.look { update::program(&data, &lock, &mut progress); }
     requirements()?;
-    let runtime = runtime(&data, &mut progress)?;
+    let mut runtime = runtime::ensure(&data, options.look, &mut progress)?.dir;
     let mut ready = game::ensure(&data, &runtime, options.file.as_deref(), options.look, &mut progress)?;
 
     if options.install {
@@ -155,14 +139,23 @@ fn start() -> Result<()> {
         progress.hide();
         let begin = std::time::Instant::now();
         let session = run::Session { runtime: &runtime, apks: &ready.apks, game: &ready.prepared, save: &save, log: &log, practice: options.practice, size: options.size };
-        let early = |ready: &game::Ready| begin.elapsed().as_secs() < 60 && !ready.proven() && game::installed(&data).len() > 1;
+        // Only blame an update: something must have worked before it.
+        let early = |ready: &game::Ready| begin.elapsed().as_secs() < 60 && !ready.proven();
+        let older = runtime::installed(&data).into_iter().map(|r| r.dir).find(|dir| *dir != runtime);
         match session.play()? {
             run::End::Closed => {
                 if begin.elapsed().as_secs() >= 60 { game::tidy(&data, &ready, &runtime)?; }
                 return Ok(());
             }
-            // A new version that does not even start: go back to the one before.
-            run::End::Crashed if early(&ready) => {
+            // Something new that does not even start: go back to the one before,
+            // first of DroidBridge, then of the game.
+            run::End::Crashed if early(&ready) && older.is_some() => {
+                eprintln!("The new DroidBridge does not start Among Us. Using the previous one for now.");
+                runtime::reject(&runtime)?;
+                runtime = older.unwrap_or_default();
+                ready = game::ensure(&data, &runtime, None, false, &mut progress)?;
+            }
+            run::End::Crashed if early(&ready) && game::installed(&data).len() > 1 => {
                 ready.reject()?;
                 eprintln!("Among Us {} does not start with this AmongUsClip.", ready.name);
                 ready = game::ensure(&data, &runtime, None, false, &mut progress).map_err(|e| format!("{e} Details: {}", log.display()))?;

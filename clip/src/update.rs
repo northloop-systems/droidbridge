@@ -1,5 +1,6 @@
-//! Updates of AmongUsClip itself. The feed is a small JSON file with a detached
-//! Ed25519 signature next to it (the same address + ".sig", in hex):
+//! Signed releases, and updates of AmongUsClip itself. A release feed is a small
+//! JSON file with a detached Ed25519 signature next to it (its address + ".sig",
+//! in hex):
 //!   {"version": "0.2.0", "url": "https://...", "sha256": "..."}
 //! A newer program is kept in the data folder and started instead of this one,
 //! so updating needs no administrator rights.
@@ -8,8 +9,10 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::Digest;
 use std::{env, fs, os::unix::{fs::PermissionsExt, process::CommandExt}, path::{Path, PathBuf}, process::Command};
 
-const FEED: Option<&str> = option_env!("AMONGUSCLIP_FEED");
-const KEY: Option<&str> = option_env!("AMONGUSCLIP_KEY");
+// The variables are for test builds.
+const FEED: &str = match option_env!("AMONGUSCLIP_FEED") { Some(feed) => feed, None => "https://github.com/northloop-systems/amongusclip/releases/latest/download/amongusclip.json" };
+/// The public half of the release key.
+const KEY: &str = match option_env!("AMONGUSCLIP_KEY") { Some(key) => key, None => "e311634386907f0fe98ed0cd2708ab475df88598485737ac93f42e585cb8d259" };
 const MINE: &str = env!("CARGO_PKG_VERSION");
 
 pub fn version(text: &str) -> Option<Vec<u64>> { text.split('.').map(|n| n.parse().ok()).collect() }
@@ -22,17 +25,31 @@ fn bytes<const N: usize>(text: &str) -> Option<[u8; N]> {
     Some(out)
 }
 
-struct Release { version: String, url: String, sha256: String }
+pub struct Release { pub version: String, pub sha256: String, url: String, /** What a launcher must understand to use it. */ pub interface: u64 }
 
 fn release(feed: &str, signature: &str, key: &str) -> Result<Release> {
     let key = VerifyingKey::from_bytes(&bytes(key).ok_or("bad update key")?)?;
     key.verify_strict(feed.as_bytes(), &Signature::from_bytes(&bytes(signature).ok_or("bad update signature")?))?;
     let json: serde_json::Value = serde_json::from_str(feed)?;
     let text = |name: &str| json[name].as_str().map(String::from).ok_or(format!("the update feed lacks {name}"));
-    let release = Release { version: text("version")?, url: text("url")?, sha256: text("sha256")? };
+    let release = Release { version: text("version")?, url: text("url")?, sha256: text("sha256")?.to_lowercase(), interface: json["interface"].as_u64().unwrap_or(0) };
     version(&release.version).ok_or("bad version in the update feed")?;
     Ok(release)
 }
+
+impl Release {
+    pub fn latest(feed: &str) -> Result<Self> { release(&net::small(feed)?, &net::small(&format!("{feed}.sig"))?, KEY) }
+    /// Download it to `path`, replacing what is there.
+    pub fn download(&self, path: &Path, progress: &mut Progress) -> Result<()> {
+        let _ = fs::remove_file(path);
+        net::download(&self.url, path, 1 << 30, progress)?;
+        if hex(&sha2::Sha256::digest(fs::read(path)?)) != self.sha256 { return Err("the download is damaged".into()); }
+        Ok(())
+    }
+}
+
+/// Whether the error only means that nothing is published, or not to everyone.
+pub fn unpublished(error: &(dyn std::error::Error + 'static)) -> bool { matches!(error.downcast_ref(), Some(ureq::Error::Status(404, _))) }
 
 /// The newest downloaded program that is newer than this one.
 fn downloaded(folder: &Path) -> Option<(Vec<u64>, PathBuf)> {
@@ -40,15 +57,13 @@ fn downloaded(folder: &Path) -> Option<(Vec<u64>, PathBuf)> {
     fs::read_dir(folder).ok()?.flatten().filter_map(|e| Some((version(e.file_name().to_str()?)?, e.path()))).filter(|(v, _)| *v > mine).max()
 }
 
-fn fetch(folder: &Path, feed: &str, key: &str, progress: &mut Progress) -> Result<()> {
-    let found = release(&net::small(feed)?, &net::small(&format!("{feed}.sig"))?, key)?;
+fn fetch(folder: &Path, progress: &mut Progress) -> Result<()> {
+    let found = Release::latest(FEED)?;
     if version(&found.version) <= downloaded(folder).map(|d| d.0).or_else(|| version(MINE)) { return Ok(()); }
     progress.say(&format!("Updating AmongUsClip to {}", found.version));
     private_dir(folder)?;
     let partial = folder.join("new.part");
-    let _ = fs::remove_file(&partial);
-    net::download(&found.url, &partial, 1 << 30, progress)?;
-    if hex(&sha2::Sha256::digest(fs::read(&partial)?)) != found.sha256.to_lowercase() { return Err("the download is damaged".into()); }
+    found.download(&partial, progress)?;
     fs::set_permissions(&partial, fs::Permissions::from_mode(0o700))?;
     // Only a program that runs on this system may take over.
     if !Command::new(&partial).arg("--help").output()?.status.success() { return Err("the new version does not run on this system".into()); }
@@ -61,13 +76,9 @@ fn fetch(folder: &Path, feed: &str, key: &str, progress: &mut Progress) -> Resul
 /// Get and start a newer version, if there is one. Problems never stop the game.
 pub fn program(data: &Path, lock: &fs::File, progress: &mut Progress) {
     let folder = data.join("programs");
-    if let (Some(feed), Some(key)) = (FEED.filter(|f| !f.is_empty()), KEY) {
-        match fetch(&folder, feed, key, progress) {
-            // Nothing is published, or not to everyone.
-            Err(error) if matches!(error.downcast_ref(), Some(ureq::Error::Status(404, _))) => (),
-            Err(error) => eprintln!("Could not update AmongUsClip: {error}"),
-            Ok(()) => (),
-        }
+    match fetch(&folder, progress) {
+        Err(error) if !unpublished(&*error) => eprintln!("Could not update AmongUsClip: {error}"),
+        _ => (),
     }
     if let Some((_, newer)) = downloaded(&folder) {
         let _ = lock.unlock();

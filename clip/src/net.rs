@@ -1,6 +1,6 @@
 //! Bounded HTTPS requests.
 use crate::{progress::Progress, Result};
-use std::{fs, io::{Read, Write}, path::Path, time::Duration};
+use std::{fs, io::{Read, Write}, path::Path, process::{Command, Stdio}, time::Duration};
 
 /// Only HTTPS, except from this computer itself.
 fn local(url: &str) -> bool { url.starts_with("http://127.0.0.1:") }
@@ -13,10 +13,28 @@ fn agent(url: &str, timeout: Option<u64>) -> Result<ureq::Agent> {
     Ok(builder.build())
 }
 
-/// A small file, such as the update feed.
+/// A file of a release in a private repository, for people whose GitHub program
+/// may read it. `target` is a path, or "-" for the output.
+fn private(url: &str, target: &std::ffi::OsStr) -> Option<Vec<u8>> {
+    let parts: Vec<_> = url.strip_prefix("https://github.com/")?.split('/').collect();
+    let (owner, repo, tag, file) = match parts[..] {
+        [owner, repo, "releases", "latest", "download", file] => (owner, repo, None, file),
+        [owner, repo, "releases", "download", tag, file] => (owner, repo, Some(tag), file),
+        _ => return None,
+    };
+    let done = Command::new("gh").args(["release", "download"]).args(tag).args(["--clobber", "--repo", &format!("{owner}/{repo}"), "--pattern", file, "--output"]).arg(target)
+        .env("GH_PROMPT_DISABLED", "1").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    done.status.success().then_some(done.stdout)
+}
+
+/// A small file, such as a release feed.
 pub fn small(url: &str) -> Result<String> {
     let mut body = String::new();
-    agent(url, Some(8))?.get(url).call()?.into_reader().take(1 << 16).read_to_string(&mut body)?;
+    let reply = match agent(url, Some(8))?.get(url).call() {
+        Err(error @ ureq::Error::Status(404, _)) => return match private(url, "-".as_ref()) { Some(text) => Ok(String::from_utf8(text)?), None => Err(error.into()) },
+        reply => reply?,
+    };
+    reply.into_reader().take(1 << 16).read_to_string(&mut body)?;
     Ok(body)
 }
 
@@ -36,6 +54,7 @@ pub fn download(url: &str, path: &Path, limit: u64, progress: &mut Progress) -> 
     loop {
         let have = size();
         let Err(error) = attempt(url, path, have, limit, progress) else { return Ok(()) };
+        if matches!(error.downcast_ref(), Some(ureq::Error::Status(404, _))) && private(url, path.as_os_str()).is_some() { return Ok(()); }
         // Give up only when repeated attempts bring nothing new.
         failures = if size() > have { 0 } else { failures + 1 };
         if failures >= 4 { return Err(format!("The download failed: {error}").into()); }

@@ -1,6 +1,6 @@
 [package]
 name = "amongusclip"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = false
 description = "Downloads Among Us and runs it with DroidBridge"
@@ -17,11 +17,6 @@ tar = { version = "0.4", default-features = false }
 ureq = "2"
 zip = { version = "=4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 zstd = "0.13"
-
-[build-dependencies]
-sha2 = "0.10"
-tar = { version = "0.4", default-features = false }
-zstd = { version = "0.13", features = ["zstdmt"] }
 
 [profile.release]
 strip = true
