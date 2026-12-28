@@ -2,7 +2,7 @@
 //! Signature index = argument category * 4 + return category.
 pub const MAX_CLASSES: usize = 32;
 pub const MAX_METHODS: usize = 128;
-pub const MAX_CALLS: usize = 256;
+pub const MAX_CALLS: usize = 1024;
 pub const MAX_PLAN_BYTES: usize = 32768;
 pub const APP_REF_VOID: usize = 43;
 pub const APP_REF_BOOL: usize = 44;
@@ -16,7 +16,7 @@ pub const SIGNATURES: [&[u8]; 43] = [
     b"(II)V\0", b"(JJ)V\0", b"(JJZ)V\0", b"(Ljava/lang/Object;)V\0", b"(Landroid/view/Surface;)I\0",
     b"([B)V\0", b"([I)V\0", b"()[B\0", b"()[I\0", b"([B)[B\0", b"([I)[I\0", b"(Landroid/content/res/AssetManager;)I\0", b"()Ljava/lang/String;\0", b"(Ljava/lang/String;)Ljava/lang/String;\0",
     b"(JJJLjava/lang/String;)V\0", b"(JJLjava/lang/String;)V\0", b"(ILjava/lang/String;Ljava/lang/String;J)V\0",
-    b"(Landroid/content/res/AssetManager;)V\0", b"(Landroid/view/Surface;)V\0",
+    b"(Landroid/content/Context;)V\0", b"(Landroid/view/Surface;)V\0",
     b"(ILandroid/view/Surface;)V\0", b"(ILandroid/view/Surface;)Z\0",
     b"(Ljava/lang/String;)Z\0",
     b"(IIII)V\0", b"(JJJJ)V\0",
@@ -222,7 +222,7 @@ impl Call {
             21 | APP_REF_VOID | APP_REF_BOOL => object && a == 0 && b == 0 && c == 0,
             22 | 36..=38 => self.kind == REF_SURFACE && self.owner == NO_OWNER && !self.alias
                 && self.utf16 == 0 && self.utf8 == 0 && (1..=i32::MAX as i64).contains(&a)
-                && (1..=128).contains(&b) && (1..=128).contains(&c),
+                && (1..=2048).contains(&b) && (1..=2048).contains(&c),
             23 | 24 | 27 | 28 => {
                 let (input, _) = array_signature(signature).unwrap_or((0, 0));
                 (nullable && a == 0 && b == 0 && c == 0) ||

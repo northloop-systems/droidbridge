@@ -15,6 +15,26 @@ public class View {
         context = owner;
     }
 
+    public android.content.res.Resources getResources() { return context.getResources(); }
+    private int systemUiVisibility;
+    public void setSystemUiVisibility(int flags) { systemUiVisibility = flags; }
+    public int getSystemUiVisibility() { return systemUiVisibility; }
+    private int background;
+    private boolean focused;
+    public boolean requestFocus() { return focused = focusable; }
+    public boolean hasFocus() { return focused; }
+    public boolean isFocused() { return focused; }
+    public void clearFocus() { focused = false; }
+    private boolean focusable, touchFocusable;
+    private CharSequence description;
+    public void setBackgroundColor(int color) { background = color; }
+    public void setFocusable(boolean value) { focusable = value; }
+    public void setFocusableInTouchMode(boolean value) { touchFocusable = value; if (value) focusable = true; }
+    public void setContentDescription(CharSequence value) { description = value; }
+    public CharSequence getContentDescription() { return description; }
+    private int id = -1;
+    public void setId(int value) { id = value; }
+    public int getId() { return id; }
     public Context getContext() { return context; }
 
     protected void onDraw(Canvas target) { }
@@ -38,14 +58,14 @@ public class View {
     }
 
     private static void checkParam(int value) {
-        if (value < ViewGroup.LayoutParams.WRAP_CONTENT || value > 128)
+        if (value < ViewGroup.LayoutParams.WRAP_CONTENT || value > android.content.res.Resources.DDB_MAX_DIMENSION)
             throw new IllegalArgumentException("layout bounds");
     }
 
     private static int resolved(int requested, int available) {
         checkParam(requested);
         int result = requested >= 0 ? requested : available;
-        if (result < 0 || result > 128) throw new IllegalArgumentException("layout bounds");
+        if (result < 0 || result > android.content.res.Resources.DDB_MAX_DIMENSION) throw new IllegalArgumentException("layout bounds");
         return result;
     }
 

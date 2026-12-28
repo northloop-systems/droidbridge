@@ -17,6 +17,20 @@ public abstract class ViewGroup extends View implements ViewParent {
     }
 
     public ViewGroup(Context owner) { super(owner); }
+    public void bringChildToFront(View child) {
+        Window.checkMutation();
+        if (children.remove(child)) children.add(child);
+    }
+    @Override public boolean requestFocus() {
+        if (super.requestFocus()) return true;
+        for (View child : children) if (child.requestFocus()) return true;
+        return false;
+    }
+    @Override public boolean hasFocus() {
+        if (super.hasFocus()) return true;
+        for (View child : children) if (child.hasFocus()) return true;
+        return false;
+    }
     public int getChildCount() { return children.size(); }
     public View getChildAt(int index) {
         return index < 0 || index >= children.size() ? null : children.get(index);

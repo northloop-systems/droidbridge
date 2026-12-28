@@ -19,7 +19,7 @@ fn lifecycle_padded_stride_and_posted_frame_isolation() {
     assert_eq!(offset_of!(ANativeWindowBuffer, reserved), 24);
     assert_eq!(size_of::<ARect>(), 16);
     assert!(ddb_window_create(0, 4).is_null());
-    assert!(ddb_window_create(129, 4).is_null());
+    assert!(ddb_window_create(2049, 4).is_null());
     let first = ddb_window_create(5, 3);
     assert!(!first.is_null());
     assert!(ddb_window_create(1, 1).is_null());

@@ -5,6 +5,14 @@ import android.os.Looper;
 import android.widget.FrameLayout;
 
 public final class Window {
+    private WindowManager.LayoutParams attributes = new WindowManager.LayoutParams();
+    public WindowManager.LayoutParams getAttributes() { return attributes; }
+    public void setAttributes(WindowManager.LayoutParams params) { attributes = params; }
+    public void setFlags(int flags, int mask) {
+        attributes.flags = (attributes.flags & ~mask) | (flags & mask);
+    }
+    public void addFlags(int flags) { attributes.flags |= flags; }
+    public void clearFlags(int flags) { attributes.flags &= ~flags; }
     private final ViewGroup decor;
     private final Display display;
     private final WindowManager manager;
@@ -42,7 +50,8 @@ public final class Window {
 
     public void ddbResize(int width, int height) {
         checkMutation();
-        if (width < 1 || height < 1 || width > 128 || height > 128)
+        int max = android.content.res.Resources.DDB_MAX_DIMENSION;
+        if (width < 1 || height < 1 || width > max || height > max)
             throw new IllegalArgumentException("display bounds");
         decor.preflight(width, height);
         decor.getContext().getResources().ddbResize(width, height);

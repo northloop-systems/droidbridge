@@ -179,7 +179,7 @@ pub extern "C" fn ddb_surface_persistent_begin(
     env: Handle, surface: Handle, generation: u32, width: i32, height: i32,
 ) -> i32 {
     if env.is_null() || surface.is_null() || generation == 0
-        || !(1..=128).contains(&width) || !(1..=128).contains(&height) { return -1; }
+        || !(1..=2048).contains(&width) || !(1..=2048).contains(&height) { return -1; }
     scoped(|s| {
         if s.window != 0 {
             if !s.persistent || s.env != 0 || s.generation != generation

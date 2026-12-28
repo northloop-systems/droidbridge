@@ -41,7 +41,9 @@ unsafe extern "system" fn suspended_width(_: *mut Env, _: Handle) -> i32 {
     let active=token(&WINDOW);
     if ddb_egl_wire(1,0,0,0,0)!=0 || !eglGetDisplay(ptr::null_mut()).is_null() { return -100; }
     if !active.is_null() && eglSwapBuffers(token(&DISPLAY),token(&SURFACE))!=0 { return -101; }
-    ANativeWindow_getWidth(if active.is_null(){token(&RETIRED_WINDOW)}else{active})
+    // The size alone stays readable while a reference is held.
+    if !active.is_null() && ANativeWindow_getWidth(active)<=0 { return -102; }
+    ANativeWindow_getFormat(if active.is_null(){token(&RETIRED_WINDOW)}else{active})
 }
 unsafe fn dimensions(window: Handle) -> i32 {
     let w=ANativeWindow_getWidth(window); let h=ANativeWindow_getHeight(window);
@@ -56,7 +58,7 @@ unsafe extern "C" fn foreign_check(data: Handle)->Handle {
     if !foreign.is_null() {
         ANativeWindow_release(foreign);
         state.result=-21;
-    } else if ANativeWindow_getWidth(state.window)!=-22 || ddb_egl_wire(1,0,0,0,0)!=0 {
+    } else if ANativeWindow_getFormat(state.window)!=-22 || ddb_egl_wire(1,0,0,0,0)!=0 {
         state.result=-22;
     } else { state.result=0; }
     ptr::null_mut()

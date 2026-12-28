@@ -4,3 +4,4 @@
 *.apks
 *.xapk
 *.obb
+__pycache__/

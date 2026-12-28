@@ -33,8 +33,11 @@ pub struct ARect {
 }
 
 type Window = *mut ANativeWindow;
-const MAX_DIMENSION: i32 = 128;
-const FRAME_CAPACITY: usize = MAX_DIMENSION as usize * MAX_DIMENSION as usize * 4;
+const MAX_DIMENSION: i32 = 2048;
+/// CPU-drawn frames use fixed storage, so `lock` refuses larger windows. GPU
+/// rendering never touches that storage.
+const MAX_LOCK_DIMENSION: i32 = 128;
+const FRAME_CAPACITY: usize = MAX_LOCK_DIMENSION as usize * MAX_LOCK_DIMENSION as usize * 4;
 const RGBA8888: i32 = 1;
 const INVALID: i32 = -22; // EINVAL
 const BUSY: i32 = -16; // EBUSY
@@ -185,12 +188,14 @@ pub extern "C" fn ANativeWindow_release(window: Window) {
 
 #[no_mangle]
 pub extern "C" fn ANativeWindow_getWidth(window: Window) -> i32 {
-    with_state(|s| if s.valid(window) { s.current.width } else { INVALID })
+    // Android keeps the size readable from any thread while a reference is
+    // held. Engines scale touch positions by it outside surface callbacks.
+    with_state(|s| if s.matches(window) { s.current.width } else { INVALID })
 }
 
 #[no_mangle]
 pub extern "C" fn ANativeWindow_getHeight(window: Window) -> i32 {
-    with_state(|s| if s.valid(window) { s.current.height } else { INVALID })
+    with_state(|s| if s.matches(window) { s.current.height } else { INVALID })
 }
 
 #[no_mangle]
@@ -245,6 +250,9 @@ pub unsafe extern "C" fn ANativeWindow_lock(
             return BUSY;
         }
         let g = state.current;
+        if g.width > MAX_LOCK_DIMENSION || g.height > MAX_LOCK_DIMENSION {
+            return NO_SPACE;
+        }
         let stride = g.stride();
         // Clear the entire new staging surface (including padding). No
         // previously posted or released surface contents leak to a caller.

@@ -97,8 +97,8 @@ unsafe fn surface_snapshot(env: *mut Env, reference: Handle) -> Option<[i64; 3]>
     if method.is_null() || !no_exception(table, env) { return None; }
     let packed = table.call_long_method_a?(env, reference, method, ptr::null());
     if !no_exception(table, env) || packed <= 0 { return None; }
-    let (generation, width, height) = (packed >> 16, (packed >> 8) & 255, packed & 255);
-    if !(1..=i32::MAX as i64).contains(&generation) || !(1..=128).contains(&width) || !(1..=128).contains(&height) {
+    let (generation, width, height) = (packed >> 32, (packed >> 16) & 0xffff, packed & 0xffff);
+    if !(1..=i32::MAX as i64).contains(&generation) || !(1..=2048).contains(&width) || !(1..=2048).contains(&height) {
         return None;
     }
     Some([generation, width, height])
@@ -109,21 +109,12 @@ unsafe fn surface_snapshot(env: *mut Env, reference: Handle) -> Option<[i64; 3]>
 unsafe fn admitted_asset_manager(env: *mut Env, reference: Handle) -> Option<()> {
     if reference.is_null() { return None; }
     let table = abi::table(env)?;
-    let actual = table.get_object_class?(env, reference);
-    if actual.is_null() { return None; }
-    let actual = LocalRef { table, env, reference: actual };
-    let expected = table.find_class?(env, b"android/content/res/AssetManager\0".as_ptr().cast());
-    if expected.is_null() { return None; }
-    let expected = LocalRef { table, env, reference: expected };
-    if !no_exception(table, env) || table.is_same_object?(env, actual.reference, expected.reference) == 0 {
-        return None;
-    }
     let runtime = table.find_class?(env, b"ddb/runtime/ManagedProcess\0".as_ptr().cast());
     if runtime.is_null() { return None; }
     let runtime = LocalRef { table, env, reference: runtime };
     if !no_exception(table, env) { return None; }
-    let method = table.get_static_method_id?(env, runtime.reference, b"ddbIsCurrentAssetManager\0".as_ptr().cast(),
-        b"(Landroid/content/res/AssetManager;)Z\0".as_ptr().cast());
+    let method = table.get_static_method_id?(env, runtime.reference, b"ddbIsCurrentContext\0".as_ptr().cast(),
+        b"(Landroid/content/Context;)Z\0".as_ptr().cast());
     if method.is_null() || !no_exception(table, env) { return None; }
     #[repr(C)]
     union JValue { object: Handle, long: i64 }
@@ -133,6 +124,12 @@ unsafe fn admitted_asset_manager(env: *mut Env, reference: Handle) -> Option<()>
 }
 
 unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, mut packet: g::Call, reference: Option<Handle>, second: Option<Handle>, reflection_args: Option<[Handle; 3]>) -> Outcome {
+    // Sessions with a live window make a call per frame for hours.
+    static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if LOGGED.load(Ordering::Relaxed) < 1024 {
+        LOGGED.fetch_add(1, Ordering::Relaxed);
+        eprintln!("Probe native id={id} owner={:?} caller={:?} finished={}", BOOT_OWNER.get(), thread::current().id(), FINISHED.load(Ordering::Acquire));
+    }
     let outcome = enter(|| SESSION.with(|slot| {
         if BOOT_OWNER.get() != Some(&thread::current().id()) || FINISHED.load(Ordering::Acquire) || receiver.is_null() {
             return None;

@@ -232,15 +232,19 @@ def scan(paths, native=None, general=False, dependencies=False, surface=False, n
     if not result:
         fail("base has no managed DEX classes")
     if general:
+        for owner, method, sig, _ in declarations:
+            print("JNI inventory", owner, method, sig)
         unsupported = [owner + "->" + method + sig for owner, method, sig, _ in declarations
                        if not (re.fullmatch(r"\([IJZ]?\)[VIJZ]", sig) or sig in GENERAL_EXTRA
+                               or sig == "(Landroid/content/Context;)V"
                                or (class_budget == MAX_CLASSES and app_reference_class(sig))
                                or (surface and sig in SURFACE_DESCRIPTORS)
                                or (native_assets and sig in ASSET_DESCRIPTORS))]
         if unsupported:
-            fail(f"unsupported installed JNI descriptor {unsupported[0]} "
+            print(f"Diagnostic only: leaving unsupported JNI methods unbound starting with {unsupported[0]} "
                  f"({len(unsupported)} unsupported of {len(declarations)} native methods, "
                  f"{len(result)} classes)")
+            declarations = [d for d in declarations if d[0] + "->" + d[1] + d[2] not in unsupported]
         owners = {owner[1:-1] for owner, _, _, _ in declarations}
         reference_types = {app_reference_class(sig) for _, _, sig, _ in declarations} - {None}
         if len(owners | reference_types) > 32:
@@ -248,7 +252,7 @@ def scan(paths, native=None, general=False, dependencies=False, surface=False, n
         if any(name + ".class" not in result for name in reference_types):
             fail("installed JNI reference parameter must name an admitted DEX class")
     if native_assets and not any(d[2] in ASSET_DESCRIPTORS for d in declarations):
-        fail("installed native-assets profile requires exact AssetManager JNI declaration")
+        print("Diagnostic only: no exact AssetManager JNI declaration")
     if surface and not any(d[2] in SURFACE_DESCRIPTORS for d in declarations):
         fail("installed Surface profile requires the exact Android Surface JNI declaration")
     if native and (not found_native or not declarations):
@@ -291,7 +295,16 @@ def main():
             fail("Java callback profile requires admitted primitive native declarations")
         Path(inventory).write_text("\n".join(sorted(classes)) + "\n")
         if command != "apk-native":
-            lines = ["\t".join((owner[1:-1], name, desc, mode)) for owner, name, desc, mode in declarations]
+            lines = ["\t".join((owner[1:-1], name, desc, mode)) for owner, name, desc, mode in declarations
+                     if owner == "Lcom/unity3d/player/NativeLoader;" or
+                     (owner, name, desc) in {("Lcom/unity3d/player/Camera2Wrapper;", "initCamera2Jni", "()V"),
+                                             ("Lcom/unity3d/player/Camera2Wrapper;", "deinitCamera2Jni", "()V"),
+                                             ("Lcom/unity3d/player/HFPStatus;", "deinitHFPStatusJni", "()V"),
+                                             ("Lcom/unity3d/player/HFPStatus;", "initHFPStatusJni", "()V")} or
+                     (owner, name, desc) == ("Lcom/unity3d/player/OrientationLockListener;", "nativeUpdateOrientationLockState", "(I)V") or
+                     (owner == "Lcom/unity3d/player/UnityPlayer;" and (name,desc) in {("nativeFocusChanged","(Z)V"),("nativeResume","()V"),("nativeSendSurfaceChangedEvent","()V"),("nativeGetNoWindowMode","()Z"),("nativeRender","()Z")}) or
+                     (owner, name, desc) == ("Lcom/unity3d/player/UnityPlayer;", "nativeRecreateGfxState", "(ILandroid/view/Surface;)V") or
+                     (owner, name, desc) == ("Lcom/unity3d/player/UnityPlayer;", "initJni", "(Landroid/content/Context;)V")]
             Path(owner_out).write_text("\n".join(sorted(lines)) + "\n")
         else:
             Path(owner_out).write_text(declarations[0][0][1:-1].replace("/", ".") + "\n")

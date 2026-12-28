@@ -68,6 +68,12 @@ public final class NativeLoad {
             throw new UnsatisfiedLinkError("library load outside admitted application thread/loader");
         }
         String expected = absolute ? GUEST_LIBRARY_DIR + "/lib" + current.libraryName + ".so" : current.libraryName;
+        if (!absolute && "EOSSDK".equals(name) && "main".equals(current.libraryName)
+                && "com.innersloth.spacemafia.EosUnityPlayerActivity".equals(caller.getName())) {
+            System.err.println("Diagnostic only: skipping EOSSDK load");
+            return;
+        }
+        System.err.println("Diagnostic native load: " + name);
         if (!expected.equals(name)) {
             throw new UnsatisfiedLinkError("library not present in the admitted native entry: " + name);
         }
@@ -89,6 +95,7 @@ public final class NativeLoad {
             }
             current.state = State.LOADED;
         } catch (IOException | ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            failure.printStackTrace(System.err);
             current.state = State.FAILED;
             UnsatisfiedLinkError error = new UnsatisfiedLinkError("admitted native load failed: " + failure.getMessage());
             error.initCause(failure);

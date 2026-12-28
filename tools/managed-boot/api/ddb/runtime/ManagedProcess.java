@@ -27,6 +27,13 @@ import java.util.Objects;
 /** Owns one admitted package's main thread, asset lifetime and startup transactions. */
 final class ManagedProcess {
     private static final ThreadLocal<AssetManager> CURRENT_ASSETS = new ThreadLocal<>();
+    private static final ThreadLocal<ProcessContext> CURRENT_CONTEXT = new ThreadLocal<>();
+    static boolean ddbIsCurrentContext(Context candidate) {
+        ProcessContext current = CURRENT_CONTEXT.get();
+        return current != null && current.assets == CURRENT_ASSETS.get()
+                && current.assets.ddbIsOpen() && candidate != null
+                && candidate == current.activity;
+    }
 
     // JNI calls this exact trusted type on the managed owner thread. Same
     // Java class or a caller-supplied AssetBackend alone is not admission.
@@ -63,7 +70,12 @@ final class ManagedProcess {
                     // Looper; callbacks queued before Activity delivery run
                     // before the Activity's first lifecycle transaction.
                     enqueue(queue, () -> {
-                        result.frame = Objects.requireNonNull(entry.run(activity), "activity result");
+                        try {
+                            result.frame = Objects.requireNonNull(entry.run(activity), "activity result");
+                        } finally {
+                            ProcessContext context = CURRENT_CONTEXT.get();
+                            if (context != null) context.activity = null;
+                        }
                         enqueue(queue, () -> {
                             result.completed = true;
                             main.quit();
@@ -75,6 +87,7 @@ final class ManagedProcess {
                 throw (ReflectiveOperationException) failure.getCause();
             } finally {
                 CURRENT_ASSETS.remove();
+                CURRENT_CONTEXT.remove();
                 main.quit();
             }
             if (!result.completed) throw new IllegalStateException("managed Activity did not finish");
@@ -100,6 +113,7 @@ final class ManagedProcess {
         Objects.requireNonNull(profile);
         Objects.requireNonNull(loader);
         ProcessContext context = new ProcessContext(profile, loader, Objects.requireNonNull(assets), storage);
+        CURRENT_CONTEXT.set(context);
         AppComponentFactory factory = AppComponentFactory.ddbInstantiate(loader, profile.factoryName, AppComponentFactory.class);
         ClassLoader selected = factory.instantiateClassLoader(loader, context.getApplicationInfo());
         if (selected != loader) throw new UnsupportedOperationException("alternate Android app classloader");
@@ -126,6 +140,7 @@ final class ManagedProcess {
         Activity activity = factory.instantiateActivity(loader, profile.activityName, intent);
         if (activity == null) throw new IllegalStateException("activity factory returned no Activity");
         activity.ddbAttach(context, application, intent);
+        context.activity = activity;
         return activity;
     }
 
@@ -137,6 +152,7 @@ final class ManagedProcess {
         final LocalPackageManager packages;
         final Map<String, ContentProvider> liveProviders = new LinkedHashMap<>();
         Application application;
+        Activity activity;
 
         ProcessContext(StartupProfile profile, ClassLoader loader, AssetManager assets, AppStorage storage) {
             this.storage = storage;

@@ -4,6 +4,16 @@ import android.content.res.Resources;
 import android.util.DisplayMetrics;
 
 public final class Display {
+    public static final class Mode {
+        private final int width, height;
+        Mode(int width, int height) { this.width = width; this.height = height; }
+        public int getPhysicalWidth() { return width; }
+        public int getPhysicalHeight() { return height; }
+        public int getModeId() { return 1; }
+        public float getRefreshRate() { return 60f; }
+    }
+    public Mode getMode() { return new Mode(getWidth(), getHeight()); }
+    public Mode[] getSupportedModes() { return new Mode[] { getMode() }; }
     private final Resources resources;
 
     Display(Resources resources) { this.resources = resources; }

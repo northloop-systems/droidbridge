@@ -69,13 +69,17 @@ unshare -Urn -- "$lld" "${shared[@]}" --soname libEGL.so -o "$out/libEGL.so" \
     "$scratch/egl.o" "$out/libandroid.so" "$bionic/lib64/bionic/libc.so"
 unshare -Urn -- "$lld" "${shared[@]}" --soname libGLESv3.so -o "$out/libGLESv3.so" \
     "$scratch/gles.o" "$out/libEGL.so" "$bionic/lib64/bionic/libc.so"
+# Unity and other native engines dlopen the Android GLESv2 soname rather than
+# linking libGLESv3 directly. Ship the same guest shim under both names.
+unshare -Urn -- "$lld" "${shared[@]}" --soname libGLESv2.so -o "$out/libGLESv2.so" \
+    "$scratch/gles.o" "$out/libEGL.so" "$bionic/lib64/bionic/libc.so"
 unshare -Urn -- "$rustc" --edition=2021 -D warnings -C panic=abort "$gles/src/host.rs" -o "$out/host-egl"
-for module in liblog.so libandroid.so libEGL.so libGLESv3.so; do
+for module in liblog.so libandroid.so libEGL.so libGLESv2.so libGLESv3.so; do
     readelf -h "$out/$module" | grep -E 'Machine:.*AArch64' >/dev/null
     readelf -d "$out/$module" | grep -F "Library soname: [$module]" >/dev/null
 done
-(cd "$out"; sha256sum -- libandroid.so liblog.so libEGL.so libGLESv3.so host-egl > ndk-surface-v1.sha256)
-chmod 400 "$out/"{libandroid.so,liblog.so,libEGL.so,libGLESv3.so,ndk-surface-v1.sha256}
+(cd "$out"; sha256sum -- libandroid.so liblog.so libEGL.so libGLESv2.so libGLESv3.so host-egl > ndk-surface-v1.sha256)
+chmod 400 "$out/"{libandroid.so,liblog.so,libEGL.so,libGLESv2.so,libGLESv3.so,ndk-surface-v1.sha256}
 chmod 500 "$out/host-egl"
 if [[ $# == 5 ]]; then
     unshare -Urn -- "$rustc" "${guest[@]}" --cfg installed_audio --cfg installed_combined \
@@ -86,8 +90,8 @@ if [[ $# == 5 ]]; then
     readelf -d "$out/libOpenSLES.so" | grep -F 'Library soname: [libOpenSLES.so]' >/dev/null
     unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_media_format "$repo/compat/media-format/src/lib.rs" -o "$scratch/media.o"
     unshare -Urn -- "$lld" "${shared[@]}" --soname libmediandk.so -o "$out/libmediandk.so" "$scratch/media.o" "$bionic/lib64/bionic/libc.so"
-    (cd "$out"; sha256sum -- libandroid.so liblog.so libEGL.so libGLESv3.so host-egl libOpenSLES.so libmediandk.so > ndk-combined-v1.sha256)
-    chmod 400 "$out/"{libOpenSLES.so,libmediandk.so,ndk-combined-v1.sha256}
+    (cd "$out"; sha256sum -- libandroid.so liblog.so libEGL.so libGLESv2.so libGLESv3.so host-egl libOpenSLES.so libmediandk.so > ndk-combined-v1.sha256)
+    chmod 400 "$out/"{libGLESv2.so,libOpenSLES.so,libmediandk.so,ndk-combined-v1.sha256}
     rm -- "$out/ndk-surface-v1.sha256"
     echo 'DDB installed combined registry built: native assets, dedicated Surface and OpenSL transports'
 else

@@ -58,8 +58,12 @@ impl SecondInput {
 
 fn diagnostic(message: &[u8]) { unsafe { write(2, message.as_ptr(), message.len()); } }
 
+/// Long strings are usually saved data or access tokens, so keep them private.
+unsafe fn log_text(text: *const c_char) {
+    if !text.is_null() && (0..=100).any(|i| *text.add(i) == 0) { super::diag_text(text); }
+}
 fn available(state: &State) -> bool {
-    state.active_method.is_some_and(|id| matches!(state.plan.methods[id].signature, 30 | 31))
+    state.active_method.is_some_and(|id| matches!(state.plan.methods[id].signature, 30 | 31 | 35))
         && !state.strings.allocated && !state.failed
 }
 
@@ -75,6 +79,13 @@ unsafe fn commit(state: &mut State, kind: usize, units: usize, bytes: usize) -> 
 
 pub(super) unsafe extern "system" fn new_string(env: *mut Env, units: *const u16, length: i32) -> Handle {
     let Some(state) = owner_state(env) else { return ptr::null_mut(); };
+    if state.ready && !available(state) && (0..super::pool::LONGEST as i32 / 3).contains(&length) && (length == 0 || !units.is_null()) {
+        let chars = if length == 0 { &[] } else { core::slice::from_raw_parts(units, length as usize) };
+        if let Some(h) = super::pool::intern_units(chars) {
+            log_text(h.cast());
+            return h;
+        }
+    }
     if !available(state) || !(0..=g::MAX_UTF16 as i32).contains(&length) || (length != 0 && units.is_null()) {
         diagnostic(b"DDB JNI NewString refused: bounds or lifetime\n");
         state.failed = true; return ptr::null_mut();
@@ -89,7 +100,14 @@ pub(super) unsafe extern "system" fn new_string(env: *mut Env, units: *const u16
 }
 
 pub(super) unsafe extern "system" fn new_string_utf(env: *mut Env, bytes: *const c_char) -> Handle {
+    log_text(bytes);
+    for &v in super::DIAG_LITERALS {
+        if !bytes.is_null() && super::equals(bytes, v) { return v.as_ptr() as Handle; }
+    }
     let Some(state) = owner_state(env) else { return ptr::null_mut(); };
+    if state.ready && !available(state) {
+        if let Some(h) = super::intern_ascii(bytes) { return h; }
+    }
     let receipt = (|| {
         if !available(state) || bytes.is_null() { return None; }
         let mut len = 0;

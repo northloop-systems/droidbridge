@@ -76,12 +76,12 @@ if [[ ${1:-} == --ndk-scalar-v1 || ${1:-} == --ndk-surface-v1 || ${1:-} == --ndk
     registry_names=(libandroid.so liblog.so)
     if [[ $profile == --ndk-surface-v1 ]]; then
         registry_surface=true
-        registry_names+=(libEGL.so libGLESv3.so host-egl)
+        registry_names+=(libEGL.so libGLESv2.so libGLESv3.so host-egl)
     elif [[ $profile == --ndk-combined-v1 ]]; then
         registry_combined=true
         registry_surface=true
         registry_audio=true
-        registry_names+=(libEGL.so libGLESv3.so host-egl libOpenSLES.so)
+        registry_names+=(libEGL.so libGLESv2.so libGLESv3.so host-egl libOpenSLES.so)
         if [[ -f "$ndk_dir/libmediandk.so" ]]; then registry_names+=(libmediandk.so); fi
     elif [[ $profile == --ndk-audio-v1 ]]; then
         registry_audio=true
@@ -271,8 +271,18 @@ PY
 # The broker independently checks exact selected signed members' identity before executing Activity.
 # Runtime binaries are trusted DDB tools, separately built; module bytes must
 # come exclusively from the explicitly selected signed package snapshot.
-jvm_args=("$bridge/jvm-child.sh" "$java_home" "$stage/boot-in" "$stage/boot-out"
-    -Xverify:all -Dddb.dataRoot=/out/data -cp /input/compat.jar ddb.runtime.InstalledLauncher "$pkg")
+run_mode=()
+if [[ $asset_budget != 0 ]]; then run_mode=(--package-run); fi
+# DDB_DISPLAY=WIDTHxHEIGHT sets the display size. DDB_LIVE names the directory
+# with the viewer's pipes and removes the frame and time limits.
+display_args=()
+if [[ -n ${DDB_DISPLAY:-} ]]; then
+    [[ $DDB_DISPLAY =~ ^[1-9][0-9]{0,3}x[1-9][0-9]{0,3}$ ]] || { echo "Invalid DDB_DISPLAY" >&2; exit 1; }
+    display_args+=("-Dddb.display=$DDB_DISPLAY")
+fi
+if [[ -n ${DDB_LIVE:-} ]]; then display_args+=(-Dddb.live=true); fi
+jvm_args=("$bridge/jvm-child.sh" "${run_mode[@]}" "$java_home" "$stage/boot-in" "$stage/boot-out"
+    -Xverify:all -Dddb.dataRoot=/out/data "${display_args[@]}" -cp /input/compat.jar ddb.runtime.InstalledLauncher "$pkg")
 if [[ $native == true ]]; then
     mkdir -m 700 "$stage/guest-in"
     host_java -cp "$stage/broker:$sdk/lib/apksigner.jar" StageInstalledNative "${ndk_args[@]}" "${dynamic_modules[@]}" \
@@ -292,6 +302,28 @@ if [[ $native == true ]]; then
         cp -- "$ndk_dir/$dependency" "$stage/guest-in/$dependency"
         pin "$stage/guest-in/$dependency" "$digest"
     done < <(sed -n 's/^DDB runtime dependency: //p' "$stage/native-admission.txt")
+    if [[ $surface == true ]]; then
+        # Engines such as Unity dlopen GLESv2 instead of linking it directly,
+        # so it is not present in DT_NEEDED admission. Stage the exact
+        # registry-verified shim where the guest linker searches /fixture.
+        digest=$(awk -v dep=libGLESv2.so '$2 == dep && NF == 2 {print $1}' "$registry_manifest")
+        [[ "$digest" =~ ^[a-f0-9]{64}$ && ! -e "$stage/guest-in/libGLESv2.so" && ! -L "$stage/guest-in/libGLESv2.so" ]]
+        cp -- "$ndk_dir/libGLESv2.so" "$stage/guest-in/libGLESv2.so"
+        pin "$stage/guest-in/libGLESv2.so" "$digest"
+    fi
+    # Unity opens the base APK directly by its conventional path for asset
+    # metadata; expose the already-verified snapshot read-only in the sandbox.
+    ln -- "$base" "$stage/guest-in/base.apk"
+    if [[ $asset_budget != 0 && $pkg == com.innersloth.spacemafia ]]; then
+        index=0
+        for apk in "$@"; do
+            case ${apk##*/} in
+                split_config.arm64_v8a.apk|split_UnityDataAssetPack.apk)
+                    ln -- "${paths[index]}" "$stage/guest-in/${apk##*/}" ;;
+            esac
+            index=$((index + 1))
+        done
+    fi
     if [[ ${#dynamic_modules[@]} -gt 0 ]]; then
         # Keep the signed basename for later DT_NEEDED and dlopen lookups.
         if [[ "$entry" != libddb_admitted_module.so ]]; then

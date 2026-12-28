@@ -36,8 +36,47 @@ public class Handler {
 
     public void handleMessage(Message message) { }
 
+    private static final java.util.concurrent.ArrayBlockingQueue<java.util.concurrent.FutureTask<Void>> surfaceCalls =
+            new java.util.concurrent.ArrayBlockingQueue<>(1);
+    /** A viewer window is attached, so the session has no frame limit. */
+    private static final boolean LIVE = Boolean.getBoolean("ddb.live");
+    private static int logged;
+    public static void probeSurface() {
+        if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException();
+        try {
+            java.util.concurrent.FutureTask<Void> task = surfaceCalls.poll(2, java.util.concurrent.TimeUnit.SECONDS);
+            if (task == null) throw new IllegalStateException("No surface task");
+            System.err.println("Probe: dispatching surface on owner");
+            task.run();
+            task.get();
+            System.err.println("Probe: surface task returned");
+            long next = System.nanoTime();
+            for (int i=0; LIVE || i<900; i++) {
+                if (LIVE) {
+                    // Pace frames at 60 Hz without catching up after a stall.
+                    long now = System.nanoTime();
+                    if (next > now) java.util.concurrent.locks.LockSupport.parkNanos(next - now);
+                    next = Math.max(next, now) + 16_666_667L;
+                } else if (i >= 10) Thread.sleep(20);
+                task = surfaceCalls.poll(LIVE ? 30_000 : 500, java.util.concurrent.TimeUnit.MILLISECONDS);
+                if (task == null) break;
+                task.run();
+                task.get();
+                if (!LIVE || i < 100) System.err.println("Probe: Unity task returned " + i);
+            }
+        } catch (Exception e) { throw new IllegalStateException(e); }
+    }
     public void dispatchMessage(Message message) {
         Runnable action = message.getCallback();
+        if (Thread.currentThread().getName().equals("UnityMain")
+                && Looper.myLooper() != Looper.getMainLooper()) {
+            if (!LIVE || logged++ < 100) System.err.println("Probe: UnityMain " + getMessageName(message) + " " + message.obj);
+            java.util.concurrent.FutureTask<Void> task = new java.util.concurrent.FutureTask<>(() -> dispatchMessage(message), null);
+            surfaceCalls.add(task);
+            try { task.get(60, java.util.concurrent.TimeUnit.SECONDS); }
+            catch (Exception e) { throw new IllegalStateException(e); }
+            return;
+        }
         if (action != null) action.run();
         else if (callback == null || !callback.handleMessage(message)) handleMessage(message);
     }

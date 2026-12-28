@@ -203,6 +203,10 @@ final class StartupProfile {
                 unavailableLiteralLabel = true;
             }
         }
+        if ("com.innersloth.spacemafia.EosUnityPlayerActivity".equals(launcher)) {
+            System.err.println("Diagnostic engine-only launch using UnityPlayerActivity");
+            launcher = "com.unity3d.player.UnityPlayerActivity";
+        }
         return new StartupProfile(packageName, appName, factory, launcher, minSdk, targetSdk, metadata(app, values), launchMetadata,
                 providers, strings, packageResources, (long) major << 32 | versionCode, versionName, labelRes, literalLabel,
                 unavailableLiteralLabel);
@@ -271,8 +275,12 @@ final class StartupProfile {
             else if (val.startsWith("\"")) value = requiredQuoted(val);
             else if ("true".equals(val) || "false".equals(val)) value = Boolean.valueOf(val);
             else value = optionalInt(val, 0);
+            if ("unity.splash-enable".equals(key)) value = Boolean.FALSE;
             if (value instanceof Integer) result.putInt(key, (Integer) value);
             else if (value instanceof Boolean) result.putBoolean(key, (Boolean) value);
+            else if (key.equals("androidx.work.WorkManagerInitializer") && "androidx.startup".equals(value)) continue;
+            else if (key.equals("androidx.emoji2.text.EmojiCompatInitializer") && "androidx.startup".equals(value)) continue;
+            else if (key.equals("androidx.profileinstaller.ProfileInstallerInitializer") && "androidx.startup".equals(value)) continue;
             else if (value instanceof String) result.putString(key, (String) value);
             else throw reject("manifest metadata references unsupported resource");
         }

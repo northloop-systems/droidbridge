@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.res.Resources;
 
 public abstract class PackageManager {
+    public boolean hasSystemFeature(String name) { return false; }
     public static final int GET_META_DATA = 128;
 
     public abstract PackageInfo getPackageInfo(String packageName, int flags) throws NameNotFoundException;

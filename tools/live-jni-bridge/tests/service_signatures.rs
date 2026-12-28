@@ -86,7 +86,7 @@ fn surface_argument_is_not_geometry_and_cannot_escape_descriptor() {
     assert!(packet("7 40 30 4 32 0 0 0 -2147483649").is_none());
     assert!(packet("7 40 30 4 32 0 0 0 0 0").is_none());
     assert!(!packet("0 40 30 4 32 0 0 0 7").unwrap().valid(38, 1));
-    assert!(!packet("7 129 30 4 32 0 0 0 7").unwrap().valid(37, 1));
+    assert!(!packet("7 2049 304 32 0 0 0 7").unwrap().valid(37, 1));
     assert!(!packet("7 40 30 1 32 0 0 0 7").unwrap().valid(37, 1));
     assert!(!packet("7 40 30 4 32 1 0 0 7").unwrap().valid(38, 1));
 }

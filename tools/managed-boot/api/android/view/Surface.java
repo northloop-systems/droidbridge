@@ -18,9 +18,10 @@ public final class Surface {
     }
 
     private static long packed(int id, int width, int height) {
-        if (id < 1 || width < 1 || width > 128 || height < 1 || height > 128)
+        int max = android.content.res.Resources.DDB_MAX_DIMENSION;
+        if (id < 1 || width < 1 || width > max || height < 1 || height > max)
             throw new IllegalArgumentException("surface geometry bounds");
-        return ((long) id << 16) | ((long) width << 8) | height;
+        return ((long) id << 32) | ((long) width << 16) | height;
     }
 
     static synchronized Surface acquire(int width, int height) {

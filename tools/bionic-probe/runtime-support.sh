@@ -24,6 +24,7 @@ link_bionic_fixture() {
 sandboxed_bionic() {
     local fixture="$1" executable="$2" root="$3"
     local -a math_mount=()
+    local -a apk_mount=()
     local library_path=/apex/com.android.runtime/lib64/bionic
     if [[ $executable == bionic_jni_harness && -f "$fixture/.ddb-dynamic-search" ]]; then
         library_path+=:/fixture
@@ -31,11 +32,27 @@ sandboxed_bionic() {
     if [[ -f "$root/lib64/bionic/libm.so" ]]; then
         math_mount=(--ro-bind "$root/lib64/bionic/libm.so" /apex/com.android.runtime/lib64/bionic/libm.so)
     fi
+    if [[ -f "$fixture/base.apk" && ! -L "$fixture/base.apk" ]]; then
+        apk_mount=(--ro-bind "$fixture/base.apk" /base.apk)
+    fi
     case "$executable" in bionic_jni_harness|bionic_services_harness) ;; *) return 1 ;; esac
-    # Android Scudo reserves 8.25 GiB of virtual address space at startup. Keep a
-    # separate 256 MiB data limit, CPU/wall bounds, and no core or network access.
-    unshare -Urn -- timeout --kill-after=2s 15s \
-        prlimit --as=10737418240 --data=268435456 --cpu=10 --nofile=128 --core=0 -- \
+    # Android Scudo reserves 8.25 GiB of virtual address space at startup. Unity's
+    # dynamic heap needs more than 256 MiB of data, so keep a separate 768 MiB data
+    # limit, CPU/wall bounds, and no core or network access.
+    # A full signed package loads whole scenes. Unity commits its heap in 16 MiB
+    # blocks and crashes when one is refused, so packages get larger bounds.
+    local data=805306368 cpu=35 wall=50s space=17179869184
+    if (( ${#apk_mount[@]} )); then data=2147483648 cpu=240 wall=240s; fi
+    # A live session shares only its command and input pipes, and ends when the
+    # viewer closes them. DDB_HOME keeps the app's data between sessions.
+    local -a live_mount=() home_mount=(--size 16777216 --tmpfs /tmp)
+    if (( ${#apk_mount[@]} )) && [[ -n ${DDB_LIVE:-} ]]; then
+        data=4294967296 cpu=unlimited wall=0 space=68719476736
+        live_mount=(--ro-bind "$DDB_LIVE" /ddb-live)
+        if [[ -n ${DDB_HOME:-} ]]; then home_mount=(--bind "$DDB_HOME" /tmp); fi
+    fi
+    unshare -Urn -- timeout --kill-after=2s "$wall" \
+        prlimit --as="$space" --data="$data" --cpu="$cpu" --nofile=128 --core=0 -- \
         bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --new-session \
         --die-with-parent --clearenv --setenv HOME /tmp --setenv LANG C \
         --setenv ANDROID_ROOT /system --setenv ANDROID_DATA /data \
@@ -46,7 +63,7 @@ sandboxed_bionic() {
         --ro-bind "$root/lib64/bionic/libdl.so" /apex/com.android.runtime/lib64/bionic/libdl.so \
         "${math_mount[@]}" \
         --symlink /apex/com.android.runtime/bin/linker64 /system/bin/linker64 \
-        --ro-bind "$fixture" /fixture --dir /data --proc /proc --dev /dev \
-        --size 16777216 --tmpfs /tmp --chdir /fixture \
+        --ro-bind "$fixture" /fixture "${apk_mount[@]}" "${live_mount[@]}" --dir /data --proc /proc --dev /dev \
+        "${home_mount[@]}" --chdir /fixture \
         /qemu-aarch64 -L / -s 1048576 "/fixture/$executable"
 }

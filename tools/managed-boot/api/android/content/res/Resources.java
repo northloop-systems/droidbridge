@@ -7,10 +7,25 @@ import java.util.Objects;
 
 /** Immutable snapshot of admitted scalar resources for the package's default configuration. */
 public class Resources {
+    public static final class Theme {
+        public TypedArray obtainStyledAttributes(int[] ids) { return new TypedArray(); }
+    }
+    /** Largest display edge the window, Surface and native window accept. */
+    public static final int DDB_MAX_DIMENSION = 2048;
     private int width = 32, height = 24;
 
-    public void ddbResize(int w, int h) {
-        if (w < 1 || h < 1 || w > 128 || h > 128) throw new IllegalArgumentException("display bounds");
+    {
+        // The launcher picks the display size as WIDTHxHEIGHT.
+        String size = System.getProperty("ddb.display");
+        if (size != null) {
+            String[] edges = size.split("x", -1);
+            if (edges.length != 2) throw new IllegalArgumentException("display size");
+            ddbResize(Integer.parseInt(edges[0]), Integer.parseInt(edges[1]));
+        }
+    }
+
+    public final void ddbResize(int w, int h) {
+        if (w < 1 || h < 1 || w > DDB_MAX_DIMENSION || h > DDB_MAX_DIMENSION) throw new IllegalArgumentException("display bounds");
         width = w;
         height = h;
     }

@@ -24,7 +24,7 @@ impl PersistentGraphics {
         command: &[OsString], geometry: [u32; 3], remaining: usize) -> Result<Vec<Vec<u8>>, Error> {
         let [generation, width, height] = geometry;
         if command.len() != 2 || generation == 0 || generation > i32::MAX as u32
-            || !(1..=128).contains(&width) || !(1..=128).contains(&height) {
+            || !(1..=2048).contains(&width) || !(1..=2048).contains(&height) {
             return Err("persistent Surface receipt out of bounds".into());
         }
         if self.live.as_ref().is_some_and(|live| live.geometry != geometry) {
@@ -33,6 +33,14 @@ impl PersistentGraphics {
         // A new real window must actually initialize an EGL context in the
         // first admitted call. No pretend binding or synthetic rendering.
         if self.live.is_none() {
+            let mut first = [0u8; 24];
+            guest.read_exact(&mut first)?;
+            if let [15, state @ 0..=1, g, w, h, 0] = words(&first) {
+                if [g,w,h] != geometry { return Err("bad probe geometry".into()); }
+                eprintln!("Probe: surface returned before EGL, disposition {state}");
+                return Ok(Vec::new());
+            }
+            let guest = &mut (&first[..]).chain(&mut *guest);
             let mut args = command.to_vec();
             args.extend(geometry.map(|n| n.to_string().into()));
             let mut peer = super::spawn(&args, None)?;

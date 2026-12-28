@@ -44,8 +44,12 @@ public final class InstalledLauncher {
             if (nativeMode) NativeBootstrap.finishInstalled();
             System.out.print(frame);
         } catch (ClassNotFoundException | LinkageError missing) {
+            missing.printStackTrace(System.err);
             System.err.println("DDB unsupported managed class/method/library: " + missing);
             throw missing;
+        } catch (RuntimeException | Error error) {
+            error.printStackTrace(System.err);
+            throw error;
         }
     }
 }

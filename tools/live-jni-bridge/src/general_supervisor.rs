@@ -201,10 +201,10 @@ pub(super) fn run(
     let mut jw = jvm.0.stdin.take().ok_or("JVM input")?;
     read(&mut jr, "JVM_GENERAL\n")?;
     let plan = Plan::read(|buf| line_into(&mut jr, buf)).ok_or("invalid general JNI declaration plan")?;
-    if plan.methods[..plan.method_count].iter().any(|method| g::surface_signature(method.signature)) != graphics.is_some() {
+    if plan.methods[..plan.method_count].iter().any(|method| g::surface_signature(method.signature)) && graphics.is_none() {
         return Err("managed Surface declaration requires explicit installed graphics mode".into());
     }
-    if plan.methods[..plan.method_count].iter().any(|method| g::asset_signature(method.signature)) != native_asset_mode {
+    if plan.methods[..plan.method_count].iter().any(|method| g::asset_signature(method.signature)) && !native_asset_mode {
         return Err("AssetManager declaration requires explicit installed native asset mode".into());
     }
     if thread_mode && (graphics.is_some() || native_asset_mode || audio_output.is_some()
@@ -273,7 +273,9 @@ pub(super) fn run(
     let mut presented: Vec<([u32; 3], Vec<u8>)> = Vec::new();
     let mut native_asset_calls = 0;
     let mut worker_progress = WorkerProgress { last: 0, completed: 0 };
-    for count in 0..=MAX_CALLS {
+    // A live session lasts until its viewer window closes.
+    let max_calls = if std::env::var_os("DDB_LIVE").is_some() { usize::MAX } else { MAX_CALLS };
+    for count in 0..=max_calls {
         let mut buf = [0u8; 160];
         let length = line_into(&mut jr, &mut buf).ok_or("invalid general JNI call line")?;
         let line = &buf[..length];
@@ -339,7 +341,7 @@ pub(super) fn run(
             io::stdout().write_all(&frame)?;
             return Ok(());
         }
-        if count == MAX_CALLS { return Err("multi-class native call limit exceeded".into()); }
+        if count == max_calls { return Err("multi-class native call limit exceeded".into()); }
         let mut fields = line.split(|&b| b == b' ');
         if fields.next() != Some(b"JVM_GENERAL_CALL") { return Err("invalid general JNI call".into()); }
         let id = fields.next().and_then(g::index).filter(|&i| i < plan.method_count).ok_or("unadmitted JNI method ID")?;

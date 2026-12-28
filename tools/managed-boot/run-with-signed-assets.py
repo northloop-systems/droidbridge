@@ -13,7 +13,8 @@ import time
 
 READY = b"DDB signed asset service ready\n"
 HELLO_SECONDS = 20
-SESSION_SECONDS = 55
+# A live session (DDB_LIVE) runs until its window is closed.
+SESSION_SECONDS = 24 * 3600 if os.environ.get("DDB_LIVE") else 55
 FRAME_LIMIT = 8192
 
 

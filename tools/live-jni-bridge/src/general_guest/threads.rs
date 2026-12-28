@@ -19,6 +19,13 @@ static TICKET: AtomicU32 = AtomicU32::new(0);
 static NEXT: AtomicU32 = AtomicU32::new(1);
 static VERSION: AtomicI32 = AtomicI32::new(0);
 static COMPLETED: AtomicU32 = AtomicU32::new(0);
+// Persistent Unity diagnostic only. Preload threads probe java/util/Locale
+// and fall back to invariant culture when the class is unavailable.
+static PROBE: AtomicBool = AtomicBool::new(false);
+static LOCAL: [AtomicI32; MAX_ATTACH] = [const { AtomicI32::new(0) }; MAX_ATTACH];
+pub(super) fn enable_probe() { PROBE.store(true, Ordering::Release); }
+pub(super) fn probe_enabled() -> bool { PROBE.load(Ordering::Acquire) }
+pub(super) unsafe extern "system" fn no_exception(_: *mut Env) -> u8 { 0 }
 
 fn fail(message: &[u8]) {
     if !FAILED.swap(true, Ordering::AcqRel) { unsafe { write(2, message.as_ptr(), message.len()); } }
@@ -53,6 +60,11 @@ pub(super) fn finish_call() -> bool {
 }
 
 fn worker_env() -> Option<*mut Env> {
+    if PROBE.load(Ordering::Acquire) {
+        let id = tid();
+        let i = LOCAL.iter().position(|slot| slot.load(Ordering::Acquire) == id)?;
+        return Some(unsafe { (WORKER_ENVS.load(Ordering::Acquire) as *mut Env).add(i) });
+    }
     let ticket = TICKET.load(Ordering::Acquire) as usize;
     if !(1..=MAX_ATTACH).contains(&ticket) || VERSION.load(Ordering::Acquire) <= 0
         || !ADMISSION.owns(tid()) { return None; }
@@ -61,11 +73,19 @@ fn worker_env() -> Option<*mut Env> {
     Some(unsafe { base.add(ticket-1) })
 }
 
+/// Position of a worker environment in the attachment table.
+pub(super) fn worker_index(env: *mut Env) -> Option<usize> {
+    let base = WORKER_ENVS.load(Ordering::Acquire);
+    if base == 0 { return None; }
+    let index = (env as usize).checked_sub(base)? / core::mem::size_of::<Env>();
+    (index < MAX_ATTACH).then_some(index)
+}
+
 pub(super) unsafe extern "system" fn get_env(vm: *mut Vm, out: *mut Handle, version: i32) -> i32 {
     if out.is_null() { return -1; }
     out.write(ptr::null_mut());
     if vm as usize != VM.load(Ordering::Acquire) { return -1; }
-    if version != abi::VERSION { return -3; }
+    if version != abi::VERSION && version != 0x10002 { return -3; }
     if owner() { out.write(MAIN_ENV.load(Ordering::Acquire) as Handle); return 0; }
     match worker_env() {
         Some(env) => { out.write(env.cast()); 0 },
@@ -97,9 +117,23 @@ pub(super) unsafe extern "system" fn attach(vm: *mut Vm, out: *mut Handle, args:
     let admission = ADMISSION.snapshot();
     if out.is_null() { return -1; }
     out.write(ptr::null_mut());
-    if vm as usize != VM.load(Ordering::Acquire) || !args.is_null() { return -1; }
+    if vm as usize != VM.load(Ordering::Acquire) { return -1; }
+    // JavaVMAttachArgs starts with the requested version. Unity passes it with
+    // no name or group; both are only hints for a Java thread it won't get.
+    if !args.is_null() && (!PROBE.load(Ordering::Acquire)
+        || !matches!(args.cast::<i32>().read(), 0x10002 | 0x10004 | abi::VERSION)) { return -1; }
     if owner() { out.write(MAIN_ENV.load(Ordering::Acquire) as Handle); return 0; }
     if let Some(env) = worker_env() { out.write(env.cast()); return 0; }
+    if PROBE.load(Ordering::Acquire) {
+        let id = tid();
+        for (i, slot) in LOCAL.iter().enumerate() {
+            if slot.compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                out.write((WORKER_ENVS.load(Ordering::Acquire) as *mut Env).add(i).cast());
+                return 0;
+            }
+        }
+        return -1;
+    }
     if !ENABLED.load(Ordering::Acquire) || !ADMISSION.claim(admission, tid()) {
         fail(b"DDB unsupported JNI worker attachment outside admitted primitive call or concurrent lease\n");
         return -1;
@@ -122,6 +156,17 @@ pub(super) unsafe extern "system" fn detach(vm: *mut Vm) -> i32 {
     if vm as usize != VM.load(Ordering::Acquire) { return -1; }
     if owner() { return -1; } // Java frames remain on the owner stack.
     if worker_env().is_none() { return 0; } // JNI: detaching unattached thread is a no-op.
+    if PROBE.load(Ordering::Acquire) {
+        let id = tid();
+        for (i, slot) in LOCAL.iter().enumerate() {
+            if slot.load(Ordering::Acquire) != id { continue; }
+            // Release this thread's locals before another thread can take the slot.
+            super::workers::detached(i);
+            slot.store(0, Ordering::Release);
+            return 0;
+        }
+        return -1;
+    }
     let ticket = TICKET.load(Ordering::Acquire);
     let reply = (|| {
         if !emit(b"THREAD_DETACH ") || !number(ticket) || !emit(b"\n") { return None; }

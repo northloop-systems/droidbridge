@@ -14,6 +14,13 @@ if [[ ${1:-} == --large-conversion ]]; then
     cpu=90
     heap=512m
     output_limit=(--fsize=134217728)
+elif [[ ${1:-} == --package-run ]]; then
+    # A split package loads whole scenes, so allow it a longer session.
+    shift
+    wall=240s
+    cpu=120
+    # A live session ends when its window closes.
+    if [[ -n ${DDB_LIVE:-} ]]; then wall=0 cpu=unlimited; fi
 fi
 if [[ $# -lt 4 ]]; then exit 1; fi
 java_home=$(realpath "$1")

@@ -56,7 +56,8 @@ public class SurfaceView extends View {
         }
 
         private void checkSize(int w, int h) {
-            if (w < 1 || h < 1 || w > 128 || h > 128) throw new IllegalArgumentException("surface bounds");
+            int max = android.content.res.Resources.DDB_MAX_DIMENSION;
+            if (w < 1 || h < 1 || w > max || h > max) throw new IllegalArgumentException("surface bounds");
         }
 
         void validateSize(int w, int h) {
