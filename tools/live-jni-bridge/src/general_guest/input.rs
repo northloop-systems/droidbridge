@@ -35,6 +35,8 @@ static mut POINTER: (f32, f32) = (0.0, 0.0);
 const KEYBOARD: i32 = 0x101;
 /// Record actions from this value on are key events: down, then up.
 const KEY_DOWN: i32 = 16;
+/// Android key code. The PC game has no key for the chat.
+const T: i32 = 48;
 const KEYS: usize = 320;
 /// When each held key went down, or 0, and how often it has repeated.
 static mut HELD: [(i64, i32); KEYS] = [(0, 0); KEYS];
@@ -175,6 +177,11 @@ unsafe fn key(action: i32, code: u32, typed: u32, time: i64) -> Option<Event> {
     Some(event)
 }
 
+unsafe fn held(code: u32) -> bool {
+    let key = (code & 0xffff) as usize;
+    key < KEYS && (*ptr::addr_of!(HELD).cast::<(i64, i32)>().add(key)).0 != 0
+}
+
 unsafe fn send(env: *mut Env, inject: Inject, event: Event) {
     let i = SENT % RING;
     SENT += 1;
@@ -200,7 +207,8 @@ pub(super) unsafe fn deliver(env: *mut Env) {
         if next(&mut action, &mut x, &mut y) == 0 { break; }
         let time = uptime() / 1_000_000;
         let event = if action == KEY_DOWN || action == KEY_DOWN + 1 {
-            if action == KEY_DOWN && softinput::typed((x.to_bits() & 0xffff) as i32, y.to_bits()) { continue; }
+            // A key held since before the field opened does not type into it.
+            if action == KEY_DOWN && !held(x.to_bits()) && softinput::typed((x.to_bits() & 0xffff) as i32, y.to_bits()) { continue; }
             let Some(event) = key(action, x.to_bits(), y.to_bits(), time) else { continue; };
             event
         } else {
@@ -214,7 +222,9 @@ pub(super) unsafe fn deliver(env: *mut Env) {
             continue;
         }
         if let Some(last) = moved.take() { send(env, inject, last); }
-        if event.key != 0 && event.action == 0 && event.repeat == 0 { let _ = desktop::steer(event.key); }
+        if event.key != 0 && event.action == 0 && event.repeat == 0 {
+            let _ = if event.key == T { desktop::open_chat() } else { desktop::steer(event.key) };
+        }
         send(env, inject, event);
     }
     if let Some(last) = moved { send(env, inject, last); }

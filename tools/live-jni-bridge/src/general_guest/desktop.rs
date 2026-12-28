@@ -70,12 +70,14 @@ unsafe fn position(component: Handle) -> Option<[f32; 2]> {
     if boxed.is_null() { return None; }
     Some(*api!(c"il2cpp_object_unbox", Get)(boxed).cast::<[f32; 2]>())
 }
-/// Whether Unity runs a component; a disabled button ignores clicks.
-unsafe fn enabled(component: Handle) -> Option<bool> {
-    let class = api!(c"il2cpp_object_get_class", Get)(component);
-    let boxed = call(class, component, c"get_isActiveAndEnabled").filter(|r| !r.is_null())?;
+/// Ask an object a yes or no question.
+unsafe fn is(object: Handle, name: &CStr) -> Option<bool> {
+    let class = api!(c"il2cpp_object_get_class", Get)(object);
+    let boxed = call(class, object, name).filter(|r| !r.is_null())?;
     Some(*api!(c"il2cpp_object_unbox", Get)(boxed).cast::<u8>() != 0)
 }
+/// Whether Unity runs a component; a disabled button ignores clicks.
+unsafe fn enabled(component: Handle) -> Option<bool> { is(component, c"get_isActiveAndEnabled") }
 /// In a vent, a direction key takes the arrow that points that way. The game
 /// itself only accepts clicks on the arrows. Call between frames.
 pub(super) unsafe fn steer(key: i32) -> Option<()> {
@@ -125,6 +127,33 @@ pub(super) unsafe fn submit() -> Option<bool> {
     call(api!(c"il2cpp_object_get_class", Get)(event), event, c"Invoke")?;
     Some(chat)
 }
+/// Frames left in which opening chat may still take the text cursor.
+static mut OPENING: u32 = 0;
+/// Open the chat, if its button could be clicked now. Call between frames.
+pub(super) unsafe fn open_chat() -> Option<()> {
+    let kind = class(c"", c"ChatController")?;
+    let chat = find(kind, |c| enabled(c))?;
+    enabled(alive(*field(chat, c"chatButton")?.cast::<Handle>())?).filter(|on| *on)?;
+    is(chat, c"get_IsClosedOrClosing").filter(|closed| *closed)?;
+    // Tasks, the lobby's laptop and the settings menu cover the button.
+    if alive(static_field::<usize>(class(c"", c"Minigame")?, c"Instance")? as Handle).is_some() { return None; }
+    if find(class(c"", c"OptionsMenuBehaviour")?, |m| enabled(m)).is_some() { return None; }
+    call(kind, chat, c"Toggle")?;
+    OPENING = 60;
+    Some(())
+}
+/// Once the chat is open, put the cursor in its text box, as on a PC.
+unsafe fn focus_chat() -> Option<()> {
+    OPENING -= 1;
+    let chat = find(class(c"", c"ChatController")?, |c| enabled(c))?;
+    if is(chat, c"get_IsAnimating")? { return None; }
+    OPENING = 0;
+    if !is(chat, c"get_IsOpenOrOpening")? { return None; }
+    // With quick chat only, there is no text box to use.
+    let input = alive(*field(chat, c"freeChatField")?.cast::<Handle>())?;
+    if !enabled(input)? || !is(input, c"get_Visible")? { return None; }
+    call(api!(c"il2cpp_object_get_class", Get)(input), input, c"Focus").map(|_| ())
+}
 unsafe fn select() -> Option<()> {
     let class = class(c"AmongUs.Data", c"DataManager")?;
     let loaded = api!(c"il2cpp_object_unbox", Get)(invoke(class, c"get_IsSettingsLoaded")?);
@@ -141,6 +170,7 @@ pub(super) unsafe fn input_type() -> Option<i32> {
 }
 /// Call from Unity's main thread, between frames.
 pub(super) unsafe fn apply(call: usize) {
+    if OPENING > 0 { let _ = focus_chat(); }
     static mut DONE: bool = false;
     if DONE || call % 30 != 0 || export(c"il2cpp_init").is_null() { return; }
     DONE = select().is_some();
