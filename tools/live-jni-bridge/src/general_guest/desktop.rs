@@ -70,6 +70,12 @@ unsafe fn position(component: Handle) -> Option<[f32; 2]> {
     if boxed.is_null() { return None; }
     Some(*api!(c"il2cpp_object_unbox", Get)(boxed).cast::<[f32; 2]>())
 }
+/// Whether Unity runs a component; a disabled button ignores clicks.
+unsafe fn enabled(component: Handle) -> Option<bool> {
+    let class = api!(c"il2cpp_object_get_class", Get)(component);
+    let boxed = call(class, component, c"get_isActiveAndEnabled").filter(|r| !r.is_null())?;
+    Some(*api!(c"il2cpp_object_unbox", Get)(boxed).cast::<u8>() != 0)
+}
 /// In a vent, a direction key takes the arrow that points that way. The game
 /// itself only accepts clicks on the arrows. Call between frames.
 pub(super) unsafe fn steer(key: i32) -> Option<()> {
@@ -85,7 +91,9 @@ pub(super) unsafe fn steer(key: i32) -> Option<()> {
     let mut best = None;
     for (i, (neighbour, click)) in ways.into_iter().enumerate().take(*buttons.cast::<usize>().add(3)) {
         if field(vent, neighbour).and_then(|f| alive(*f.cast::<Handle>())).is_none() { continue; }
-        let Some(to) = alive(*buttons.cast::<Handle>().add(4 + i)).and_then(|b| position(b)) else { continue; };
+        // The game disables the arrow to a vent that is being cleaned.
+        let Some(button) = alive(*buttons.cast::<Handle>().add(4 + i)).filter(|b| enabled(*b) == Some(true)) else { continue; };
+        let Some(to) = position(button) else { continue; };
         let [x, y] = [to[0] - from[0], to[1] - from[1]];
         let along = x * direction[0] + y * direction[1];
         // Compare squared cosines, and ignore arrows more than 75 degrees away.
@@ -107,11 +115,9 @@ unsafe fn find(class: Handle, test: impl Fn(Handle) -> Option<bool>) -> Option<H
 /// as the chat does. Call between frames, once the box has the final text.
 pub(super) unsafe fn submit() -> Option<bool> {
     let kind = class(c"", c"TextBoxTMP")?;
-    let unboxed = api!(c"il2cpp_object_unbox", Get);
     let text_box = find(kind, |b| {
         if *field(b, c"hasFocus")? == 0 { return None; }
-        let active = call(kind, b, c"get_isActiveAndEnabled").filter(|r| !r.is_null())?;
-        Some(*unboxed(active).cast::<u8>() != 0)
+        enabled(b)
     })?;
     let event = *field(text_box, c"OnEnter")?.cast::<Handle>();
     if event.is_null() { return None; }
