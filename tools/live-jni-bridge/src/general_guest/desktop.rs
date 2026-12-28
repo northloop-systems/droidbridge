@@ -25,28 +25,30 @@ unsafe fn field(object: Handle, name: &CStr) -> Option<*mut u8> {
     Some(object.cast::<u8>().add(api!(c"il2cpp_field_get_offset", unsafe extern "C" fn(Handle) -> usize)(field)))
 }
 /// A class of the game's own code.
-unsafe fn class(namespace: &CStr, name: &CStr) -> Option<Handle> {
+unsafe fn class(namespace: &CStr, name: &CStr) -> Option<Handle> { class_in(c"Assembly-CSharp.dll", namespace, name) }
+unsafe fn class_in(assembly: &CStr, namespace: &CStr, name: &CStr) -> Option<Handle> {
     let mut count = 0usize;
     let assemblies = api!(c"il2cpp_domain_get_assemblies", unsafe extern "C" fn(Handle, *mut usize) -> *const Handle)(
         api!(c"il2cpp_domain_get", unsafe extern "C" fn() -> Handle)(), &mut count);
     (0..count).find_map(|i| {
         let image = api!(c"il2cpp_assembly_get_image", Get)(*assemblies.add(i));
         let file = api!(c"il2cpp_image_get_name", unsafe extern "C" fn(Handle) -> *const c_char)(image);
-        if CStr::from_ptr(file) != c"Assembly-CSharp.dll" { return None; }
+        if CStr::from_ptr(file) != assembly { return None; }
         let class = api!(c"il2cpp_class_from_name", unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> Handle)(
             image, namespace.as_ptr(), name.as_ptr());
         (!class.is_null()).then_some(class)
     })
 }
-/// Call a method without arguments; `object` is null for a static one.
+/// Call a method with reference arguments; `object` is null for a static one.
 /// Returns its result, or None if it is missing or threw.
-unsafe fn call(class: Handle, object: Handle, name: &CStr) -> Option<Handle> {
-    let method = api!(c"il2cpp_class_get_method_from_name", unsafe extern "C" fn(Handle, *const c_char, i32) -> Handle)(class, name.as_ptr(), 0);
+unsafe fn call_with(class: Handle, object: Handle, name: &CStr, args: &[Handle]) -> Option<Handle> {
+    let method = api!(c"il2cpp_class_get_method_from_name", unsafe extern "C" fn(Handle, *const c_char, i32) -> Handle)(class, name.as_ptr(), args.len() as i32);
     if method.is_null() { return None; }
     let mut error = ptr::null_mut();
-    let result = api!(c"il2cpp_runtime_invoke", Invoke)(method, object, ptr::null(), &mut error);
+    let result = api!(c"il2cpp_runtime_invoke", Invoke)(method, object, args.as_ptr(), &mut error);
     error.is_null().then_some(result)
 }
+unsafe fn call(class: Handle, object: Handle, name: &CStr) -> Option<Handle> { call_with(class, object, name, &[]) }
 unsafe fn invoke(class: Handle, name: &CStr) -> Option<Handle> { call(class, ptr::null_mut(), name).filter(|r| !r.is_null()) }
 /// A static field that holds a reference or a number.
 unsafe fn static_field<T: Default>(class: Handle, name: &CStr) -> Option<T> {
@@ -91,6 +93,31 @@ pub(super) unsafe fn steer(key: i32) -> Option<()> {
         if along > 0.0 && closeness > 0.067 && best.is_none_or(|(b, _)| closeness > b) { best = Some((closeness, click)); }
     }
     call(class, vent, best?.1).map(|_| ())
+}
+/// The first live Unity object of a class that passes the test.
+unsafe fn find(class: Handle, test: impl Fn(Handle) -> Option<bool>) -> Option<Handle> {
+    let kind = api!(c"il2cpp_type_get_object", Get)(api!(c"il2cpp_class_get_type", Get)(class));
+    let resources = class_in(c"UnityEngine.CoreModule.dll", c"UnityEngine", c"Resources")?;
+    let all = call_with(resources, ptr::null_mut(), c"FindObjectsOfTypeAll", &[kind])?;
+    if all.is_null() { return None; }
+    (0..*all.cast::<usize>().add(3)).find_map(|i| alive(*all.cast::<Handle>().add(4 + i)).filter(|o| test(*o) == Some(true)))
+}
+/// Do what Enter does in a text box on a PC; on a phone the game only listens
+/// to the box's own button. Returns true if the box should stay open for more,
+/// as the chat does. Call between frames, once the box has the final text.
+pub(super) unsafe fn submit() -> Option<bool> {
+    let kind = class(c"", c"TextBoxTMP")?;
+    let unboxed = api!(c"il2cpp_object_unbox", Get);
+    let text_box = find(kind, |b| {
+        if *field(b, c"hasFocus")? == 0 { return None; }
+        let active = call(kind, b, c"get_isActiveAndEnabled").filter(|r| !r.is_null())?;
+        Some(*unboxed(active).cast::<u8>() != 0)
+    })?;
+    let event = *field(text_box, c"OnEnter")?.cast::<Handle>();
+    if event.is_null() { return None; }
+    let chat = find(class(c"", c"FreeChatInputField")?, |f| Some(*field(f, c"textArea")?.cast::<Handle>() == text_box)).is_some();
+    call(api!(c"il2cpp_object_get_class", Get)(event), event, c"Invoke")?;
+    Some(chat)
 }
 unsafe fn select() -> Option<()> {
     let class = class(c"AmongUs.Data", c"DataManager")?;

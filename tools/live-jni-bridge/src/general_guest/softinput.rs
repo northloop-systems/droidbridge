@@ -1,6 +1,6 @@
 //! Unity's soft keyboard. A phone shows an edit field above the game and reports
 //! its text; here the viewer's keyboard edits that text directly, at its end.
-use super::{equals, literal, play::Args, pool, tag, Env, Handle};
+use super::{desktop, equals, literal, play::Args, pool, tag, Env, Handle};
 use core::{ffi::c_char, ptr};
 
 const LONGEST: usize = 1024;
@@ -23,9 +23,9 @@ static METHODS: &[(&[u8], &[u8], Do)] = &[
 
 #[derive(Clone, Copy, PartialEq)]
 enum End { No, Done, Canceled }
-struct Field { open: bool, multiline: bool, limit: usize, text: [u16; LONGEST], len: usize, changed: bool, shown: bool, end: End }
+struct Field { open: bool, multiline: bool, limit: usize, text: [u16; LONGEST], len: usize, changed: bool, shown: bool, enter: u8, end: End }
 static mut FIELD: Field = Field { open: false, multiline: false, limit: LONGEST, text: [0; LONGEST], len: 0,
-    changed: false, shown: false, end: End::No };
+    changed: false, shown: false, enter: 0, end: End::No };
 unsafe fn field() -> &'static mut Field { &mut *ptr::addr_of_mut!(FIELD) }
 
 /// Natives of UnityPlayer that report the field to the game.
@@ -71,6 +71,7 @@ pub(super) unsafe fn call(method: Handle, args: Handle) -> bool {
             let limit = Args::List(args).get(7) as i32;
             f.limit = if limit > 0 { (limit as usize).min(LONGEST) } else { LONGEST };
             f.end = End::No;
+            f.enter = 0;
             f.changed = true;
             f.open = true;
         }
@@ -86,8 +87,9 @@ pub(super) unsafe fn typed(key: i32, character: u32) -> bool {
     let f = field();
     if !f.open { return false; }
     match key {
-        ENTER | KEYPAD_ENTER if !f.multiline => { f.end = End::Done; f.open = false; }
-        ESCAPE => { f.end = End::Canceled; f.open = false; }
+        // Give the game two frames to take over the text before it is submitted.
+        ENTER | KEYPAD_ENTER if !f.multiline => { f.changed = true; f.enter = 3; }
+        ESCAPE => { f.enter = 0; f.end = End::Canceled; f.open = false; }
         BACKSPACE => if f.len > 0 {
             // Remove both halves of a surrogate pair.
             f.len -= if f.len > 1 && f.text[f.len - 1] & 0xfc00 == 0xdc00 { 2 } else { 1 };
@@ -111,6 +113,14 @@ pub(super) unsafe fn typed(key: i32, character: u32) -> bool {
 
 /// Report changes, as UnityPlayer does on its GL thread before a frame.
 pub(super) unsafe fn deliver(env: *mut Env) {
+    if field().open && field().enter > 0 {
+        field().enter -= 1;
+        // The game may replace the text or close the field while submitting.
+        if field().enter == 0 && desktop::submit() != Some(true) && field().open {
+            field().end = End::Done;
+            field().open = false;
+        }
+    }
     let f = field();
     let end = core::mem::replace(&mut f.end, End::No);
     if core::mem::take(&mut f.changed) || end == End::Done {
