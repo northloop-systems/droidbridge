@@ -29,7 +29,7 @@ Run options:
                          app. With `open` it can also be a file patch, and there can be more of those
   --option NAME          a setting for the patch
   --google FILE          wait for this file and move it to the app as its Google Play Games sign-in; a new one replaces it
-  --log FILE             write what happened here if the app crashes
+  --log FILE             write here what happened, when the app ends
 Making a file patch:
        droidbridge extract APKS FOLDER        copy all files of the unpacked APKs to a new folder, to change there
        droidbridge diff APKS FOLDER PATCH     write the changes in that folder as a patch

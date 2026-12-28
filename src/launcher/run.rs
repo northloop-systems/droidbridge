@@ -1,7 +1,7 @@
 //! Runs a prepared app: one sandbox for its Java code, one for its ARM64 code,
 //! one for the window, and the asset service that feeds them.
 use super::{audio, prepare::{App, ASSET_BUDGET}, Result};
-use std::{ffi::{CString, OsStr, OsString}, fs, io::{BufRead, BufReader, IsTerminal, Read, Write}, net::ToSocketAddrs, os::{fd::{AsRawFd, FromRawFd, OwnedFd}, unix::{ffi::OsStrExt, fs::{symlink, PermissionsExt}, process::CommandExt}},
+use std::{ffi::{CString, OsStr, OsString}, fs, io::{BufRead, BufReader, IsTerminal, Read, Write}, net::ToSocketAddrs, os::{fd::{AsRawFd, FromRawFd, OwnedFd}, unix::{ffi::OsStrExt, fs::{symlink, OpenOptionsExt, PermissionsExt}, process::CommandExt}},
     path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
 
 const SANDBOX: [&str; 15] = ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--new-session", "--die-with-parent", "--clearenv",
@@ -299,18 +299,30 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
     } else { Some(false) };
     drop(service.0.stdin.take());
     service.wait(3);
-    if status == Some(false) { keep_logs(dir, options); return Ok(End::Crashed); }
+    keep_logs(dir, options);
+    if status == Some(false) { explain(dir, options); return Ok(End::Crashed); }
     Ok(End::Closed)
 }
 
+/// Write the end of each log to the file that the caller wants.
 fn keep_logs(dir: &Path, options: &Options) {
-    let text: Vec<u8> = ["window.log", "sound.log", "app.log"].iter().flat_map(|n| fs::read(dir.join(n)).unwrap_or_default()).collect();
+    let Some(to) = &options.log else { return };
+    let text: Vec<u8> = [("window.log", 1 << 17), ("sound.log", 1 << 15), ("app.log", 1 << 20)].iter().flat_map(|(name, most)| {
+        let text = fs::read(dir.join(name)).unwrap_or_default();
+        text[text.len().saturating_sub(*most)..].to_vec()
+    }).collect();
+    // What an app says can be private.
+    let kept = fs::File::options().create(true).write(true).truncate(true).mode(0o600).open(to).and_then(|mut file| file.write_all(&text));
+    if let Err(error) = kept { eprintln!("{}: {error}", to.display()); }
+}
+
+/// Say why the app crashed.
+fn explain(dir: &Path, options: &Options) {
     // The deepest cause that Java names is usually what DroidBridge lacks.
-    let all = String::from_utf8_lossy(&text);
+    let all = String::from_utf8_lossy(&fs::read(dir.join("app.log")).unwrap_or_default()).into_owned();
     let cause = all.lines().rev().find_map(|l| l.strip_prefix("Caused by: ").or_else(|| Some(l.strip_prefix("Exception in thread ")?.split_once("\" ")?.1)));
     eprintln!("The app stopped: {}", cause.unwrap_or("see the log"));
-    let Some(to) = &options.log else { eprintln!("Use --log FILE for the details."); return };
-    let _ = fs::write(to, &text[text.len().saturating_sub(1 << 20)..]);
+    if options.log.is_none() { eprintln!("Use --log FILE for the details."); }
 }
 
 fn last_line(path: &Path) -> String { fs::read_to_string(path).unwrap_or_default().lines().last().unwrap_or("no reason given").into() }

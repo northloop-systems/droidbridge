@@ -204,6 +204,8 @@ pub(super) unsafe fn deliver(env: *mut Env) {
     let inject: Inject = core::mem::transmute(INJECT);
     // A mouse can report far more moves than there are frames; the last counts.
     let mut moved: Option<Event> = None;
+    // An app sees one turn of the wheel per frame, so add up the steps.
+    let mut turned = 0.0;
     for _ in 0..RING / 2 {
         let (mut action, mut x, mut y) = (0, 0.0f32, 0.0f32);
         if next(&mut action, &mut x, &mut y) == 0 { break; }
@@ -223,8 +225,9 @@ pub(super) unsafe fn deliver(env: *mut Env) {
             event
         } else {
             if !matches!(action, DOWN | UP | DRAG | HOVER | SCROLL) || !x.is_finite() || !y.is_finite() { continue; }
-            if action != SCROLL { POINTER = (x, y); }
-            Event { action, x: POINTER.0, y: POINTER.1, time, down: time, wheel: if action == SCROLL { y } else { 0.0 }, ..Event::NONE }
+            if action == SCROLL { turned += y; continue; }
+            POINTER = (x, y);
+            Event { action, x, y, time, down: time, ..Event::NONE }
         };
         if event.key == 0 && matches!(action, DRAG | HOVER) {
             if let Some(last) = moved.filter(|last| last.action != action) { send(env, inject, last); }
@@ -235,5 +238,9 @@ pub(super) unsafe fn deliver(env: *mut Env) {
         send(env, inject, event);
     }
     if let Some(last) = moved { send(env, inject, last); }
+    if turned != 0.0 {
+        let time = uptime() / 1_000_000;
+        send(env, inject, Event { action: SCROLL, x: POINTER.0, y: POINTER.1, time, down: time, wheel: turned, ..Event::NONE });
+    }
     softinput::deliver(env);
 }
