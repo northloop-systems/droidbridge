@@ -21,15 +21,12 @@ one does not start, the previous one is used. Without internet, or if a download
 is not genuine, the installed version starts. `--source URL` sets another download
 address, `--file PATH` installs a bundle you already have.
 
-AmongUsClip updates itself from a feed whose address and key are set when it is
-built. Without them it does not. To publish version 0.2.0:
-
-    openssl genpkey -algorithm ed25519 -out release.pem    # once; keep it private
-    export AMONGUSCLIP_KEY=$(openssl pkey -in release.pem -pubout -outform DER | tail -c 32 | xxd -p -c 64)
-    export AMONGUSCLIP_FEED=https://example.org/amongusclip.json
-    # raise the version in Cargo.toml, build, upload the program, then:
-    echo '{"version":"0.2.0","url":"https://example.org/amongusclip-0.2.0","sha256":"..."}' > amongusclip.json
-    openssl pkeyutl -sign -rawin -inkey release.pem -in amongusclip.json | xxd -p -c 200 > amongusclip.json.sig
+AmongUsClip updates itself from the releases of `northloop-systems/amongusclip`.
+Each has a small `amongusclip.json` that names the version and is signed with the
+release key. This needs that repository to be public. To publish a version, raise
+it in `Cargo.toml`, set the variables below and run `./release.sh`. The key is in
+`~/.config/amongusclip/release.pem`. Keep a backup: installed copies accept
+updates signed with that key only.
 
 ## Build
 

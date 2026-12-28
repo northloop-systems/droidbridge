@@ -62,7 +62,12 @@ fn fetch(folder: &Path, feed: &str, key: &str, progress: &mut Progress) -> Resul
 pub fn program(data: &Path, lock: &fs::File, progress: &mut Progress) {
     let folder = data.join("programs");
     if let (Some(feed), Some(key)) = (FEED.filter(|f| !f.is_empty()), KEY) {
-        if let Err(error) = fetch(&folder, feed, key, progress) { eprintln!("Could not update AmongUsClip: {error}"); }
+        match fetch(&folder, feed, key, progress) {
+            // Nothing is published, or not to everyone.
+            Err(error) if matches!(error.downcast_ref(), Some(ureq::Error::Status(404, _))) => (),
+            Err(error) => eprintln!("Could not update AmongUsClip: {error}"),
+            Ok(()) => (),
+        }
     }
     if let Some((_, newer)) = downloaded(&folder) {
         let _ = lock.unlock();
