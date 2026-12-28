@@ -20,12 +20,14 @@ static HOST: Host = Host { version: VERSION, find, log, option };
 type Frame = unsafe extern "C" fn();
 type Key = unsafe extern "C" fn(code: i32, meta: i32, typing: i32) -> i32;
 type Resize = unsafe extern "C" fn(width: i32, height: i32);
+type Output = unsafe extern "C" fn(to: *mut u8, room: usize) -> usize;
 type Submit = unsafe extern "C" fn() -> i32;
 static mut LOADED: bool = false;
 static mut FRAME: Option<Frame> = None;
 static mut KEY: Option<Key> = None;
 static mut RESIZE: Option<Resize> = None;
 static mut SUBMIT: Option<Submit> = None;
+static mut OUTPUT: Option<Output> = None;
 
 unsafe extern "C" fn log(text: *const c_char) { diag_text(text); }
 /// `before`, `name` and `after` as one C string.
@@ -75,12 +77,32 @@ unsafe fn load() {
     KEY = transmute::<Handle, Option<Key>>(symbol(c"ddb_patch_key"));
     SUBMIT = transmute::<Handle, Option<Submit>>(symbol(c"ddb_patch_submit"));
     RESIZE = transmute::<Handle, Option<Resize>>(symbol(c"ddb_patch_resize"));
+    OUTPUT = transmute::<Handle, Option<Output>>(symbol(c"ddb_patch_output"));
     diag_text(c"the app's patch is loaded".as_ptr());
 }
 /// Before each frame.
 pub(super) unsafe fn frame() {
     if !LOADED { LOADED = true; load(); }
     if let Some(frame) = FRAME { frame(); }
+    if let Some(output) = OUTPUT { send(output); }
+}
+/// Pass on what the patch has to say. The app never waits: while nobody takes
+/// the last piece, the patch is not asked for another.
+unsafe fn send(output: Output) {
+    extern "C" { fn open(path: *const c_char, flags: i32, ...) -> i32; fn write(fd: i32, from: *const u8, size: usize) -> isize; }
+    static mut PIPE: i32 = -1;
+    static mut PIECE: [u8; 1 << 14] = [0; 1 << 14];
+    static mut LEFT: core::ops::Range<usize> = 0..0;
+    if PIPE == -2 { return; }
+    if PIPE == -1 {
+        PIPE = open(c"/ddb-live/output".as_ptr(), 0o2004002); // O_CLOEXEC|O_NONBLOCK|O_RDWR
+        if PIPE < 0 { PIPE = -2; return; }
+    }
+    let piece = &mut *ptr::addr_of_mut!(PIECE);
+    if LEFT.start == LEFT.end { LEFT = 0..output(piece.as_mut_ptr(), piece.len()).min(piece.len()); }
+    if LEFT.start == LEFT.end { return; }
+    let sent = write(PIPE, piece.as_ptr().add(LEFT.start), LEFT.end - LEFT.start);
+    if sent > 0 { LEFT.start += sent as usize; }
 }
 /// A key was pressed. Returns true if the app should not see it.
 pub(super) unsafe fn key(code: i32, meta: i32, typing: bool) -> bool { KEY.is_some_and(|key| key(code, meta, i32::from(typing)) != 0) }

@@ -77,6 +77,7 @@ below or brings along; the guest has no libc++ or NDK besides the app's own.
 | `int ddb_patch_key(int code, int meta, int typing)` | When a key goes down, with Android's key code and meta state. `typing` is 1 while a text field is open. Return 1 to hide the key from the app. Optional. |
 | `int ddb_patch_submit(void)` | After Enter in a single-line text field, once the app has the text. Return 1 to keep the field open. Optional. |
 | `void ddb_patch_resize(int width, int height)` | After the user gave the window another size, in pixels. Until the app draws at another size, its picture is scaled to fit. Optional. |
+| `size_t ddb_patch_output(void *to, size_t room)` | After each frame, to send something out of the app's sandbox. Write at most `room` bytes and return how many, or 0 for nothing. `droidbridge run` copies them to its standard output, unless that is a terminal. A later call continues where this one stopped; it does not come while nobody reads the last piece, so the app never waits. Optional. |
 
 All calls come from the app's main thread, between frames.
 

@@ -1,7 +1,7 @@
 //! Runs a prepared app: one sandbox for its Java code, one for its ARM64 code,
 //! one for the window, and the asset service that feeds them.
 use super::{audio, prepare::{App, ASSET_BUDGET}, Result};
-use std::{ffi::{CString, OsStr, OsString}, fs, io::{BufRead, BufReader}, net::ToSocketAddrs, os::{fd::{AsRawFd, FromRawFd, OwnedFd}, unix::{ffi::OsStrExt, fs::{symlink, PermissionsExt}, process::CommandExt}},
+use std::{ffi::{CString, OsStr, OsString}, fs, io::{BufRead, BufReader, IsTerminal, Read, Write}, net::ToSocketAddrs, os::{fd::{AsRawFd, FromRawFd, OwnedFd}, unix::{ffi::OsStrExt, fs::{symlink, PermissionsExt}, process::CommandExt}},
     path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
 
 const SANDBOX: [&str; 15] = ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--new-session", "--die-with-parent", "--clearenv",
@@ -128,6 +128,19 @@ fn take(from: &Path, live: &Path) -> bool {
     fs::set_permissions(&new, fs::Permissions::from_mode(0o600)).and_then(|()| fs::rename(&new, to)).is_ok()
 }
 
+/// Copy what the app's patch says to the standard output, for the program that
+/// started this one. A terminal gets nothing, since the app is not trusted.
+fn pass_on(from: &Path) -> Result<()> {
+    if std::io::stdout().is_terminal() { return Ok(()); }
+    // Open for both, so that it neither waits for the app nor ends with it.
+    let mut from = fs::File::options().read(true).write(true).open(from)?;
+    std::thread::spawn(move || {
+        let (mut to, mut buffer) = (std::io::stdout(), [0; 1 << 14]);
+        while let Ok(n @ 1..) = from.read(&mut buffer) { if to.write_all(&buffer[..n]).and_then(|()| to.flush()).is_err() { return; } }
+    });
+    Ok(())
+}
+
 struct Folder(PathBuf);
 impl Drop for Folder { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
 fn temporary() -> Result<Folder> {
@@ -208,7 +221,7 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
     let dir = &temporary.0;
     let live = dir.join("live");
     for path in [&live, &dir.join("out")] { super::private_dir(path)?; }
-    for name in ["gl", "input", "audio"] {
+    for name in ["gl", "input", "audio", "output"] {
         let path = CString::new(live.join(name).into_os_string().into_encoded_bytes())?;
         if unsafe { libc::mkfifo(path.as_ptr(), 0o600) } != 0 { return Err(std::io::Error::last_os_error().into()); }
     }
@@ -218,6 +231,7 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
 
     let mut viewer = Group::start(window(runtime, &live, title, options.size).stdin(Stdio::null()).stdout(log("window.log")?).stderr(log("window.log")?))?;
     audio::start(&live, title, log("sound.log")?);
+    if options.patch.is_some() { pass_on(&live.join("output"))?; }
     let mut servers = None;
     if !options.hosts.is_empty() {
         let path = dir.join("hosts");
