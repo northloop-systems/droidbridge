@@ -28,6 +28,11 @@ steps `unpack`, `prepare` and `run` for programs that use DroidBridge. It needs
 `droidbridge inspect|plan|readiness FILE` only look at a file and report which
 kinds of code it contains.
 
+## License
+
+[MIT](LICENSE). Releases also contain other programs, such as QEMU and OpenJDK,
+under [their own licenses](THIRD_PARTY.md). None of this covers the apps you run.
+
 ## Source
 
 | Place | Contents |

@@ -49,14 +49,14 @@ fn aapt(runtime: &Path, apk: &Path, what: &str, file: &[&str]) -> Result<String>
 /// The certificate that signed an APK.
 pub fn signer(runtime: &Path, apk: &Path, name: &str) -> Result<String> {
     let mut command = offline(&[(&runtime.join("jre"), "/jre"), (&runtime.join("java"), "/java"), (apk.parent().ok_or("no folder")?, "/apk")]);
-    command.args(["/jre/bin/java", "-XX:+UseSerialGC", "-Xmx256m", "-jar", "/java/apksigner.jar", "verify", "--min-sdk-version", "24", "--verbose", "--print-certs"])
-        .arg(Path::new("/apk").join(apk.file_name().ok_or("no name")?));
-    let report = output(&mut command).map_err(|e| if e.to_string().contains("DOES NOT VERIFY") { format!("{name} was changed after it was signed").into() } else { e })?;
-    let report = String::from_utf8(report)?;
-    let has = |line: &str| report.lines().any(|l| l == line);
-    if !has("Verified using v2 scheme (APK Signature Scheme v2): true") && !has("Verified using v3 scheme (APK Signature Scheme v3): true") { return Err(format!("{name} only has an old kind of signature").into()); }
-    let signers: Vec<_> = report.lines().filter(|l| l.starts_with("Signer #")).filter_map(|l| l.split_once(" certificate SHA-256 digest: ")).map(|(_, d)| d).collect();
-    match signers[..] { [one] if one.len() == 64 && one.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(one.into()), _ => Err(format!("{name} does not have exactly one signer").into()) }
+    command.args(["/jre/bin/java", "-XX:+UseSerialGC", "-Xmx256m", "-cp", "/java/broker:/java/apksig.jar", "ApkSign", "signer"]).arg(Path::new("/apk").join(apk.file_name().ok_or("no name")?));
+    let found = String::from_utf8(output(&mut command)?)?;
+    match found.trim() {
+        "changed" => Err(format!("{name} was changed after it was signed").into()),
+        "old" => Err(format!("{name} only has an old kind of signature").into()),
+        one if one.len() == 64 && one.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(one.into()),
+        _ => Err(format!("{name} does not have exactly one signer").into()),
+    }
 }
 
 fn plain(text: &str) -> bool { !text.is_empty() && text.len() <= 128 && !text.starts_with('.') && text.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b)) }
@@ -417,7 +417,7 @@ pub fn prepare(runtime: &Path, apks: &Path, out: &Path) -> Result<()> {
     let mut command = Command::new(runtime.join("jre/bin/java"));
     let mut path = OsString::from(java.join("broker"));
     path.push(":");
-    path.push(java.join("apksigner.jar"));
+    path.push(java.join("apksig.jar"));
     command.args(["-XX:+UseSerialGC", "-Xmx256m", "-cp"]).arg(path).args(["StageInstalledNative", "--ndk-combined-v1", "--native-budget=536870912", "--inflate-v1", ASSET_BUDGET]);
     // An app may open any of its other libraries by name while it runs.
     for name in &libraries { command.arg(format!("--dynamic-module={name}")); }

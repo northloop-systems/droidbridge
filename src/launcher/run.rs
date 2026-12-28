@@ -236,7 +236,7 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
     let java = runtime.join("java");
     let mut path = OsString::from(java.join("broker"));
     path.push(":");
-    path.push(java.join("apksigner.jar"));
+    path.push(java.join("apksig.jar"));
     let mut service = Command::new(runtime.join("jre/bin/java"));
     service.args(["-XX:ActiveProcessorCount=1", "-Xmx128m", "-Djava.awt.headless=true", "-Xverify:all", "-cp"]).arg(path)
         .args(["SignedAssetService", "--pipes", ASSET_BUDGET]).arg(format!("--expected-signer={}", app.signer))

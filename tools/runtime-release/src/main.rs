@@ -1,12 +1,17 @@
 //! Builds DroidBridge as one archive, with everything it needs to run an app: runtime-release OUT.tar.zst
-//! Needs three folders or files that are not in the repository:
+//! Needs five folders or files that are not in the repository:
 //!   DDB_BOOTSTRAP  target/bootstrap/install, from tools/bootstrap/run.sh
 //!   DDB_BIONIC     the Android runtime folder with libm, from tools/bionic-probe
 //!   DDB_JDK        the Temurin JDK archive pinned below; its Java runs anywhere
+//!   DDB_AAPT2      aapt2-8.7.3-12006047-linux.jar and
+//!   DDB_APKSIG     apksig-8.7.3.jar, both of com.android.tools.build in Google's
+//!                  Maven repository. The ones in Android's SDK may not be shared.
 use sha2::Digest;
 use std::{env, ffi::OsStr, fs, os::unix::{fs::{symlink, PermissionsExt}, process::CommandExt}, path::{Path, PathBuf}, process::Command};
 
 const JDK: &str = "bb8a93f9";
+const AAPT2: &str = "028916a040b5";
+const APKSIG: &str = "c070ed139462";
 const MODULES: &str = "java.base,java.logging,java.xml,java.sql,java.naming,java.management,java.net.http,jdk.unsupported,jdk.crypto.ec,jdk.zipfs";
 
 /// Keeps the folders of the computer that builds out of the programs: the
@@ -15,6 +20,47 @@ fn hide_paths() -> Vec<String> {
     // The last match counts, so the more exact folder comes last.
     let repo = fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap();
     vec![format!("--remap-path-prefix={}=/build", env::var("HOME").expect("HOME is not set")), format!("--remap-path-prefix={}=/droidbridge", repo.display())]
+}
+
+/// The licenses of the Rust crates that are built in, each text once.
+fn rust_licenses(cargo: &Path, rustc: &Path, projects: &[(PathBuf, &str)], out: &Path) {
+    let mut list = String::from("These Rust crates are part of the programs. Where there is a choice, any of the licenses can be used.\n\n");
+    let mut texts: Vec<(String, Vec<String>)> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (manifest, target) in projects {
+        let done = Command::new(cargo).env("RUSTC", rustc).args(["metadata", "--format-version", "1", "--locked", "--offline", "--filter-platform", target, "--manifest-path"]).arg(manifest).output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        let all: serde_json::Value = serde_json::from_slice(&done.stdout).unwrap();
+        for package in all["packages"].as_array().unwrap() {
+            if package["source"].is_null() { continue; } // It is ours.
+            let name = format!("{} {}", package["name"].as_str().unwrap(), package["version"].as_str().unwrap());
+            if !seen.insert(name.clone()) { continue; }
+            list += &format!("{name}: {} ({})\n", package["license"].as_str().expect("a crate names no license"), package["repository"].as_str().unwrap_or("crates.io"));
+            add_texts(Path::new(package["manifest_path"].as_str().unwrap()).parent().unwrap(), &name, &mut texts);
+        }
+    }
+    let rust = rustc.ancestors().nth(2).unwrap().join("share/doc/rust");
+    list += "Rust's standard library: MIT OR Apache-2.0 (https://github.com/rust-lang/rust)\n";
+    add_texts(&rust, "Rust's standard library", &mut texts);
+    for (text, names) in &texts { list += &format!("\n{}\n{}\n\n{}\n", "=".repeat(72), names.join(", "), text.trim_end()); }
+    fs::write(out, list).unwrap();
+}
+/// Also in the folders below, for code that a crate brings along.
+fn license_files(folder: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() { license_files(&path, found); }
+        else if path.extension().is_none_or(|e| e != "rs") && path.file_name().and_then(OsStr::to_str).is_some_and(|n| ["LICEN", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE"].iter().any(|start| n.to_uppercase().starts_with(start))) { found.push(path); }
+    }
+}
+fn add_texts(folder: &Path, name: &str, texts: &mut Vec<(String, Vec<String>)>) {
+    let mut files = Vec::new();
+    license_files(folder, &mut files);
+    files.sort();
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap();
+        match texts.iter_mut().find(|t| t.0 == text) { Some(known) => if known.1.last().is_none_or(|n| n != name) { known.1.push(name.into()) }, None => texts.push((text, vec![name.into()])) }
+    }
 }
 
 /// Stops the release if a file still names a folder of this computer.
@@ -75,13 +121,14 @@ fn java_files(folder: &Path, found: &mut Vec<PathBuf>) {
 fn main() {
     if env::args_os().next().is_some_and(|name| Path::new(&name).file_name() == Some("unshare".as_ref())) { unshare(); }
     let (b, bionic, jdk) = (input("DDB_BOOTSTRAP"), input("DDB_BIONIC"), input("DDB_JDK"));
+    let (aapt2, apksig) = (input("DDB_AAPT2"), input("DDB_APKSIG"));
     let out = PathBuf::from(env::args_os().nth(1).expect("usage: runtime-release OUT.tar.zst"));
     let out = std::path::absolute(out).unwrap();
     let repo = fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap();
     let work = out.with_extension("work");
     if work.exists() { fs::remove_dir_all(&work).unwrap(); }
     let p = work.join("payload");
-    for folder in ["shim", "tmp", "jdk", "api", "payload/bin", "payload/java/broker", "payload/aapt/lib64", "payload/runtime"] { fs::create_dir_all(work.join(folder)).unwrap(); }
+    for folder in ["shim", "tmp", "jdk", "api", "payload/bin", "payload/java/broker", "payload/aapt", "payload/licenses", "payload/runtime"] { fs::create_dir_all(work.join(folder)).unwrap(); }
     symlink(env::current_exe().unwrap(), work.join("shim/unshare")).unwrap();
     env::set_var("PATH", format!("{}:{}", work.join("shim").display(), env::var("PATH").unwrap()));
     env::set_var("TMPDIR", work.join("tmp"));
@@ -89,8 +136,9 @@ fn main() {
     for (name, _) in env::vars() { if name.starts_with("CARGO_") && name != "CARGO_HOME" || ["RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTFLAGS", "TARGET", "HOST"].contains(&&*name) { env::remove_var(name); } }
 
     // Java
-    let digest = format!("{:x}", sha2::Sha256::digest(fs::read(&jdk).unwrap()));
-    assert!(digest.starts_with(JDK), "DDB_JDK is not the pinned JDK");
+    for (name, path, pin) in [("DDB_JDK", &jdk, JDK), ("DDB_AAPT2", &aapt2, AAPT2), ("DDB_APKSIG", &apksig, APKSIG)] {
+        assert!(format!("{:x}", sha2::Sha256::digest(fs::read(path).unwrap())).starts_with(pin), "{name} is not the pinned file");
+    }
     run(Command::new("tar").arg("-xzf").arg(&jdk).arg("-C").arg(work.join("jdk")).arg("--strip-components=1"));
     let java = |name: &str| Command::new(work.join("jdk/bin").join(name));
     run(java("jlink").args(["--no-header-files", "--no-man-pages", "--strip-debug", "--add-modules", MODULES, "--output"]).arg(p.join("jre")));
@@ -99,11 +147,10 @@ fn main() {
     api.sort();
     run(java("javac").args(["-source", "8", "-target", "8", "-Xlint:all,-options", "-Werror", "-d"]).arg(work.join("api")).args(&api));
     run(java("jar").args(["--create", "--date=2020-01-01T00:00:00Z", "--file"]).arg(p.join("java/compat.jar")).arg("-C").arg(work.join("api")).arg("."));
-    let apksigner = b.join("android-15/lib/apksigner.jar");
-    copy(&apksigner, p.join("java/apksigner.jar"));
+    copy(&apksig, p.join("java/apksig.jar"));
     copy(b.join("dex2jvm.jar"), p.join("java/dex2jvm.jar"));
-    let broker = ["VerifyNestedApk", "InstallIdentity", "SignedAssetService", "StageInstalledNative"].map(|n| repo.join(format!("runtime/packages/src/{n}.java")));
-    run(java("javac").args(["-Xlint:all", "-Werror", "-cp"]).arg(&apksigner).arg("-d").arg(p.join("java/broker")).args(&broker));
+    let broker = ["VerifyNestedApk", "InstallIdentity", "SignedAssetService", "StageInstalledNative", "ApkSign"].map(|n| repo.join(format!("runtime/packages/src/{n}.java")));
+    run(java("javac").args(["-Xlint:all", "-Werror", "-cp"]).arg(&apksig).arg("-d").arg(p.join("java/broker")).args(&broker));
 
     // The bridge between Java and the ARM64 side, and Android's own libraries
     let lld = b.join("rust/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld");
@@ -132,12 +179,20 @@ fn main() {
 
     // Programs for this computer
     copy(&qemu, p.join("bin/qemu-aarch64"));
-    for name in ["aapt2", "NOTICE.txt", "lib64/libc++.so"] { if b.join("android-15").join(name).exists() { copy(b.join("android-15").join(name), p.join("aapt").join(name)); } }
+    run(java("jar").arg("--extract").arg("--file").arg(&aapt2).args(["aapt2", "NOTICE"]).current_dir(p.join("aapt")));
+    fs::set_permissions(p.join("aapt/aapt2"), fs::Permissions::from_mode(0o755)).unwrap();
     run(Command::new(b.join("rust/bin/cargo")).env("RUSTC", &rustc).env("CARGO_ENCODED_RUSTFLAGS", hide_paths().join("\x1f")).args(["build", "--quiet", "--release", "--locked", "--offline", "--features", "nested-apk-stream", "--bins", "--manifest-path"])
         .arg(repo.join("Cargo.toml")).arg("--target-dir").arg(work.join("reader")));
     for name in ["ddb-nested-apk-reader", "droidbridge"] { copy(work.join("reader/release").join(name), p.join("bin").join(name)); }
     run(Command::new("strip").arg(p.join("bin/droidbridge")));
     run(Command::new("g++").args(["-std=c++17", "-O2", "-s", "-static-libstdc++", "-static-libgcc"]).arg(repo.join("runtime/graphics/replay.cpp")).arg("-o").arg(p.join("bin/viewer")).args(["-lEGL", "-lGLESv2", "-lX11"]));
+
+    // Licenses
+    run(Command::new("cp").arg("-rT").arg(repo.join("tools/runtime-release/licenses")).arg(p.join("licenses")));
+    for name in ["LICENSE", "THIRD_PARTY.md"] { copy(repo.join(name), p.join(name)); }
+    copy(repo.join("tools/runtime-release/sources.lock"), p.join("licenses/sources.lock"));
+    rust_licenses(&b.join("rust/bin/cargo"), &rustc, &[(repo.join("Cargo.toml"), "x86_64-unknown-linux-gnu"), (repo.join("compat/android-zlib/Cargo.toml"), "aarch64-linux-android")], &p.join("licenses/rust.txt"));
+    for path in ["jre/legal/java.base/LICENSE", "bionic/NOTICE.html.gz", "aapt/NOTICE", "licenses/qemu/qemu.txt"] { assert!(p.join(path).exists(), "{path} is missing"); }
 
     check_paths(&p, &[env::var("HOME").unwrap(), repo.display().to_string(), work.display().to_string()]);
 

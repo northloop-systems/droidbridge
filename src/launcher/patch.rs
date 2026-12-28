@@ -269,12 +269,7 @@ fn sign(runtime: &Path, app: &App, folder: &Path) -> Result<String> {
     let signed = (|| {
         output(java("/jre/bin/keytool").args(["-genkeypair", "-keystore", "key", "-storetype", "PKCS12", "-storepass", "droidbridge", "-alias", "patched", "-keyalg", "RSA", "-keysize", "2048",
             "-validity", "36500", "-dname", "CN=Patched by DroidBridge"]))?;
-        for apk in app.apks() {
-            // Splits often do not say which Android they need, so they need the old signature too,
-            // under the name that it always has in app bundles.
-            output(java("/jre/bin/java").args(["-XX:+UseSerialGC", "-Xmx512m", "-jar", "/java/apksigner.jar", "sign", "--ks", "key", "--ks-pass", "pass:droidbridge",
-                "--min-sdk-version", "1", "--v1-signing-enabled", "true", "--v1-signer-name", "BNDLTOOL", "--v2-signing-enabled", "true", "--v3-signing-enabled", "true", "--v4-signing-enabled", "false", apk]))?;
-        }
+        output(java("/jre/bin/java").args(["-XX:+UseSerialGC", "-Xmx512m", "-cp", "/java/broker:/java/apksig.jar", "ApkSign", "sign", "key", "droidbridge", "patched"]).args(app.apks()))?;
         super::prepare::signer(runtime, &folder.join("base.apk"), "the patched app")
     })();
     let _ = fs::remove_file(&key);
