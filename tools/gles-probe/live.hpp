@@ -83,6 +83,12 @@ class Live {
         KeySym symbol=NoSymbol;
         XLookupString(&e,text,sizeof text,&symbol,nullptr);
         // Shift must not turn a digit or punctuation key into another key.
+        // Requests to the audio player: quieter, louder, list the devices.
+        if(symbol>=XK_F8&&symbol<=XK_F10&&!sent){
+            const char *names[]={"/volume-down","/volume-up","/pick-audio"};
+            close(open((dir+names[symbol-XK_F8]).c_str(),O_WRONLY|O_CREAT|O_CLOEXEC,0600));
+            return;
+        }
         int key=sent?sent:androidKey(XLookupKeysym(&e,0));
         if(symbol>=XK_KP_0&&symbol<=XK_KP_9&&!sent)key=androidKey(symbol);
         uint32_t character=e.state&(ControlMask|Mod1Mask)?0:typedCharacter(symbol);

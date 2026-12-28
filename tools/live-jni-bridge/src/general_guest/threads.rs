@@ -110,6 +110,9 @@ fn number(mut n: u32) -> bool {
     emit(&out[pos..])
 }
 
+/// Detach a thread that used `enter`.
+pub(super) unsafe fn leave() { detach(VM.load(Ordering::Acquire) as *mut Vm); }
+
 fn attach_ack(ticket: u32) -> Option<i32> {
     if !emit(b"THREAD_ATTACH ") || !number(ticket) || !emit(b"\n") { return None; }
     let mut line = [0u8; 80];

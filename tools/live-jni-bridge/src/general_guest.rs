@@ -15,6 +15,7 @@ mod softinput;
 mod inspect;
 mod desktop;
 mod refresh;
+mod audio;
 mod keychain;
 mod play;
 mod pool;
@@ -401,7 +402,7 @@ unsafe extern "system" fn send_probe(env:*mut Env,_:Handle,m:Handle,args:Handle)
         refresh::request();
         return;
     }
-    if softinput::call(m, args) { return; }
+    if softinput::call(m, args) || audio::call(m) { return; }
     if m!=tag(4) || FRAME_STAGE!=1 || INVOKE.is_null() || PROXY==0 {return;}
     FRAME_STAGE=2;
     diag_text(b"probe: dispatch handleMessage\0".as_ptr().cast());
@@ -475,7 +476,7 @@ unsafe extern "system" fn offline_void(_: *mut Env, _: Handle, _: Handle) {}
 unsafe extern "system" fn diag_method(_: *mut Env, class: Handle, name: *const c_char, sig: *const c_char) -> Handle {
     if threads::probe_enabled() {
         if let Some(method) = input::method(class, name, sig).or_else(|| trust::method(name, sig))
-            .or_else(|| softinput::method(name, sig)).or_else(|| play::method(class, name)) { return method; }
+            .or_else(|| softinput::method(name, sig)).or_else(|| audio::method(class, name, sig)).or_else(|| play::method(class, name)) { return method; }
         // Keep guest writes in the per-run tmpfs, away from /fixture.
         if (equals(name,b"getCacheDir\0") || equals(name,b"getFilesDir\0"))
             && equals(sig,b"()Ljava/io/File;\0") { return tag(18); }
@@ -742,6 +743,7 @@ unsafe extern "system" fn register(
             if equals(class.cast(),b"bitter/jnibridge/JNIBridge\0") && equals(m.name,b"invoke\0") && equals(m.signature,b"(JLjava/lang/Class;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;\0") {INVOKE=m.function;}
             if equals(class.cast(),b"com/unity3d/player/UnityPlayer\0") && equals(m.name,b"nativeInjectEvent\0")
                 && equals(m.signature,b"(Landroid/view/InputEvent;I)Z\0") {input::capture(m.function);}
+            audio::capture(class,m.name,m.function);
             if equals(class.cast(),b"com/unity3d/player/UnityPlayer\0") {softinput::capture(m.name,m.signature,m.function);}
             if equals(class.cast(),b"com/unity3d/player/UnityCoreAssetPacksStatusCallbacks\0") && equals(m.name,b"nativeStatusQueryResult\0")
                 && equals(m.signature,b"(Ljava/lang/String;II)V\0") {PACK_RESULT=m.function;}
