@@ -55,7 +55,7 @@ class Speaker:
         keep = 0xFFFFFFFF
         for name in dict.fromkeys((device, "")):
             error = ctypes.c_int()
-            self.stream = self.lib.pa_simple_new(None, b"Among Us", 1, name.encode() or None, b"Game",
+            self.stream = self.lib.pa_simple_new(None, b"DroidBridge", 1, name.encode() or None, b"Game",
                                                  Format(3, rate, channels), None, Buffering(keep, size, keep, keep, keep), error)
             if self.stream:
                 log(f"playing {rate} Hz, {channels} channels on {name or 'the default device'}")
@@ -136,7 +136,7 @@ def choose():
     if now not in [name for name, _ in rows]:
         now = "default"
     cells = [cell for name, label in rows for cell in ("TRUE" if name == now else "FALSE", name, label)]
-    return subprocess.Popen(["zenity", "--list", "--radiolist", "--title=Among Us sound", "--text=Play the game's sound on:",
+    return subprocess.Popen(["zenity", "--list", "--radiolist", "--title=Sound", "--text=Play the game's sound on:",
                              "--column=", "--column=Name", "--column=Device", "--hide-column=2", "--print-column=2",
                              "--width=480", "--height=460", "--", *cells], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
 

@@ -1,0 +1,236 @@
+//! Pointer and keyboard input for the package probe. The display library may
+//! export `ddb_pointer_next`; each event it returns becomes a MotionEvent or a
+//! KeyEvent whose getters are answered here. Unity can read an event after the
+//! native call returns, so events live in a small ring instead of a call-scoped
+//! token. Keys typed while a text field is open go to `softinput` instead.
+use super::{dlopen, dlsym, diag_class, diag_text, equals, intern_ascii, patch, softinput, tag, Env, Handle};
+use core::{ffi::c_char, ptr};
+
+type Next = unsafe extern "C" fn(*mut i32, *mut f32, *mut f32) -> i32;
+type Inject = unsafe extern "system" fn(*mut Env, Handle, Handle, i32) -> u8;
+
+#[derive(Clone, Copy)]
+struct Event { action: i32, x: f32, y: f32, time: i64, down: i64, key: i32, meta: i32, typed: i32, repeat: i32, wheel: f32 }
+impl Event {
+    const NONE: Event = Event { action: 0, x: 0.0, y: 0.0, time: 0, down: 0, key: 0, meta: 0, typed: 0, repeat: 0, wheel: 0.0 };
+}
+
+const RING: usize = 256;
+static mut EVENTS: [Event; RING] = [Event::NONE; RING];
+static mut SENT: usize = 0;
+static mut INJECT: Handle = ptr::null_mut();
+static mut NEXT: Option<Next> = None;
+static mut SEARCHED: bool = false;
+
+// The pointer is a mouse. As a touch screen, each click would make the game
+// leave its keyboard controls.
+const MOUSE: i32 = 0x2002;
+const MOUSE_TOOL: i32 = 3;
+const DOWN: i32 = 0;
+const UP: i32 = 1;
+const DRAG: i32 = 2;
+const HOVER: i32 = 7;
+const SCROLL: i32 = 8;
+static mut POINTER: (f32, f32) = (0.0, 0.0);
+const KEYBOARD: i32 = 0x101;
+/// Record actions from this value on are key events: down, then up.
+const KEY_DOWN: i32 = 16;
+/// Android key code.
+const ESCAPE: u32 = 111;
+const KEYS: usize = 320;
+/// When each held key went down, or 0, and how often it has repeated.
+static mut HELD: [(i64, i32); KEYS] = [(0, 0); KEYS];
+/// The character each key last typed: the viewer knows the real layout.
+static mut TYPED: [i32; KEYS] = [0; KEYS];
+/// The KeyCharacterMap of every device.
+static LAYOUT: u8 = 0;
+/// KeyCharacterMap.VIRTUAL_KEYBOARD. Unity takes other devices for gamepads.
+const KEYBOARD_DEVICE: i32 = -1;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Get { Action, One, Zero, Source, ToolType, Time, X, Y, Pressure, None, AxisAt, Obtain, Recycle, Down, Key, Meta, Typed, Repeat, Text, Device, Layout, Character, Buttons }
+
+/// Everything libunity looks up on MotionEvent, KeyEvent and InputEvent.
+static METHODS: &[(&[u8], &[u8], Get)] = &[
+    (b"getAction\0", b"()I\0", Get::Action), (b"getActionMasked\0", b"()I\0", Get::Action),
+    (b"getActionIndex\0", b"()I\0", Get::Zero), (b"getPointerCount\0", b"()I\0", Get::One),
+    (b"getPointerId\0", b"(I)I\0", Get::Zero), (b"getToolType\0", b"(I)I\0", Get::ToolType),
+    (b"getSource\0", b"()I\0", Get::Source), (b"getDeviceId\0", b"()I\0", Get::Device),
+    (b"getFlags\0", b"()I\0", Get::Zero), (b"getMetaState\0", b"()I\0", Get::Meta),
+    (b"getButtonState\0", b"()I\0", Get::Buttons), (b"getHistorySize\0", b"()I\0", Get::Zero),
+    (b"getEventTime\0", b"()J\0", Get::Time), (b"getDownTime\0", b"()J\0", Get::Down),
+    (b"getHistoricalEventTime\0", b"(I)J\0", Get::Time),
+    (b"getX\0", b"(I)F\0", Get::X), (b"getY\0", b"(I)F\0", Get::Y),
+    (b"getPressure\0", b"(I)F\0", Get::Pressure), (b"getPressure\0", b"()F\0", Get::Pressure),
+    (b"getSize\0", b"(I)F\0", Get::None), (b"getOrientation\0", b"()F\0", Get::None),
+    (b"getTouchMajor\0", b"(I)F\0", Get::None), (b"getTouchMinor\0", b"(I)F\0", Get::None),
+    (b"getAxisValue\0", b"(I)F\0", Get::AxisAt), (b"getAxisValue\0", b"(II)F\0", Get::AxisAt),
+    (b"obtain\0", b"(Landroid/view/MotionEvent;)Landroid/view/MotionEvent;\0", Get::Obtain),
+    (b"recycle\0", b"()V\0", Get::Recycle),
+    (b"<init>\0", b"(Landroid/view/KeyEvent;)V\0", Get::Obtain),
+    (b"getKeyCode\0", b"()I\0", Get::Key), (b"getScanCode\0", b"()I\0", Get::Zero),
+    (b"getRepeatCount\0", b"()I\0", Get::Repeat),
+    (b"getUnicodeChar\0", b"()I\0", Get::Typed), (b"getUnicodeChar\0", b"(I)I\0", Get::Typed),
+    (b"load\0", b"(I)Landroid/view/KeyCharacterMap;\0", Get::Layout), (b"get\0", b"(II)I\0", Get::Character),
+    (b"getCharacters\0", b"()Ljava/lang/String;\0", Get::Text),
+];
+
+pub(super) unsafe fn capture(function: Handle) { INJECT = function; }
+
+unsafe fn find(h: Handle) -> Option<Event> {
+    (0..RING).find(|&i| ptr::addr_of_mut!(EVENTS[i]).cast() == h).map(|i| EVENTS[i])
+}
+fn layout(h: Handle) -> bool { h == ptr::addr_of!(LAYOUT) as Handle }
+pub(super) unsafe fn event(h: Handle) -> bool { layout(h) || find(h).is_some() }
+/// The Java class of an event.
+pub(super) unsafe fn class(h: Handle) -> Option<&'static [u8]> {
+    if layout(h) { return Some(b"android/view/KeyCharacterMap\0"); }
+    find(h).map(|e| if e.key != 0 { b"android/view/KeyEvent\0".as_slice() } else { b"android/view/MotionEvent\0" })
+}
+
+pub(super) unsafe fn method(class: Handle, name: *const c_char, sig: *const c_char) -> Option<Handle> {
+    if !diag_class(class) || !(equals(class.cast(), b"android/view/MotionEvent\0")
+        || equals(class.cast(), b"android/view/KeyEvent\0") || equals(class.cast(), b"android/view/InputEvent\0")
+        || equals(class.cast(), b"android/view/KeyCharacterMap\0")) { return None; }
+    METHODS.iter().find(|m| equals(name, m.0) && equals(sig, m.1)).map(|m| ptr::from_ref(m) as Handle)
+}
+fn getter(method: Handle) -> Option<Get> {
+    METHODS.iter().find(|m| ptr::from_ref(*m) as Handle == method).map(|m| m.2)
+}
+/// First general-purpose argument of an AArch64 `va_list`.
+unsafe fn argument(args: Handle) -> i64 {
+    #[repr(C)] struct Va { stack: *const i64, top: *const u8, fp: *const u8, offset: i32, v: i32 }
+    let Some(a) = args.cast::<Va>().as_ref() else { return 0; };
+    if a.offset < 0 { *a.top.offset(a.offset as isize).cast::<i64>() } else { *a.stack }
+}
+
+pub(super) unsafe extern "system" fn call_int(_: *mut Env, object: Handle, method: Handle, args: Handle) -> i32 {
+    if layout(object) && getter(method) == Some(Get::Character) {
+        return usize::try_from(argument(args) as i32).ok().filter(|k| *k < KEYS).map_or(0, |k| TYPED[k]);
+    }
+    let Some(event) = find(object) else { return 0; };
+    match getter(method) {
+        Some(Get::Action) => event.action,
+        Some(Get::One) => 1,
+        Some(Get::Source) => if event.key != 0 { KEYBOARD } else { MOUSE },
+        Some(Get::ToolType) => MOUSE_TOOL,
+        // The primary button, while it is held.
+        Some(Get::Buttons) => i32::from(matches!(event.action, DOWN | DRAG)),
+        Some(Get::Device) => if event.key != 0 { KEYBOARD_DEVICE } else { 0 },
+        Some(Get::Key) => event.key,
+        Some(Get::Meta) => event.meta,
+        Some(Get::Typed) => event.typed,
+        Some(Get::Repeat) => event.repeat,
+        _ => 0,
+    }
+}
+pub(super) unsafe extern "system" fn call_float(_: *mut Env, object: Handle, method: Handle, args: Handle) -> f32 {
+    let Some(event) = find(object) else { return 0.0; };
+    let pressure = if matches!(event.action, DOWN | DRAG) { 1.0 } else { 0.0 };
+    match getter(method) {
+        Some(Get::X) => event.x,
+        Some(Get::Y) => event.y,
+        Some(Get::Pressure) => pressure,
+        // AXIS_X, AXIS_Y, AXIS_PRESSURE and AXIS_VSCROLL.
+        Some(Get::AxisAt) => match argument(args) as i32 { 0 => event.x, 1 => event.y, 2 => pressure, 9 => event.wheel, _ => 0.0 },
+        _ => 0.0,
+    }
+}
+pub(super) unsafe fn call_long(object: Handle, method: Handle) -> i64 {
+    match (find(object), getter(method)) {
+        (Some(event), Some(Get::Time)) => event.time,
+        (Some(event), Some(Get::Down)) => event.down,
+        _ => 0,
+    }
+}
+/// A copy may share the original: ring entries never change while in use.
+pub(super) unsafe fn copied(method: Handle, args: Handle) -> Option<Handle> {
+    if getter(method) == Some(Get::Layout) { return Some(ptr::addr_of!(LAYOUT) as Handle); }
+    // Only KeyEvents that carry no key code have characters.
+    if getter(method) == Some(Get::Text) { return Some(intern_ascii(b"\0".as_ptr().cast()).unwrap_or(ptr::null_mut())); }
+    if getter(method) != Some(Get::Obtain) { return None; }
+    let source = argument(args) as Handle;
+    Some(if event(source) { source } else { ptr::null_mut() })
+}
+
+/// Real time in nanoseconds, on the clock SystemClock.uptimeMillis uses.
+pub(super) unsafe fn uptime() -> i64 {
+    unsafe extern "C" { fn clock_gettime(clock: i32, out: *mut [i64; 2]) -> i32; }
+    let mut now = [0i64; 2];
+    if clock_gettime(1, &mut now) != 0 { return 0; }
+    now[0] * 1_000_000_000 + now[1]
+}
+
+/// Turn a key record into an event. The viewer packs the Android key code and
+/// meta state into the first value and the typed character into the second.
+unsafe fn key(action: i32, code: u32, typed: u32, time: i64) -> Option<Event> {
+    let (key, meta) = ((code & 0xffff) as i32, (code >> 16) as i32);
+    let held = &mut *ptr::addr_of_mut!(HELD).cast::<(i64, i32)>().add(usize::try_from(key).ok().filter(|k| (1..KEYS).contains(k))?);
+    let up = action != KEY_DOWN;
+    if !up { TYPED[key as usize] = typed as i32; }
+    // A release without a press, such as one typed into a text field.
+    if up && held.0 == 0 { return None; }
+    if held.0 == 0 { *held = (time, 0); } else if !up { held.1 += 1; }
+    let event = Event { action: i32::from(up), time, down: held.0, key, meta, typed: typed as i32,
+        repeat: if up { 0 } else { held.1 }, ..Event::NONE };
+    if up { *held = (0, 0); }
+    Some(event)
+}
+
+unsafe fn held(code: u32) -> bool {
+    let key = (code & 0xffff) as usize;
+    key < KEYS && (*ptr::addr_of!(HELD).cast::<(i64, i32)>().add(key)).0 != 0
+}
+
+unsafe fn send(env: *mut Env, inject: Inject, event: Event) {
+    let i = SENT % RING;
+    SENT += 1;
+    EVENTS[i] = event;
+    if inject(env, tag(3), ptr::addr_of_mut!(EVENTS[i]).cast(), 0) == 0 { diag_text(b"input event refused\0".as_ptr().cast()); }
+}
+
+/// Hand waiting input to Unity, as its View does before a frame.
+pub(super) unsafe fn deliver(env: *mut Env) {
+    if INJECT.is_null() { return; }
+    if !SEARCHED {
+        SEARCHED = true;
+        let module = dlopen(b"/fixture/libEGL.so\0".as_ptr(), 2);
+        let next = if module.is_null() { ptr::null_mut() } else { dlsym(module, b"ddb_pointer_next\0".as_ptr()) };
+        if !next.is_null() { NEXT = Some(core::mem::transmute::<Handle, Next>(next)); }
+    }
+    let Some(next) = NEXT else { return; };
+    let inject: Inject = core::mem::transmute(INJECT);
+    // A mouse can report far more moves than there are frames; the last counts.
+    let mut moved: Option<Event> = None;
+    for _ in 0..RING / 2 {
+        let (mut action, mut x, mut y) = (0, 0.0f32, 0.0f32);
+        if next(&mut action, &mut x, &mut y) == 0 { break; }
+        let time = uptime() / 1_000_000;
+        let event = if action == KEY_DOWN || action == KEY_DOWN + 1 {
+            let code = x.to_bits();
+            if action == KEY_DOWN && !held(code) && patch::key((code & 0xffff) as i32, (code >> 16) as i32, softinput::open()) {
+                // The patch dealt with what the field was for.
+                if code & 0xffff == ESCAPE { softinput::typed(ESCAPE as i32, 0); }
+                let _ = key(action, x.to_bits(), 0, time); // Its repeats are not new presses.
+                continue;
+            }
+            // A key held since before the field opened does not type into it.
+            if action == KEY_DOWN && !held(x.to_bits()) && softinput::typed((x.to_bits() & 0xffff) as i32, y.to_bits()) { continue; }
+            let Some(event) = key(action, x.to_bits(), y.to_bits(), time) else { continue; };
+            event
+        } else {
+            if !matches!(action, DOWN | UP | DRAG | HOVER | SCROLL) || !x.is_finite() || !y.is_finite() { continue; }
+            if action != SCROLL { POINTER = (x, y); }
+            Event { action, x: POINTER.0, y: POINTER.1, time, down: time, wheel: if action == SCROLL { y } else { 0.0 }, ..Event::NONE }
+        };
+        if event.key == 0 && matches!(action, DRAG | HOVER) {
+            if let Some(last) = moved.filter(|last| last.action != action) { send(env, inject, last); }
+            moved = Some(event);
+            continue;
+        }
+        if let Some(last) = moved.take() { send(env, inject, last); }
+        send(env, inject, event);
+    }
+    if let Some(last) = moved { send(env, inject, last); }
+    softinput::deliver(env);
+}

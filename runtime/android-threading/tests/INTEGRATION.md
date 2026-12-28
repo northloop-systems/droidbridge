@@ -1,7 +1,7 @@
 # In-process Android threading contract (DroidBridge)
 
 The runtime source is in `runtime/android-threading/src/android/os/`. Include these
-Java files alongside the existing `tools/managed-boot/api` sources in the **host
+Java files alongside the existing `runtime/android/api` sources in the **host
 compatibility JAR**, compiling to Java 8 bytecode. Do not put these definitions in
 the signed fixture's DEX or use the SDK's throwing stubs at runtime.
 

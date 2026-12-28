@@ -148,7 +148,7 @@ fn native_plan_only_when_one_abi_covers_observed_libraries() {
     let output = app(&[Path::new("plan"), &full]);
     assert!(output.status.success());
     assert!(String::from_utf8(output.stdout).unwrap()
-        .contains("DDB cannot install or run Android apps yet."));
+        .contains("This classifies CPU requirements only."));
 
     let partial = dir.save("partial.apk", &apk(&[
         ("lib/x86_64/liba.so", &elf(2, 62)),

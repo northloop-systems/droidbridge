@@ -45,7 +45,7 @@ if [[ $# -ge 12 ]]; then
     backend='host EGL/GLES3 draw'
 fi
 expected=e85dd84829340ec2bf517f8062d616137e034593b7a4a4e1267c123233745e92
-bash "$tools/managed-boot/run-managed-boot-fixture.sh" "$1" "$2" "$3" "$4" "$candidate" "$6" "$7" "$8" "$9" "${10}" "${bionic_args[@]}"
+bash "$tools/../runtime/android/run-managed-boot-fixture.sh" "$1" "$2" "$3" "$4" "$candidate" "$6" "$7" "$8" "$9" "${10}" "${bionic_args[@]}"
 if [[ $# -ge 13 ]]; then
     for number in 1 4; do
         surface_args=()

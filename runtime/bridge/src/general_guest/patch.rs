@@ -1,0 +1,86 @@
+//! A patch for one app, supplied by its launcher as `patch.so` in the live
+//! directory. DroidBridge itself changes no app. docs/patches.md describes the
+//! interface. Everything here runs on the app's main thread, between frames.
+use super::{diag_text, dlopen, dlsym, Handle};
+use core::{ffi::{c_char, CStr}, mem::transmute, ptr};
+
+const VERSION: usize = 1;
+/// What a patch can use.
+#[repr(C)]
+struct Host {
+    version: usize,
+    /// A symbol of one of the app's libraries, or null.
+    find: unsafe extern "C" fn(library: *const c_char, name: *const c_char) -> Handle,
+    log: unsafe extern "C" fn(text: *const c_char),
+    /// Whether the launcher was given `--option NAME`.
+    option: unsafe extern "C" fn(name: *const c_char) -> i32,
+}
+static HOST: Host = Host { version: VERSION, find, log, option };
+
+type Frame = unsafe extern "C" fn();
+type Key = unsafe extern "C" fn(code: i32, meta: i32, typing: i32) -> i32;
+type Submit = unsafe extern "C" fn() -> i32;
+static mut LOADED: bool = false;
+static mut FRAME: Option<Frame> = None;
+static mut KEY: Option<Key> = None;
+static mut SUBMIT: Option<Submit> = None;
+
+unsafe extern "C" fn log(text: *const c_char) { diag_text(text); }
+/// `before`, `name` and `after` as one C string.
+unsafe fn join<'a>(out: &'a mut [u8; 256], before: &[u8], name: *const c_char, after: &[u8]) -> Option<&'a CStr> {
+    if name.is_null() { return None; }
+    let name = CStr::from_ptr(name).to_bytes();
+    if name.is_empty() || name.contains(&b'/') || before.len() + name.len() + after.len() >= out.len() { return None; }
+    let mut at = 0;
+    for part in [before, name, after, b"\0"] {
+        out[at..at + part.len()].copy_from_slice(part);
+        at += part.len();
+    }
+    CStr::from_bytes_with_nul(&out[..at]).ok()
+}
+unsafe fn exists(path: &CStr) -> bool {
+    extern "C" { fn access(path: *const c_char, mode: i32) -> i32; }
+    access(path.as_ptr(), 4) == 0
+}
+/// Where the guest has the app's library NAME, as in libNAME.so, if it has it.
+pub(super) unsafe fn library(name: *const c_char) -> Option<Handle> {
+    let mut path = [0; 256];
+    let path = join(&mut path, b"/fixture/lib", name, b".so").filter(|p| exists(p))?;
+    super::intern_ascii(path.as_ptr())
+}
+unsafe extern "C" fn find(name: *const c_char, symbol: *const c_char) -> Handle {
+    let mut path = [0; 256];
+    let Some(path) = join(&mut path, b"/fixture/", name, b"") else { return ptr::null_mut(); };
+    let module = dlopen(path.as_ptr().cast(), 2);
+    if module.is_null() || symbol.is_null() { ptr::null_mut() } else { dlsym(module, symbol.cast()) }
+}
+unsafe extern "C" fn option(name: *const c_char) -> i32 {
+    let mut path = [0; 256];
+    i32::from(join(&mut path, b"/ddb-live/option-", name, b"").is_some_and(|p| exists(p)))
+}
+
+unsafe fn load() {
+    if !exists(c"/ddb-live/patch.so") { return; }
+    let module = dlopen(c"/ddb-live/patch.so".as_ptr().cast(), 2);
+    let symbol = |name: &CStr| if module.is_null() { module } else { dlsym(module, name.as_ptr().cast()) };
+    let start = symbol(c"ddb_patch_start");
+    if start.is_null() || transmute::<Handle, unsafe extern "C" fn(*const Host) -> i32>(start)(&HOST) == 0 {
+        diag_text(c"the app's patch does not load".as_ptr());
+        return;
+    }
+    // Each of these is optional; a null pointer becomes None.
+    FRAME = transmute::<Handle, Option<Frame>>(symbol(c"ddb_patch_frame"));
+    KEY = transmute::<Handle, Option<Key>>(symbol(c"ddb_patch_key"));
+    SUBMIT = transmute::<Handle, Option<Submit>>(symbol(c"ddb_patch_submit"));
+    diag_text(c"the app's patch is loaded".as_ptr());
+}
+/// Before each frame.
+pub(super) unsafe fn frame() {
+    if !LOADED { LOADED = true; load(); }
+    if let Some(frame) = FRAME { frame(); }
+}
+/// A key was pressed. Returns true if the app should not see it.
+pub(super) unsafe fn key(code: i32, meta: i32, typing: bool) -> bool { KEY.is_some_and(|key| key(code, meta, i32::from(typing)) != 0) }
+/// Enter was pressed in a text field, and the app has the text. Returns true
+/// if the field should stay open for more.
+pub(super) unsafe fn submit() -> bool { SUBMIT.is_some_and(|submit| submit() != 0) }

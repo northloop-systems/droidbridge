@@ -19,7 +19,7 @@ identity integration. Poll uses level-triggered Linux semantics; it is not a
 claim of complete AOSP epoll behavioral equivalence. ALooper_pollAll is a
 legacy finite-time callback loop; prefer pollOnce for explicit wakes.
 
-The existing `tools/managed-boot/tests/external-native/run.sh --ndk` authored
+The existing `runtime/android/tests/external-native/run.sh --ndk` authored
 signed test resolves the real libandroid registry, exercises fd/ident/data,
 callback removal, no-event timeout, explicit wake, a real second pthread
 waking the owner and stale thread Looper refusal, then produces the existing

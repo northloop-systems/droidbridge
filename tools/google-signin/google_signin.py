@@ -76,7 +76,7 @@ def login():
     cookies.set_accept_policy(WebKit2.CookieAcceptPolicy.ALWAYS)
     view = WebKit2.WebView.new_with_context(context)
     view.get_settings().set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.NEVER)
-    window = Gtk.Window(title="Sign in to Google for Among Us")
+    window = Gtk.Window(title="Sign in to Google")
     window.set_default_size(520, 760)
     address = Gtk.Label(margin=6, selectable=True, ellipsize=3)
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)

@@ -1,0 +1,511 @@
+# Launch a separately built signed developer APK
+
+This entrypoint takes an **already built, developer-owned, explicitly admitted**
+APK set, not the generated JNI/Unity proof. Pin one known signing certificate
+from your own build, the expected package, and the selected base + up to
+seven assets-only splits. Supply the pinned SDK/JDK/DEX translator and the
+repository's built reader/renderer using existing headless tooling.
+
+```sh
+bash runtime/android/run-signed-apk.sh \
+    SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR \
+    DDB_NESTED_APK_READER DDB_MANAGED_FIXTURE \
+    EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]
+```
+
+Both APK v2 and v3 signatures and the explicit cert pin must pass on the
+private copies. The separate signed asset broker checks the exact selected
+members, package/version/split closure and signer agreement again before
+starting the guest. Base DEX must translate to its exact JVM class inventory.
+A separate app classloader and the existing isolated JVM child launch the
+manifest's sole enabled MAIN/LAUNCHER Activity, with startup Application,
+providers, permissions and real assets; neither guest sees the source APKs.
+A failed signature, split, translation, lifecycle or renderer publishes no
+output. Only a completed bounded 32×24 software Canvas frame and translated
+class inventory are published. Package storage is disposable for this initial
+one-launch CLI; it does not mount existing user data.
+
+The default launch lane refuses native modules and DEX native declarations
+with the actual method descriptor. An explicit, separate installed-native
+profile accepts one developer-owned ARM64 entry module in the base APK
+or a verified ARM64 configuration split in dependency mode,
+supported static scalar declarations `()I`, `(I)I`, `()V` on the admitted
+Activity, and separately built trusted runtime tools. The admitted methods
+are registered by the actual Bionic/QEMU module through JNI_OnLoad and their
+scalar results reach the real Activity. The guest receives no original APK,
+and only verified module bytes under a private staging filename. The ARM64
+guest must terminate successfully before frame publication.
+
+```sh
+bash runtime/bridge/build-installed-native.sh CROSS LIBLLVM LLD RUSTC RUNTIME_TOOLS BIONIC
+bash runtime/android/run-signed-apk.sh --installed-native ENTRY_BASENAME RUNTIME_TOOLS \
+    QEMU CROSS LIBLLVM LLD BIONIC SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR \
+    DDB_NESTED_APK_READER DDB_MANAGED_FIXTURE EXPECTED_PACKAGE EXPECTED_CERT_SHA256 \
+    NEW_OUTPUT_DIR BASE_APK [ASSET_SPLIT_APK ...]
+```
+
+This remains a bounded developer launch lane, **not an arbitrary Android
+runtime**: no unsupported native descriptors, no code/resource-bearing splits,
+multiple launch targets, or unknown Android API emulation. It does not implement Unity
+native boot, hardware graphics or a persistent interactive session. An
+unavailable Android class/method is diagnosed, never fabricated. Native admission never silently falls back to loading a package ELF; unsupported loader/library/descriptor contracts are refused before publication. The headless sandbox is an existing bounded test
+isolation mechanism, not a claim that all hostile APKs are safe.
+
+Independent SDK build, launch through this entrypoint, exact asset-derived
+frame, wrong cert, missing required split and native-declaration controls:
+
+```sh
+bash runtime/android/tests/external-apk/run.sh \
+    SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR DDB_NESTED_APK_READER DDB_MANAGED_FIXTURE
+```
+
+
+The external-native acceptance builds the DDB runtime and an independent
+developer ARM64 module with three registered scalar methods, signs the
+base and assets-only split in a separate build step, then invokes the
+same launcher. The actual ARM64 state/argument/result/void side effect
+and signed split asset determine the expected exact 32×24 Canvas pixels.
+
+For an entry module that calls Bionic `dlopen` on another signed library,
+pass a leading `--dynamic-module=libhelper.so` before the NDK and installed
+profile options. Repeat for up to 31 distinct additional roots. Each must
+exist in the verified APK set and pass the same name, ABI, ELF, size and
+dependency checks as the entry. Every app library must be reachable from
+the entry or a selected root. The guest searches pinned Bionic first and
+then the private read-only staged directory. The entry keeps its original
+basename alongside the harness alias. Without this option the launcher
+retains single-root admission and requires `$ORIGIN` for app dependencies.
+This supports native runtime lookup, without invoking extra JNI registration
+hooks on the app's behalf. The `external-native/run.sh --dynamic` test
+checks default refusal and uses a separately signed ARM64 split without
+a resource table to derive the output frame through `dlopen` and `dlsym`.
+
+For a developer APK that uses normal Android `System.loadLibrary("name")`
+rather than the explicit prebound scalar fixture contract, use the same
+arguments with `--installed-native-load` instead of `--installed-native`.
+Only exact direct translated method references are relinked to the admitted
+loader; the source signed APK, bytecode bodies, and DEX-to-class inventory
+remain unchanged. The library name must match the admitted entry basename;
+there is no host library search. Registration uses the actual class without
+initializing it before Application startup; repeat loads of the admitted
+library are idempotent, and a missing/invalid load does not publish a frame.
+
+The external-native acceptance run with `--normal-load` constructs an ordinary
+Android Application that loads from onCreate, an Activity that makes an actual
+ARM64 JNI call in its static initializer, and a repeated load. Separate signed
+manifest controls exercise invalid and missing loads without changing DEX
+or native module bytes.
+
+The explicit `--installed-general` profile adds multiple actual declaring
+classes, independent static and instance methods and primitive JNI signatures:
+zero or one int/long/boolean argument and void/int/long/boolean return. The
+signed DEX method inventory includes every owner, name, descriptor and
+staticness. The JVM verifies those declarations against actual app classes
+without initializing them; ARM64 JNI_OnLoad has to register **all** admitted
+methods before Java receives acknowledgment. Unknown descriptors and
+incomplete registration are refused. Ordinary Application loadLibrary and
+Activity initialization are preserved, even when the launcher Activity owns no
+native methods. Actual typed calls use registered pointers and the real
+instance receiver class; this is not a generic JNI object/reference runtime.
+
+Native launch profiles can stage a bounded, signed, reachable ARM64 dependency
+graph. Use the optional `--ndk-scalar-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET`
+prefix before the native profile to enable the separately built
+libandroid (AConfiguration-only) and liblog (bounded stderr) registry.
+Build the registry with:
+
+```sh
+bash runtime/bridge/build-installed-ndk.sh RUSTC LLD BIONIC TRUSTED_NDK_DIR
+```
+
+The selected signed native graph must resolve every dependency without
+unselected modules or runtime-name shadowing. Only registry libraries
+explicitly requested by graph admission are copied and their SHA-256
+receipts verified. Unknown Android libraries/symbols, absent helper splits or
+exceeded native byte budget fail closed. No broader Android or Unity
+compatibility claim is made.
+
+Run the existing independently built external-native acceptance with
+`--general` for actual non-Activity multi-owner instance JNI long/boolean
+semantics and missing registration refusal, or `--ndk` for a separately
+signed helper-library split, its real constructor, AConfiguration and
+Android log output participating in an exact asset-derived software frame.
+
+The general profile additionally admits exact void method descriptors
+`(Ljava/lang/String;)V`, `(ILjava/lang/String;J)V`, `(II)V`, `(JJ)V`,
+`(JJZ)V`, and `(Ljava/lang/Object;)V`. Strings are nullable and bounded
+to 2048 UTF-16 code units / 6144 modified-UTF-8 bytes; the host obtains
+actual HotSpot JNI string data, and the guest exposes scoped JNI string
+handles, getters and matching releases. Object arguments are null or an
+actual instance of an exact admitted declaring class; aliases and
+GetObjectClass are grounded in actual JVM objects. Unsupported/oversized
+arguments terminate before frame publication. Arbitrary object methods,
+arrays, reference results, other JNI descriptors and classes are not
+implemented by this bounded profile.
+
+The independent developer acceptance `external-native/run.sh --payload`
+uses actual normal Application library loading and an independently
+compiled ARM64 module. Its exact signed DEX declares native string,
+multiargument and object methods on a non-Activity owner. Embedded NUL,
+UTF-16 surrogate pairs, modified-UTF-8 bytes, both pointer releases,
+nullable values, primitive extrema, object identity and signed asset data
+must all be accepted before its exact Canvas frame. Separate signed
+manifest variants exercise foreign object and oversized String rejection.
+
+## Actual installed native EGL window frame
+
+The explicit `--ndk-surface-v1` registry and
+`--installed-general-surface` launch profile together admit
+`(Landroid/view/Surface;)I` on a declared native owner. This profile uses
+ordinary Android Application loading and the actual managed Surface
+object created through SurfaceHolder, not fixture dimensions or a guest
+pointer. The trusted JVM reads one live generation/width/height snapshot
+before and after the native call. A retired/null/unattached Surface
+cannot become a native window. The worker issues a scoped ANativeWindow,
+and EGL window-surface calls target a bounded headless real Mesa renderer.
+The supervisor compares the actual Mesa readback with the posted native
+window bytes and retains one frame only after clean guest/JVM/asset service
+completion. This is first-frame developer compatibility, not a full
+interactive Unity/Android platform.
+
+```sh
+bash runtime/bridge/build-installed-surface.sh RUSTC LLD BIONIC TRUSTED_SURFACE_DIR
+bash runtime/android/run-signed-apk.sh \
+    --ndk-surface-v1 TRUSTED_SURFACE_DIR NATIVE_BYTE_BUDGET \
+    --installed-general-surface ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC \
+    SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR DDB_NESTED_APK_READER DDB_MANAGED_FIXTURE \
+    EXPECTED_PACKAGE EXPECTED_CERT_SHA256 NEW_OUTPUT_DIR BASE_APK [ASSET_SPLITS ...]
+```
+
+The new private output includes actual `frame.rgba`, the RGB conversion
+`frame.ppm`, and `surface.txt` (generation width height), plus a separately
+named `canvas.commands` managed lifecycle receipt and translated class
+inventory. The latter is never substituted for the displayed native frame.
+The independent `runtime/android/tests/external-surface/run.sh` builds
+and signs the developer package separately, renders a 40×30 SurfaceHolder
+frame through real native EGL, checks source asset-derived pixels, verifies
+native-window token retirement and managed destruction, and rejects signed
+null/unattached/retired Surface variants. The existing signed Window
+lifecycle suite additionally checks live resize preserves generation, invalid
+layout rollback, replacement, and hide/destroy invalidation.
+
+The general JNI profile additionally admits `([B)V`, `([I)V`, `()[B`,
+`()[I`, `([B)[B`, and `([I)[I`. The trusted JVM reads actual bounded
+byte/int arrays (4096 bytes or 1024 ints), and the guest provides scoped
+JNI GetArrayLength, Get/Set*ArrayRegion, New*Array and identity functions.
+Verified mutations are written back to the actual input array. A native
+return is null, the actual input alias, or a valid newly allocated typed
+array represented by a real JVM New*Array result; unsupported references,
+types, lengths or regions abort without output. Arbitrary arrays and other
+reference returns remain unsupported.
+
+The independently authored `external-native/run.sh --arrays` test
+checks signed extrema, real mutation/writeback, native-created zero
+initialization and return values, Java reference identity, and nulls before
+the asset-derived software frame. Four separately signed negative variants
+verify oversized byte/int arrays, out-of-bounds JNI region and wrong local
+return reference refusal.
+
+The explicit `--installed-general-assets` profile, paired with
+`--ndk-scalar-v1` and signed graph admission of libandroid, adds
+`(Landroid/content/res/AssetManager;)I`. The trusted JVM checks the
+actual object is the current package's still-open process AssetManager on
+the owner thread before and after the native call. A caller-created
+same-class manager, null, closed or retired manager is not valid.
+The Java and native guests receive separate inherited request/reply pipes
+bound to the same exact signed package asset broker. Actual ARM64
+AAssetManager_fromJava obtains a scoped capability, supports bounded
+AAsset_open/read/seek/length/remaining and directory open/next/rewind/close,
+and revokes every manager/file/dir at return. Multiple scoped native calls
+reuse the authenticated session but not previous tokens; the final native
+broker END must be acknowledged before frame publication.
+
+Run `runtime/android/tests/external-native-assets/run.sh` with the same
+pinned SDK, converter, reader, renderer and ARM64 runtime toolchain
+arguments. It separately builds a developer APK and asset-only split,
+reads/rewinds/ranges/listings through two actual native AssetManager scopes,
+intentionally leaves handles for scope teardown, checks stale tokens,
+and independently verifies the same bytes through Java AssetManager before
+drawing its frame. Signed null/closed controls fail without output.
+
+General JNI also supports exact `()Ljava/lang/String;` and
+`(Ljava/lang/String;)Ljava/lang/String;`. Guest NewString/NewStringUTF
+constructs bounded UTF-16 or canonical modified UTF-8; host JNI creates an
+actual Java String and verifies both representations. Results can be null,
+the actual input alias, or a current valid new local string; malformed
+modified UTF-8 and wrong/retired local return references are refused.
+The independent `external-native/run.sh --strings` acceptance checks
+embedded NUL, surrogate pairs, alias and fresh object identity, nullable
+returns, and three separately signed invalid-reference/encoding controls.
+The distinct `--ndk-audio-v1 TRUSTED_NDK_DIR NATIVE_BYTE_BUDGET` and
+`--installed-general-audio` profiles enable actual signed app OpenSL ES
+through a dedicated inherited PCM/acknowledgment transport and bounded
+asynchronous capture worker. Build the registry with:
+
+```sh
+bash runtime/bridge/build-installed-audio.sh RUSTC LLD BIONIC TRUSTED_NDK_DIR
+```
+
+The signed graph must request libOpenSLES.so; no audio device or
+audio playback is opened. A successful run publishes actual `audio.wav`
+(stereo PCM16 48k, up to 512 packets) with the managed Canvas receipt.
+The app must create/use/retire actual supported OpenSL queue/player/mix/engine
+objects, the capture worker must finish and ACK, and the guest/session must
+complete cleanly. Unsupported format, missing runtime dependency, absent
+PCM, or live audio objects refuse publication. The independent
+`runtime/android/tests/external-audio/run.sh` builds and signs an app
+that queues six arithmetic-test 480-frame packets with genuine asynchronous
+worker callbacks, exact count/index/60ms position, actual object teardown
+and a sample-by-sample PCM oracle, followed by signed no-audio/leak and
+missing-registry controls.
+
+An explicit `--installed-general-threads` profile adds bounded actual
+JavaVM GetEnv/AttachCurrentThread/DetachCurrentThread for app-created
+native pthreads during admitted primitive JNI calls. Each worker is backed
+by a real attached HotSpot native worker lease, distinct from owner JNIEnv;
+actual worker GetVersion/GetJavaVM and repeated attach/GetEnv identity are
+checked. Detach must complete before returning from the native call.
+A leaked attached thread or owner JNIEnv use by a different thread aborts
+without publishing any output. Broader JNI operations from worker threads
+remain unsupported.
+
+The independent signed `external-native/run.sh --threads` acceptance
+creates and joins two real Bionic pthreads, checks their detached state,
+actual worker attachment and real JVM version/VM identity, repeat attach,
+detach and restored owner environment, followed by the signed asset-derived
+software frame. Separate signed manifest controls exercise leaking an
+attachment and wrong-thread use of the owner JNIEnv.
+The bounded Surface profile now preserves 1–3 actual EGL presentations
+within one live managed Surface scope and at most eight across the process.
+Every frame carries authenticated generation and dimensions; actual Mesa
+readback must still byte-match posted native window storage. Private
+`frames.txt` lists sequential frame index, generation, width, and height.
+Each indexed `frame-N.rgba` and actual RGB conversion `frame-N.ppm` is
+published only after successful whole-session close, with the last indexed
+frame also under `frame.rgba`, `frame.ppm` and `surface.txt`. All
+previous output limits and native Surface identity/retirement checks apply.
+
+For explicit lifecycle acceptance only, `--installed-general-surface-interaction`
+uses the existing bounded interaction driver rather than the normal cold
+one-frame Activity path. Default direct launch does not inject touch
+events. The independently authored signed
+`external-surface/run.sh --multi-frame` verifies two swaps in one original
+32×24 EGL context, actual 40×30 same-generation SurfaceHolder resize, and
+actual 24×16 replacement with a new generation. It checks all four indexed
+pixel/dimension receipts, last aliases, stale EGLSurface/context rejection, native-window retirement, both
+managed Surface retirements, and signed stale-after-present/no-publication,
+null and unattached controls.
+
+### Combined installed native services
+
+The explicit combined profile keeps the exact signed package and dependency
+admission, with both admitted AssetManager and Surface JNI declarations. Build
+the registry with `build-installed-surface.sh RUSTC LLD BIONIC_ROOT NEW_OUT_DIR --combined`.
+Launch using `--ndk-combined-v1 REGISTRY NATIVE_BYTE_BUDGET` and
+`--installed-general-combined ENTRY_BASENAME RUNTIME_TOOLS QEMU CROSS LIBLLVM LLD BIONIC`.
+The registry includes actual libandroid/AAsset, EGL/GLES and OpenSL. The native
+peer receives three distinct owned pipe pairs: AAsset request/reply 3/4,
+audio 5/6 and EGL 7/8; JNI alone uses stdin/stdout. Only the trusted
+supervisor creates these endpoints; no app-selected FD/path or network access.
+The exact managed Surface receipt bounds each native drawing scope while
+the independent audio capture thread handles bounded asynchronous packets.
+Both reference scopes retire independently, audio must end cleanly with
+worker teardown, and the native frame and WAV are atomically published only
+after managed, native, audio and signed asset broker completion. Failure
+publishes neither. Existing scalar, asset, graphics and audio modes are unchanged.
+
+Run `runtime/android/tests/external-combined/run.sh` with the same eleven
+pinned tool arguments as the external-surface test. It independently signs
+one authored Activity calling native AAsset twice, drawing an asset-derived
+40×30 frame through EGL/GLES and capturing six 480-frame PCM packets via a
+distinct Bionic pthread; the fixture verifies every pixel and PCM sample.
+Null AssetManager, null Surface, leaked audio, wrong mode and existing output
+are refused without publishing. This is a bounded developer-app integration,
+not arbitrary JNI concurrency, persistent engine windows, multiple audio
+players, unrestricted native imports, or game launch.
+
+### Opt-in larger managed class inventory
+
+Managed-only developer APKs with more than 20,000 DEX classes can explicitly
+request `--managed-class-budget=N` as a leading option to
+`run-signed-apk.sh`, where 20,001 ≤ N ≤ 50,000. The same cap is enforced both
+per DEX and across all selected DEX class definitions, with a shared
+2,000,000 encoded field/method parse-work cap, duplicate and
+reserved class rejection and exact translated JAR inventory matching.
+The opt-in Python APK and JAR preflight each runs with 512 MiB address space,
+20 CPU seconds, 30 wall seconds and 128 MiB single output limit. Only the
+trusted converter receives a bounded expanded resources profile:
+512 MiB heap, 2 GiB address-space cap, 90 CPU seconds, 120 wall seconds,
+128 MiB single output file cap. The actual app JVM keeps its original
+limits; APK raw and expanded entry caps, signature checks, native admission
+and asset broker bounds are unchanged. Native launch modes explicitly reject
+this option. Large raw pack admission is a separate problem from DEX count.
+
+The independently signed `tests/external-large/run.sh` witness generates
+30,052 classes across two DEX files, loads a class from the second DEX through
+the actual translated app classloader and renders signed split asset color.
+The default 20,000 aggregate cap, insufficient explicit cap, hard-max
+overflow, incompatible native mode and wrong signer all refuse publication.
+A small intentionally malformed synthetic DEX with repeatedly aliased class
+data verifies the aggregate parse-work rejection. The fixture is developer
+owned and does not contain any third-party app code or data.
+### Explicit large asset-only split budget
+
+The optional leading `--asset-split-budget=BYTES` permits a larger set of
+**asset-only** non-base members, not a larger executable or DEX budget.
+The integer must be greater than 128 MiB and at most 1792 MiB. The selected
+raw APK set stays below the 1792 MiB classic-archive bound; both the total
+raw asset-member bytes and total declared expanded asset-member bytes must
+fit the explicit budget. A verified asset-only split may stream a stored
+asset up to 256 MiB. Deflated assets retain the 128 MiB limit.
+Existing native/base size, expanded, graph and module byte limits are unchanged.
+
+A private disk-backed stage is made beside the new output directory (not
+the potentially RAM-backed default temporary directory). It checks enough
+free space for the two exact raw copies, scratch allowance and 2 GiB reserve.
+The private wrapper stores already-compressed APKs without an outer
+Deflate pass. Each original selected member is v2/v3 verified and must match
+the expected certificate. The trusted native stager and asset broker also
+verify and classify the same immutable exact signed view: manifest,
+optional pinned empty resources table, bounded bundletool signing records
+and bounded assets. Feature splits must declare an install-time asset pack
+and an application with only `android:hasCode="false"`. A positive
+strict asset-only role has no DEX, native libraries or split resources; the
+package, version and split identity still have to agree before admission.
+No large raw file is copied into the native staging path; no asset content
+is expanded to disk. The existing broker still has bounded chunk, handle,
+replay, aggregate work and catalog limits. This is not support for arbitrary
+large code-bearing APKs or arbitrary resource tables.
+
+The independently signed `tests/external-large-assets/run.sh` exercises
+135 MiB and 5 MiB generated assets, exact streaming-byte checks, actual ARM64 native
+calls and an exact managed frame, plus default budget, undersized budget,
+wrong signer, large base, malformed path and mixed-code refusals. The
+original test APKs are not changed.
+
+
+### Opt-in larger native scalar app class inventory
+
+A separately built developer-owned APK can explicitly select
+`--native-class-budget=N --installed-general` (20,001–50,000 classes),
+with no NDK registry or additional installed services. This option only
+raises the bounded DEX/JAR class inventory and conversion/relink work limits;
+it retains the managed preflight CPU/address/file limits, unchanged native
+module and method admission, verified signer, exact local class inventory,
+native declaration registration and JNI call bounds. The existing
+`--managed-class-budget` remains managed-only. The actual application
+JVM still runs with the original resource caps.
+
+The signed `tests/external-large-native/run.sh` fixture has 30,053
+developer-authored classes in two DEX files. Its Activity loads the final
+class using its own translated classloader; an admitted ARM64 module
+processes signed split asset color and draws the expected frame. Default,
+too-small, excess, wrong profile, wrong signer and unsupported native
+descriptor controls refuse publication. This is not a general native-game
+or expanded native dependency admission profile.
+
+The class and asset budgets may both be explicitly selected before other
+launch arguments, in either order. Each option is accepted at most once;
+neither implicitly raises the other. The native large-class fixture checks
+both orders against the same signed package and rejects duplicate options.
+
+### Persistent installed Surface context (explicit profile)
+
+The existing strict `--installed-general-surface` profile still requires
+a real present and complete EGL/window retirement within each admitted
+Surface call. The separate `--installed-general-surface-persistent` mode
+uses the same pinned Surface NDK registry and exact typed
+`(Landroid/view/Surface;)I` JNI arguments. It admits one actual initialized
+Mesa EGL context/window across multiple separately validated callbacks:
+an application may bind without presenting, render later, and explicitly
+terminate EGL and release its app-owned window before real managed resize
+or destruction. The retained native owner is pinned to its pthread; the
+window, EGL and GLES capabilities are inactive outside a checked Surface
+callback, and call-local JNI references expire on each return.
+
+The current generation and dimensions must stay identical during a retained
+lease. Resize or replacement requires retirement first and a new context
+with fresh opaque native handles. The host retains the real renderer child
+until actual EGL termination and checks every ANativeWindow post against
+Mesa's exact pixels. No output is published until at least one verified
+present and a fully retired, successful Android and ARM64 session.
+Three presents per context, eight total frames, one retained window/context
+and the existing bounded headless process durations apply. This is not
+unbounded rendering, arbitrary cross-thread graphics, persistent context
+across resize, or an Android desktop window.
+
+The explicit `--installed-general-surface-persistent-interaction` variant
+uses the existing application-driven managed input acceptance fixture.
+Normal persistent mode does not inject those input events.
+
+### Combined persistent native services
+
+The explicit `--installed-general-combined-persistent` mode uses the
+same pinned `--ndk-combined-v1` registry as the strict combined profile
+but retains a real EGL context across validated Surface calls. Native
+asset scopes are still short-lived, tied to the actual current package
+AssetManager and the JNI owner pthread; a copied JNIEnv/reference from
+another pthread does not admit a manager. Existing scoped C handles and
+IPC limits are unchanged. Native OpenSL workers continue to deliver real
+bounded PCM concurrently. The channels remain independent: native assets
+use FDs 3/4, audio uses 5/6, and EGL including the trusted scoped call
+boundary uses 7/8. JNI control never consumes those binary records.
+
+Persistent graphics state is suspended outside actual Surface callbacks.
+The exact current managed generation/geometry must be revalidated on every
+render or retire call, and a context must be explicitly retired before
+resize/replacement; native asset handles must be revoked and audio workers
+joined before final END receipts. Only a clean entire session may publish
+the exact real frames and audio together through the existing atomic
+no-clobber publisher. The three-frame-per-context, eight-frame-per-session
+and PCM/asset bounds are unchanged. No device playback or desktop window
+is implied. The optional `--installed-general-combined-persistent-interaction`
+variant explicitly exercises the authored managed interaction driver; it is
+never enabled automatically.
+
+### Combined persistent services and owner-instance Java callbacks
+
+Use the explicit `--installed-general-combined-persistent-callbacks-interaction`
+interaction-only launch flag with the existing `--ndk-combined-v1` registry to combine the
+persistent Surface lifecycle, native AssetManager access and asynchronous
+PCM capture with bounded app-owned Java callbacks. Callback calls use
+primitive native declarations and the actual owner receiver; graphics and
+asset arguments are still handled only by their separate service calls.
+This does not permit arbitrary JVM object arguments or worker callbacks.
+
+The signed developer-owned witness is
+`runtime/android/tests/external-combined-persistent-callbacks/run.sh`
+with the same eleven pinned tool arguments as the persistent service
+fixture. It checks callback results on two independent receivers across
+all four rendered frames, signed integer extrema, the original graphics
+and audio oracles, ten callback refusals, the nine service refusals and
+mode/output controls. No joint output is published after a refused call.
+
+### Exact app-owned JNI reference inputs
+
+The ordinary explicit general profile accepts one application-defined reference
+parameter with a void or boolean result, e.g.
+`(Ldev/example/Token;)Z`. Its declared parameter class must appear in the
+admitted signed DEX set and resolve in the same managed application loader.
+Argument-only classes do not need native declarations of their own. Exact
+descriptor matching preserves overloads; a non-null actual argument must be
+of precisely that class, not a subclass, framework class, or foreign-loader
+class. Null is supported.
+
+Guest references are opaque, owner-thread, call-local tokens corresponding to
+the actual JVM arguments and their exact class/identity; no object fields or
+host pointer values cross the channel. Retention to another call, arbitrary
+reflection, object construction, object returns and general JNI field access
+are not implemented by this profile. The larger scalar class-budget profile
+does not admit these references.
+
+The developer-owned fixture builds and signs an APK and asset split, exercises
+actual static/instance reference calls and checks the exact resulting Canvas
+pixels. It also rejects subclass input, stale tokens, a foreign Java thread and
+a noncanonical native boolean without publishing any output:
+
+```sh
+bash runtime/android/tests/external-app-ref/run.sh \
+    SDK_BUILD_TOOLS ANDROID_JAR DEX2JVM_JAR DDB_NESTED_APK_READER DDB_MANAGED_FIXTURE \
+    QEMU CROSS LIBLLVM LLD RUSTC BIONIC
+```

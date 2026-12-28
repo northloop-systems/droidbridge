@@ -1,6 +1,6 @@
 [package]
 name = "droidbridge"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.85"
 publish = false
@@ -11,12 +11,11 @@ nested-apk-stream = []
 
 [dependencies]
 crc32fast = "=1.5.6"
+libc = "0.2"
 flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
-
-[dev-dependencies]
 zip = { version = "=4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [[bin]]
 name = "ddb-nested-apk-reader"
-path = "tools/nested-apk-proof/src/reader.rs"
+path = "runtime/packages/src/reader.rs"
 required-features = ["nested-apk-stream"]

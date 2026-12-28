@@ -36,24 +36,7 @@ arbitrary package, and no compatibility inference is made from archive names.
   passed translation coverage, not bytecode/linkage verification against DDB's
   Android APIs or app execution.
 
-## Target: offline Among Us practice
-
-Prior authorized read-only package observation shows version 2026.12.1 (7794)
-has an ARM64 Unity native split and a distinct Unity data split. The latter
-exceeds the current bounded nested APK inspection cap; it is intentionally
-deferred, not missing, verified, or optional. Known native library identities
-include `libunity.so`, `libil2cpp.so`, `libmain.so`, `libEOSSDK.so`,
-`libc++_shared.so` and the Burst library.
-
-The exact launcher reported by the base manifest is
-`com.innersloth.spacemafia.EosUnityPlayerActivity`, derived from bundled
-`UnityPlayerActivity` and Android's `Activity`. Both the declared AndroidX
-component factory and startup provider are defined in the base DEX. The
-manifest declares three enabled, nonexported providers in the launch process;
-no success can be inferred about their onCreate, resources or service requests.
-The app targets Android API 36 (minimum 26), requires GLES3, and declares
-Vulkan optional. Normal initialization must run without rewriting the manifest,
-skipping providers or simulating a protected service.
+## Startup of a real app
 
 DDB's authored route now executes a declared
 [Android component factory](https://developer.android.com/reference/android/app/AppComponentFactory),
@@ -99,5 +82,4 @@ The remaining launch gates, in dependency order:
    requires authentication, anti-cheat, DRM or an online service before practice,
    stop on that real condition; do not patch the package or impersonate a server.
 
-An exact local milestone only updates the gate it demonstrably covers. No
-Among Us boot, main menu or practice session is claimed.
+An exact local milestone only updates the gate it demonstrably covers.

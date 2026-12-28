@@ -3,7 +3,7 @@ name = "runtime-release"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Builds the DroidBridge runtime that launchers such as AmongUsClip download"
+description = "Builds the DroidBridge release archive"
 
 [workspace]
 

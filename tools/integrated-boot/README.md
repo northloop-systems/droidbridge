@@ -1,7 +1,7 @@
 # Integrated DDB headless boot/render fixture
 
 This starts and renders one **authored, signed Android base and asset split**. It is not a generic
-APK launcher or an Among Us result. The runner builds its own fixture; it accepts
+APK launcher. The runner builds its own fixture; it accepts
 no external APK input and never binds a user's library or home directory.
 
 1. Android SDK tools compile the original fixture to DEX, link its manifest and
@@ -62,7 +62,7 @@ no external APK input and never binds a user's library or home directory.
    discard shim, posts the frame, and returns it. The host requires byte equality
    with the selected image and expected SHA-256 on three actual posts.
 
-With the optional [GLES mode](../gles-probe/README.md), the same signed
+With the optional [GLES mode](../../runtime/graphics/README.md), the same signed
 APK native call also draws an indexed color gradient with Mesa OpenGL ES 3 through DDB's
 Bionic EGL/GLES shims, then explicitly tears down the pbuffer and context.
 The resulting real readback, not the reference Canvas raster, is posted and
@@ -123,7 +123,7 @@ generated output is committed. Separate parser policy checks on the generated
 artifact:
 
 ```sh
-bash tools/managed-boot/tests/startup-profile.sh "$sdk/build-tools/35.0.0" \
+bash runtime/android/tests/startup-profile.sh "$sdk/build-tools/35.0.0" \
   "$scratch/new-output/synthetic-fixture.apk" "$JAVA_HOME"
 ```
 
@@ -135,7 +135,7 @@ run the same managed lifecycle with an authored in-memory backend on a Linux JVM
 with user/network namespaces, without SDK, QEMU or a signed APK:
 
 ```sh
-bash tools/managed-boot/tests/run-managed-process-contract.sh
+bash runtime/android/tests/run-managed-process-contract.sh
 ```
 
 ## Persistent Activity and graphics session

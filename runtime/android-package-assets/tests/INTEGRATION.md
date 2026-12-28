@@ -5,7 +5,7 @@ Compile only the new production sources here for the host compatibility JAR:
 - `runtime/android-package-assets/src/ddb/assets/AssetBackend.java`
 - `runtime/android-package-assets/src/android/content/res/AssetManager.java`
 
-Exclude the old `tools/managed-boot/api/android/content/res/AssetManager.java`
+Exclude the old `runtime/android/api/android/content/res/AssetManager.java`
 fixture-palette shim to avoid duplicate class definitions. Application DEX still
 compiles against the official Android SDK. The managed host injects one
 `new AssetManager(verifiedApplicationAssetBackend)` before Application/provider/

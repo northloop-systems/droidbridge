@@ -1,5 +1,4 @@
-//! Builds everything a launcher needs to run an Android game with DroidBridge,
-//! as one archive: runtime-release OUT.tar.zst
+//! Builds DroidBridge as one archive, with everything it needs to run an app: runtime-release OUT.tar.zst
 //! Needs three folders or files that are not in the repository:
 //!   DDB_BOOTSTRAP  target/bootstrap/install, from tools/bootstrap/run.sh
 //!   DDB_BIONIC     the Android runtime folder with libm, from tools/bionic-probe
@@ -54,7 +53,6 @@ fn main() {
     let out = PathBuf::from(env::args_os().nth(1).expect("usage: runtime-release OUT.tar.zst"));
     let out = std::path::absolute(out).unwrap();
     let repo = fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap();
-    let tools = repo.join("tools");
     let work = out.with_extension("work");
     if work.exists() { fs::remove_dir_all(&work).unwrap(); }
     let p = work.join("payload");
@@ -72,35 +70,35 @@ fn main() {
     let java = |name: &str| Command::new(work.join("jdk/bin").join(name));
     run(java("jlink").args(["--no-header-files", "--no-man-pages", "--strip-debug", "--add-modules", MODULES, "--output"]).arg(p.join("jre")));
     let mut api = Vec::new();
-    for folder in ["tools/managed-boot/api", "runtime/android-threading/src", "runtime/android-package-assets/src"] { java_files(&repo.join(folder), &mut api); }
+    for folder in ["runtime/android/api", "runtime/android-threading/src", "runtime/android-package-assets/src"] { java_files(&repo.join(folder), &mut api); }
     api.sort();
     run(java("javac").args(["-source", "8", "-target", "8", "-Xlint:all,-options", "-Werror", "-d"]).arg(work.join("api")).args(&api));
     run(java("jar").args(["--create", "--date=2020-01-01T00:00:00Z", "--file"]).arg(p.join("java/compat.jar")).arg("-C").arg(work.join("api")).arg("."));
     let apksigner = b.join("android-15/lib/apksigner.jar");
     copy(&apksigner, p.join("java/apksigner.jar"));
     copy(b.join("dex2jvm.jar"), p.join("java/dex2jvm.jar"));
-    let broker = ["VerifyNestedApk", "InstallIdentity", "SignedAssetService", "StageInstalledNative"].map(|n| tools.join(format!("nested-apk-proof/src/{n}.java")));
+    let broker = ["VerifyNestedApk", "InstallIdentity", "SignedAssetService", "StageInstalledNative"].map(|n| repo.join(format!("runtime/packages/src/{n}.java")));
     run(java("javac").args(["-Xlint:all", "-Werror", "-cp"]).arg(&apksigner).arg("-d").arg(p.join("java/broker")).args(&broker));
 
     // The bridge between Java and the ARM64 side, and Android's own libraries
     let lld = b.join("rust/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld");
     let (rustc, qemu) = (b.join("rust/bin/rustc"), b.join("usr/bin/qemu-aarch64"));
     let tool = |path: &str| { let mut c = Command::new("bash"); c.arg(repo.join(path)); c };
-    run(tool("tools/live-jni-bridge/build-installed-native.sh").arg(b.join("usr/aarch64-linux-gnu")).arg(b.join("usr/lib/x86_64-linux-gnu/libLLVM.so.19.1"))
+    run(tool("runtime/bridge/build-installed-native.sh").arg(b.join("usr/aarch64-linux-gnu")).arg(b.join("usr/lib/x86_64-linux-gnu/libLLVM.so.19.1"))
         .args([&lld, &rustc, &work.join("native"), &bionic]));
     for name in ["supervisor", "libddb_live_jni.so", "bionic_jni_harness"] { copy(work.join("native").join(name), p.join("runtime").join(name)); }
     run(Command::new("strip").args([p.join("runtime/supervisor"), p.join("runtime/libddb_live_jni.so")]));
     let surface = work.join("surface");
-    run(tool("tools/live-jni-bridge/build-installed-surface.sh").args([&rustc, &lld, &bionic, &surface]).arg("--combined"));
+    run(tool("runtime/bridge/build-installed-surface.sh").args([&rustc, &lld, &bionic, &surface]).arg("--combined"));
     run(tool("compat/android-zlib/build.sh").args([&rustc, &lld, &qemu, &bionic, &surface]));
     let ndk = p.join("ndk");
-    run(tool("tools/gles-probe/build-capture.sh").args([&surface, &ndk, &lld, &bionic]));
+    run(tool("runtime/graphics/build-capture.sh").args([&surface, &ndk, &lld, &bionic]));
     // The live window's libEGL: its own frame calls first, then the common ones.
     let clang = |source: &str, object: &Path| run(Command::new("clang").args(["--target=aarch64-linux-android", "-fPIC", "-ffreestanding", "-c"]).arg(repo.join(source)).arg("-o").arg(object));
-    clang("tools/gles-probe/live-egl.c", &work.join("live-egl.o"));
+    clang("runtime/graphics/live-egl.c", &work.join("live-egl.o"));
     run(Command::new(&rustc).args(["--edition=2021", "--target=aarch64-linux-android", "--crate-type", "lib", "--emit=obj", "-D", "warnings", "-C", "panic=abort",
         "-C", "relocation-model=pic", "-C", "opt-level=2", "--cfg", "installed_surface", "--cfg", "installed_combined", "--crate-name", "ddb_egl_guest"])
-        .arg(tools.join("gles-probe/src/egl_guest.rs")).arg("-o").arg(work.join("egl.o")));
+        .arg(repo.join("runtime/graphics/src/egl_guest.rs")).arg("-o").arg(work.join("egl.o")));
     fs::remove_file(ndk.join("libEGL.so")).unwrap();
     run(Command::new(&lld).args(["-flavor", "gnu", "-shared", "--allow-multiple-definition", "-z", "defs", "--soname", "libEGL.so", "-o"]).arg(ndk.join("libEGL.so"))
         .args([work.join("live-egl.o"), work.join("egl.o"), ndk.join("libandroid.so"), bionic.join("lib64/bionic/libc.so"), bionic.join("lib64/bionic/libdl.so")]));
@@ -110,10 +108,11 @@ fn main() {
     // Programs for this computer
     copy(&qemu, p.join("bin/qemu-aarch64"));
     for name in ["aapt2", "NOTICE.txt", "lib64/libc++.so"] { if b.join("android-15").join(name).exists() { copy(b.join("android-15").join(name), p.join("aapt").join(name)); } }
-    run(Command::new(b.join("rust/bin/cargo")).env("RUSTC", &rustc).args(["build", "--quiet", "--release", "--locked", "--offline", "--features", "nested-apk-stream", "--bin", "ddb-nested-apk-reader", "--manifest-path"])
+    run(Command::new(b.join("rust/bin/cargo")).env("RUSTC", &rustc).args(["build", "--quiet", "--release", "--locked", "--offline", "--features", "nested-apk-stream", "--bins", "--manifest-path"])
         .arg(repo.join("Cargo.toml")).arg("--target-dir").arg(work.join("reader")));
-    copy(work.join("reader/release/ddb-nested-apk-reader"), p.join("bin/ddb-nested-apk-reader"));
-    run(Command::new("g++").args(["-std=c++17", "-O2", "-s", "-static-libstdc++", "-static-libgcc"]).arg(tools.join("gles-probe/replay.cpp")).arg("-o").arg(p.join("bin/viewer")).args(["-lEGL", "-lGLESv2", "-lX11"]));
+    for name in ["ddb-nested-apk-reader", "droidbridge"] { copy(work.join("reader/release").join(name), p.join("bin").join(name)); }
+    run(Command::new("strip").arg(p.join("bin/droidbridge")));
+    run(Command::new("g++").args(["-std=c++17", "-O2", "-s", "-static-libstdc++", "-static-libgcc"]).arg(repo.join("runtime/graphics/replay.cpp")).arg("-o").arg(p.join("bin/viewer")).args(["-lEGL", "-lGLESv2", "-lX11"]));
 
     // Pack it the same way each time, so an unchanged runtime keeps its name.
     let mut archive = tar::Builder::new(Vec::new());
