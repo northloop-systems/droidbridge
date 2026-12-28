@@ -1,12 +1,15 @@
 // Live window for replay.cpp: reads GL commands from DIR/gl as a guest issues
-// them, shows each finished frame and writes pointer records to DIR/input.
+// them, shows each finished frame and writes pointer and key records to DIR/input.
 #pragma once
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
+#include "keys.hpp"
+#include <X11/XKBlib.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <algorithm>
+#include <array>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -34,6 +37,7 @@ class Live {
     std::vector<char> data=std::vector<char>(1<<22);
     size_t begin=0,end=0;
     bool pressed=false,shown=false;
+    std::array<int,256> held{}; // Android key sent for each X key that is down.
 
     static void need(bool ok,const char *what){if(!ok)throw std::runtime_error(what);}
 
@@ -43,6 +47,13 @@ class Live {
         int w=std::max(1,int(width*scale)),h=std::max(1,int(height*scale));
         return {(outWidth-w)/2,(outHeight-h)/2,w,h};
     }
+    /// Actions of Android's MotionEvent.
+    enum {Down=0,Up=1,Drag=2,Hover=7,Scroll=8};
+    /// Turn the wheel by one step where the pointer is.
+    void scroll(float steps) const {
+        struct {int32_t action;float x,y;} record={Scroll,0,steps};
+        if(write(input,&record,sizeof record)<0)return; // Full: drop this event.
+    }
     void send(int action,int px,int py) const {
         auto a=area();
         struct {int32_t action;float x,y;} record={action,
@@ -50,6 +61,36 @@ class Live {
             std::clamp((py-a.y)*float(height)/a.h,0.f,float(height-1))};
         static_assert(sizeof record==12);
         if(write(input,&record,sizeof record)<0)return; // Full: drop this event.
+    }
+    /// Key records reuse the pointer layout: Android key and meta state, then
+    /// the character the key types.
+    void sendKey(bool down,int key,unsigned state,uint32_t character) const {
+        uint32_t meta=(state&ShiftMask?0x41:0)|(state&Mod1Mask?0x12:0)|(state&ControlMask?0x3000:0);
+        struct {int32_t action;uint32_t key,character;} record={down?16:17,uint32_t(key)|meta<<16,character};
+        static_assert(sizeof record==12);
+        if(write(input,&record,sizeof record)<0)return; // Full: drop this event.
+    }
+    void key(XKeyEvent &e) {
+        int &sent=held[e.keycode&255];
+        if(e.type==KeyRelease){
+            if(sent)sendKey(false,sent,e.state,0);
+            sent=0;
+            return;
+        }
+        char text[8];
+        KeySym symbol=NoSymbol;
+        XLookupString(&e,text,sizeof text,&symbol,nullptr);
+        // Shift must not turn a digit or punctuation key into another key.
+        int key=sent?sent:androidKey(XLookupKeysym(&e,0));
+        if(symbol>=XK_KP_0&&symbol<=XK_KP_9&&!sent)key=androidKey(symbol);
+        uint32_t character=e.state&(ControlMask|Mod1Mask)?0:typedCharacter(symbol);
+        // Keys without an Android code still type; Android calls them unknown.
+        if(!key&&!character)return;
+        sent=key;
+        sendKey(true,key,e.state,character);
+    }
+    void releaseKeys() {
+        for(int &sent:held){if(sent)sendKey(false,sent,0,0);sent=0;}
     }
     void events() {
         bool moved=false;
@@ -60,19 +101,23 @@ class Live {
             if(e.type==ClientMessage&&Atom(e.xclient.data.l[0])==closing)std::exit(0);
             if(e.type==ConfigureNotify){outWidth=std::max(1,e.xconfigure.width);outHeight=std::max(1,e.xconfigure.height);}
             if(e.type==Expose&&shown)show();
-            if(e.type==MotionNotify&&pressed){moved=true;mx=e.xmotion.x;my=e.xmotion.y;}
+            if(e.type==KeyPress||e.type==KeyRelease)key(e.xkey);
+            if(e.type==MappingNotify)XRefreshKeyboardMapping(&e.xmapping);
+            if(e.type==FocusOut)releaseKeys();
+            if(e.type==MotionNotify){moved=true;mx=e.xmotion.x;my=e.xmotion.y;}
+            if(e.type==ButtonPress&&(e.xbutton.button==4||e.xbutton.button==5))scroll(e.xbutton.button==4?1:-1);
             if(e.type==ButtonPress&&e.xbutton.button==1&&!pressed){
                 auto a=area();
                 int dx=e.xbutton.x-a.x,dy=e.xbutton.y-a.y;
-                if(dx>=0&&dy>=0&&dx<a.w&&dy<a.h){pressed=true;send(0,e.xbutton.x,e.xbutton.y);}
+                if(dx>=0&&dy>=0&&dx<a.w&&dy<a.h){moved=false;pressed=true;send(Down,e.xbutton.x,e.xbutton.y);}
             }
             if(e.type==ButtonRelease&&e.xbutton.button==1&&pressed){
-                if(moved){send(2,mx,my);moved=false;}
+                if(moved){send(Drag,mx,my);moved=false;}
                 pressed=false;
-                send(1,e.xbutton.x,e.xbutton.y);
+                send(Up,e.xbutton.x,e.xbutton.y);
             }
         }
-        if(moved)send(2,mx,my);
+        if(moved)send(pressed?Drag:Hover,mx,my);
     }
     void show() {
         GLint read,draw;
@@ -157,7 +202,9 @@ public:
         }
         need(config,"no EGL config for the default visual");
         win=XCreateSimpleWindow(x,DefaultRootWindow(x),0,0,w,h,0,0,0);
-        XSelectInput(x,win,ExposureMask|StructureNotifyMask|ButtonPressMask|ButtonReleaseMask|PointerMotionMask);
+        XSelectInput(x,win,ExposureMask|StructureNotifyMask|ButtonPressMask|ButtonReleaseMask|PointerMotionMask|
+            KeyPressMask|KeyReleaseMask|FocusChangeMask);
+        XkbSetDetectableAutoRepeat(x,True,nullptr);
         closing=XInternAtom(x,"WM_DELETE_WINDOW",False);
         XSetWMProtocols(x,win,&closing,1);
         XClassHint hint{const_cast<char*>("droidbridge"),const_cast<char*>("DroidBridge")};

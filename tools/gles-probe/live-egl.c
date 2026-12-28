@@ -62,7 +62,9 @@ unsigned eglSwapBuffers(H d,H s){
     return d==(H)1&&s==(H)3;
 }
 
-// One pointer record per call: action, x and y in window pixels.
+// One record per call. Pointer: action, x and y in window pixels
+// (for the wheel, 0 and steps). Key: action 16
+// or 17, then key code and character as raw bits; plain copies preserve them.
 int ddb_pointer_next(int *action,float *x,float *y){
     static int input=-1;
     static struct {int action;float x,y;} record;

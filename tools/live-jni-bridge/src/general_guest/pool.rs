@@ -72,3 +72,14 @@ pub(super) unsafe fn intern_units(units: &[u16]) -> Option<Handle> {
     free(out.cast());
     known
 }
+/// Intern ordinary UTF-8 text.
+pub(super) unsafe fn intern_utf8(bytes: &[u8]) -> Option<Handle> {
+    let text = core::str::from_utf8(bytes).ok()?;
+    let units = malloc(2 * (bytes.len() + 1)).cast::<u16>();
+    if units.is_null() { return None; }
+    let mut count = 0;
+    for unit in text.encode_utf16() { units.add(count).write(unit); count += 1; }
+    let known = intern_units(core::slice::from_raw_parts(units, count));
+    free(units.cast());
+    known
+}

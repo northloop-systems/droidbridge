@@ -93,6 +93,13 @@ pub(super) unsafe extern "system" fn get_env(vm: *mut Vm, out: *mut Handle, vers
     }
 }
 
+/// Attach the calling thread and return its environment, or null.
+pub(super) unsafe fn enter() -> *mut Env {
+    let mut env = ptr::null_mut();
+    if attach(VM.load(Ordering::Acquire) as *mut Vm, &mut env, ptr::null_mut()) != 0 { return ptr::null_mut(); }
+    env.cast()
+}
+
 fn number(mut n: u32) -> bool {
     let mut out = [0u8; 10];
     let mut pos = out.len();

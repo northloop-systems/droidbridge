@@ -11,6 +11,10 @@ mod callbacks;
 mod reflection;
 mod workers;
 mod input;
+mod softinput;
+mod inspect;
+mod desktop;
+mod refresh;
 mod keychain;
 mod play;
 mod pool;
@@ -200,6 +204,7 @@ static DIAG_CLASSES: &[&[u8]] = &[
     b"android/view/ContextThemeWrapper\0",
     b"android/view/Display\0",
     b"android/view/InputEvent\0",
+    b"android/view/KeyCharacterMap\0",
     b"android/view/KeyEvent\0",
     b"android/view/LayoutInflater\0",
     b"android/view/MotionEvent\0",
@@ -317,8 +322,6 @@ unsafe extern "system" fn diag_drop(env: *mut Env, h: Handle) {
 static mut INVOKE: Handle = null_mut();
 static mut PROXY: i64 = 0;
 static mut FRAME_STAGE: u8 = 0;
-static mut FRAME_PENDING: bool = false;
-static mut FRAME_TIME: i64 = 0;
 static POST_FRAME: u8 = 1;
 static LONG_VALUE: u8 = 2;
 /// Play Core answers asset pack state queries asynchronously. Unity's
@@ -330,6 +333,13 @@ static PACK_STATE: u8 = 3;
 const PACK_UNAVAILABLE: i32 = -2;
 /// String.getBytes(charset) on an interned ASCII string.
 static GET_BYTES: u8 = 4;
+/// new String(bytes, charset). Unity passes all its text to Java this way.
+static NEW_STRING: u8 = 5;
+unsafe fn string_from_bytes(args: Handle) -> Handle {
+    let bytes = play::Args::List(args).get(0) as Handle;
+    let Some(size) = arrays::extra(bytes) else { return null_mut(); };
+    pool::intern_utf8(core::slice::from_raw_parts(bytes.cast(), size as usize)).unwrap_or(null_mut())
+}
 static mut PACK_RESULT: Handle = null_mut();
 static mut PACK_QUERIES: [Handle; 4] = [null_mut(); 4];
 unsafe fn query_pack(args: Handle) {
@@ -347,7 +357,8 @@ unsafe fn query_pack(args: Handle) {
 /// requests. The game sets its own quieter level during startup.
 unsafe fn trace_eos(call: usize) {
     unsafe extern "C" { fn access(path: *const c_char, mode: i32) -> i32; }
-    if !LIVE || call % 60 != 0 || access(b"/ddb-live/verbose\0".as_ptr().cast(), 0) != 0 { return; }
+    if !LIVE || call % 10 != 0 || access(b"/ddb-live/verbose\0".as_ptr().cast(), 0) != 0 { return; }
+    inspect::trace();
     let sdk = dlopen(tag(17).cast(), 2);
     if sdk.is_null() { return; }
     let set = dlsym(sdk, b"EOS_Logging_SetLogLevel\0".as_ptr());
@@ -368,7 +379,7 @@ unsafe fn deliver_packs(env: *mut Env) {
     }
 }
 unsafe extern "system" fn frame_long(_: *mut Env, object: Handle, method: Handle, _: Handle) -> i64 {
-    if method == ptr::addr_of!(LONG_VALUE) as Handle { FRAME_TIME } else { input::call_long(object, method) }
+    if method == ptr::addr_of!(LONG_VALUE) as Handle { refresh::time() } else { input::call_long(object, method) }
 }
 fn tag(n:usize)->Handle {DIAG_LITERALS[n].as_ptr() as Handle}
 unsafe extern "system" fn from_reflected(_: *mut Env, m: Handle) -> Handle { m }
@@ -387,9 +398,10 @@ unsafe extern "system" fn probe_element(env: *mut Env, array: Handle, index: i32
 unsafe extern "system" fn send_probe(env:*mut Env,_:Handle,m:Handle,args:Handle) {
     if m == ptr::addr_of!(PACK_STATE) as Handle { query_pack(args); return; }
     if m == ptr::addr_of!(POST_FRAME) as Handle {
-        FRAME_PENDING = true;
+        refresh::request();
         return;
     }
+    if softinput::call(m, args) { return; }
     if m!=tag(4) || FRAME_STAGE!=1 || INVOKE.is_null() || PROXY==0 {return;}
     FRAME_STAGE=2;
     diag_text(b"probe: dispatch handleMessage\0".as_ptr().cast());
@@ -398,16 +410,7 @@ unsafe extern "system" fn send_probe(env:*mut Env,_:Handle,m:Handle,args:Handle)
     invoke(env,tag(0),PROXY,cls,tag(4),tag(3));
     diag_text(b"probe: dispatch returned\0".as_ptr().cast());
     FRAME_STAGE=3;
-    dispatch_frame(env);
-}
-unsafe fn dispatch_frame(env: *mut Env) {
-    FRAME_PENDING = false;
-    FRAME_TIME += 16_666_667;
-    let invoke:unsafe extern "system" fn(*mut Env,Handle,i64,Handle,Handle,Handle)->Handle=core::mem::transmute(INVOKE);
-    let fcls = find_class(env, b"android/view/Choreographer$FrameCallback\0".as_ptr().cast());
-    diag_text(b"probe: dispatch doFrame\0".as_ptr().cast());
-    invoke(env,tag(0),PROXY,fcls,tag(5),tag(3));
-    diag_text(b"probe: doFrame returned\0".as_ptr().cast());
+    refresh::start(env);
 }
 unsafe extern "system" fn split_field(_: *mut Env, obj: Handle, field: Handle) -> Handle {
     if obj == tag(11) && field == tag(12) && threads::probe_enabled() { tag(13) } else { null_mut() }
@@ -472,7 +475,7 @@ unsafe extern "system" fn offline_void(_: *mut Env, _: Handle, _: Handle) {}
 unsafe extern "system" fn diag_method(_: *mut Env, class: Handle, name: *const c_char, sig: *const c_char) -> Handle {
     if threads::probe_enabled() {
         if let Some(method) = input::method(class, name, sig).or_else(|| trust::method(name, sig))
-            .or_else(|| play::method(class, name)) { return method; }
+            .or_else(|| softinput::method(name, sig)).or_else(|| play::method(class, name)) { return method; }
         // Keep guest writes in the per-run tmpfs, away from /fixture.
         if (equals(name,b"getCacheDir\0") || equals(name,b"getFilesDir\0"))
             && equals(sig,b"()Ljava/io/File;\0") { return tag(18); }
@@ -492,6 +495,9 @@ unsafe extern "system" fn diag_method(_: *mut Env, class: Handle, name: *const c
             for &(n,s) in members {
                 if equals(name,n) && equals(sig,s) { return n.as_ptr() as Handle; }
             }
+        }
+        if equals(name,b"<init>\0") && equals(sig,b"([BLjava/lang/String;)V\0") {
+            return ptr::addr_of!(NEW_STRING) as Handle;
         }
         if equals(name,b"getBytes\0") && equals(sig,b"(Ljava/lang/String;)[B\0") {
             return ptr::addr_of!(GET_BYTES) as Handle;
@@ -553,6 +559,7 @@ unsafe extern "system" fn new_object_values(_: *mut Env, class: Handle, method: 
 unsafe extern "system" fn diag_call(_: *mut Env, object: Handle, method: Handle, args: Handle) -> Handle {
     if let Some(value) = trust::call(object, method).or_else(|| play::call(object, method, play::Args::List(args))) { return value; }
     if method == EOS_METHODS[7].0.as_ptr() as Handle { return keychain::get(play::Args::List(args).get(0) as Handle); }
+    if method == ptr::addr_of!(NEW_STRING) as Handle { return string_from_bytes(args); }
     // Interned strings are immutable ASCII, so the same storage also serves
     // as the encoded array. Nothing is allocated for each conversion.
     if method == ptr::addr_of!(GET_BYTES) as Handle {
@@ -597,8 +604,8 @@ unsafe extern "system" fn probe_instance(env: *mut Env, obj: Handle, class: Hand
     if obj.is_null() { return 1; }
     let Some(s) = owner_state(env) else { return 0; };
     if !diag_class(class) { return 0; }
-    if input::event(obj) {
-        return u8::from(equals(class.cast(), b"android/view/MotionEvent\0") || equals(class.cast(), b"android/view/InputEvent\0"));
+    if let Some(name) = input::class(obj) {
+        return u8::from(equals(class.cast(), name) || equals(class.cast(), b"android/view/InputEvent\0"));
     }
     if let Some(matched) = trust::instance(obj, class) { return u8::from(matched); }
     if play::object(obj) { return u8::from(play::class(obj) == Some(class) || equals(class.cast(), b"java/lang/Object\0")); }
@@ -735,6 +742,7 @@ unsafe extern "system" fn register(
             if equals(class.cast(),b"bitter/jnibridge/JNIBridge\0") && equals(m.name,b"invoke\0") && equals(m.signature,b"(JLjava/lang/Class;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;\0") {INVOKE=m.function;}
             if equals(class.cast(),b"com/unity3d/player/UnityPlayer\0") && equals(m.name,b"nativeInjectEvent\0")
                 && equals(m.signature,b"(Landroid/view/InputEvent;I)Z\0") {input::capture(m.function);}
+            if equals(class.cast(),b"com/unity3d/player/UnityPlayer\0") {softinput::capture(m.name,m.signature,m.function);}
             if equals(class.cast(),b"com/unity3d/player/UnityCoreAssetPacksStatusCallbacks\0") && equals(m.name,b"nativeStatusQueryResult\0")
                 && equals(m.signature,b"(Ljava/lang/String;II)V\0") {PACK_RESULT=m.function;}
             if equals(class.cast(),b"com/unity3d/player/ReflectionHelper\0") && equals(m.name,b"nativeProxyInvoke\0")
@@ -826,7 +834,7 @@ unsafe extern "system" fn same_object(env: *mut Env, a: Handle, b: Handle) -> u8
 
 unsafe extern "system" fn object_class(env: *mut Env, object: Handle) -> Handle {
     if object == tag(18) {return find_class(env,b"java/io/File\0".as_ptr().cast());}
-    if input::event(object) { return find_class(env,b"android/view/MotionEvent\0".as_ptr().cast()); }
+    if let Some(name) = input::class(object) { return find_class(env,name.as_ptr().cast()); }
     if let Some(class) = play::class(object) { return class; }
     let Some(state) = owner_state(env) else { return null_mut(); };
     if diag_class(object) || matches!(identity(state, object), Some((2, _))) {
@@ -1260,11 +1268,8 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
                     deliver_packs(env);
                     play::deliver(env);
                     trace_eos(call_index);
+                    if LIVE { desktop::apply(call_index); }
                     input::deliver(env);
-                    for _ in 0..3 {
-                        if !FRAME_PENDING { break; }
-                        dispatch_frame(env);
-                    }
                 }
             }
         }
@@ -1427,6 +1432,13 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread
         if unsafe { setenv(b"UNITY_PROXYSERVER\0".as_ptr().cast(), b"\0".as_ptr().cast(), 0) } != 0 { return 20; }
         worker_functions.exception_check = Some(threads::no_exception);
         workers::install(&mut worker_functions);
+    }
+    let mut refresh_functions; // Declared here so that it outlives the thread using it.
+    if probe {
+        refresh_functions = Native { get_version: Some(threads::worker_version), get_java_vm: Some(threads::worker_vm),
+            exception_check: Some(threads::no_exception), ..Native::empty() };
+        workers::install(&mut refresh_functions);
+        unsafe { refresh::install(&mut refresh_functions); }
     }
     // Each attachment receives a distinct guest Env address; no reused
     // stale worker Env aliases a later attachment.
