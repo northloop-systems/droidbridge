@@ -11,7 +11,7 @@ and even those may need something it does not have yet; it then says what is
 missing. It does not run other apps, or ones that keep data in an `.obb` file.
 
 It contains nothing for particular apps. A program built on it can pass options
-and [a patch](docs/patches.md) for its app.
+and [patches](docs/patches.md) for its app, which can change any file in it.
 
 ## Use
 

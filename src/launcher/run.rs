@@ -187,7 +187,8 @@ extern "C" fn stop(_: libc::c_int) { STOP.store(true, Ordering::Relaxed); }
 /// The options of `droidbridge run`.
 #[derive(Default)]
 pub struct Options { pub size: (u32, u32), pub title: Option<String>, pub save: Option<PathBuf>, pub hosts: Vec<String>, pub activity: Option<String>, pub skip: Vec<String>,
-    pub patch: Option<PathBuf>, pub options: Vec<String>, pub google: Option<PathBuf>, pub log: Option<PathBuf> }
+    /// A library to load into the app, and patches for its files.
+    pub patch: Option<PathBuf>, pub files: Vec<PathBuf>, pub options: Vec<String>, pub google: Option<PathBuf>, pub log: Option<PathBuf> }
 pub enum End { Closed, Crashed }
 
 pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {

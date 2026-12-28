@@ -2,10 +2,11 @@
 //! built runtime, and uses the files around it. It knows no particular app; what
 //! one needs beyond Android, its launcher says with options.
 mod audio;
+mod patch;
 mod prepare;
 mod run;
 
-use std::{env, fs, io, os::unix::fs::{DirBuilderExt, PermissionsExt}, path::{Path, PathBuf}, process::Command};
+use std::{env, fs, io::{self, Read}, os::unix::fs::{DirBuilderExt, PermissionsExt}, path::{Path, PathBuf}, process::Command};
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -14,6 +15,8 @@ Usage: droidbridge open FILE [RUN OPTIONS]    unpack, prepare and run an app, an
        droidbridge unpack FILE APKS           take the APKs this computer needs out of an .apk, .apkm, .apks or
                                               .xapk file or a folder, check their signatures and print whose they are
        droidbridge prepare APKS APP           make unpacked APKs ready to run, in a new folder
+       droidbridge patch APKS PATCHED PATCH...
+                                              apply file patches to unpacked APKs, in a new folder to prepare
        droidbridge run APP [RUN OPTIONS]      run a prepared app
 Run options:
   --size WIDTHxHEIGHT    window size (default 1280x720)
@@ -22,10 +25,14 @@ Run options:
   --host NAME            let the app reach this server; repeat for more. Without one it has no network
   --activity CLASS       start this activity instead of the one in the manifest
   --skip-library NAME    ignore the app's request to load this library, which its engine opens itself
-  --patch FILE           load this patch into the app; see docs/patches.md
+  --patch FILE           a patch for the app; see docs/patches.md. A library (.so) is loaded into the running
+                         app. With `open` it can also be a file patch, and there can be more of those
   --option NAME          a setting for the patch
   --google FILE          wait for this file and move it to the app as its Google Play Games sign-in; a new one replaces it
   --log FILE             write what happened here if the app crashes
+Making a file patch:
+       droidbridge extract APKS FOLDER        copy all files of the unpacked APKs to a new folder, to change there
+       droidbridge diff APKS FOLDER PATCH     write the changes in that folder as a patch
 Only looking at a file, without running anything:
        droidbridge inspect|plan|readiness FILE
 With DDB_HIDDEN set there is no window and no sound.
@@ -69,7 +76,16 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<run::Options> {
             "--host" => options.hosts.push(plain(value)?),
             "--activity" => options.activity = Some(plain(value)?),
             "--skip-library" => options.skip.push(plain(value)?),
-            "--patch" => options.patch = Some(value.into()),
+            "--patch" => {
+                let mut magic = [0; 4];
+                fs::File::open(&value).and_then(|mut f| f.read_exact(&mut magic)).map_err(|e| format!("{value}: {e}"))?;
+                match &magic {
+                    b"PK\x03\x04" => options.files.push(value.into()),
+                    b"\x7fELF" if options.patch.is_none() => options.patch = Some(value.into()),
+                    b"\x7fELF" => return Err("only one patch can be a library".into()),
+                    _ => return Err(format!("{value} is not a patch").into()),
+                }
+            }
             "--option" => options.options.push(plain(value)?),
             "--google" => options.google = Some(value.into()),
             "--log" => options.log = Some(value.into()),
@@ -79,8 +95,8 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<run::Options> {
     Ok(options)
 }
 
-/// Unpack and prepare a file unless its version is there already.
-fn install(runtime: &Path, file: &Path) -> Result<PathBuf> {
+/// Unpack, patch and prepare a file unless that is there already.
+fn install(runtime: &Path, file: &Path, patches: &[PathBuf]) -> Result<PathBuf> {
     let base = match env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
         Some(base) => base,
         None => PathBuf::from(env::var_os("HOME").ok_or("HOME is not set")?).join(".local/share"),
@@ -93,9 +109,15 @@ fn install(runtime: &Path, file: &Path) -> Result<PathBuf> {
         // Another signer is another app, whatever it calls itself.
         let folder = base.join(format!("{}-{}", app.package, &app.signer[..16]));
         private_dir(&folder)?;
-        let done = folder.join(format!("{}", app.code));
+        let done = folder.join(if patches.is_empty() { app.code.to_string() } else { format!("{}-{}", app.code, patch::identity(patches)?) });
         if !done.exists() {
-            prepare::prepare(runtime, &partial.join("apks"), &partial.join("app"))?;
+            let mut apks = partial.join("apks");
+            if !patches.is_empty() {
+                println!("Patching");
+                patch::apply(runtime, &apks, patches, &partial.join("patched"))?;
+                apks = partial.join("patched");
+            }
+            prepare::prepare(runtime, &apks, &partial.join("app"))?;
             fs::rename(partial.join("app"), &done)?;
         }
         Ok(done)
@@ -108,10 +130,17 @@ fn install(runtime: &Path, file: &Path) -> Result<PathBuf> {
 pub(crate) fn command(args: &[String]) -> Result<u8> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let begin = || { requirements()?; runtime() };
-    let play = |runtime: &Path, app: &Path, rest: &[String]| Ok(match run::play(runtime, app, &options(rest.iter().cloned())?)? { run::End::Closed => 0, run::End::Crashed => 3 });
+    let play = |runtime: &Path, app: &Path, options: &run::Options| Ok(match run::play(runtime, app, options)? { run::End::Closed => 0, run::End::Crashed => 3 });
     match words[..] {
-        ["open", file, ..] => { let runtime = begin()?; let app = install(&runtime, Path::new(file))?; play(&runtime, &app, &args[2..]) }
-        ["run", app, ..] => play(&begin()?, &fs::canonicalize(app)?, &args[2..]),
+        ["open", file, ..] => { let runtime = begin()?; let options = options(args[2..].iter().cloned())?; let app = install(&runtime, Path::new(file), &options.files)?; play(&runtime, &app, &options) }
+        ["run", app, ..] => {
+            let options = options(args[2..].iter().cloned())?;
+            if !options.files.is_empty() { return Err("apply file patches with `droidbridge patch` before preparing the app".into()); }
+            play(&begin()?, &fs::canonicalize(app)?, &options)
+        }
+        ["patch", apks, out, _, ..] => { patch::apply(&begin()?, &fs::canonicalize(apks)?, &args[3..].iter().map(PathBuf::from).collect::<Vec<_>>(), &std::path::absolute(out)?)?; Ok(0) }
+        ["extract", apks, folder] => { patch::extract(Path::new(apks), Path::new(folder))?; Ok(0) }
+        ["diff", apks, folder, out] => { patch::create(Path::new(apks), Path::new(folder), Path::new(out))?; Ok(0) }
         ["unpack", file, apks] => { print!("{}", prepare::unpack(&begin()?, Path::new(file), Path::new(apks))?.text()); Ok(0) }
         ["prepare", apks, app] => { prepare::prepare(&begin()?, &fs::canonicalize(apks)?, &std::path::absolute(app)?)?; Ok(0) }
         ["--version"] => { println!("DroidBridge {}", env!("CARGO_PKG_VERSION")); Ok(0) }

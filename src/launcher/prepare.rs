@@ -6,20 +6,22 @@ use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 /// The most that the parts of one app may hold, for the checks in java/broker.
 pub const ASSET_BUDGET: &str = "--asset-split-budget=1300000000";
-const LARGEST_APK: u64 = 1700 << 20;
+pub const LARGEST_APK: u64 = 1700 << 20;
 const LARGEST_JAR: u64 = 128 << 20;
 /// What starts a Unity app. For other apps the entry is guessed.
 const UNITY: &str = "libmain.so";
 
-type Zip = ZipArchive<std::io::BufReader<fs::File>>;
-fn open(path: &Path) -> Result<Zip> { Ok(ZipArchive::new(std::io::BufReader::new(fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?))?) }
+pub type Zip = ZipArchive<std::io::BufReader<fs::File>>;
+pub fn open(path: &Path) -> Result<Zip> { Ok(ZipArchive::new(std::io::BufReader::new(fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?))?) }
 
-/// Whose app this is, as in the file `app` next to its APKs.
-pub struct App { pub package: String, pub code: u64, pub version: String, pub signer: String, pub splits: Vec<String>, pub entry: String }
+/// Whose app this is, as in the file `app` next to its APKs. `original` is its
+/// maker, and `signer` too unless the app is patched.
+pub struct App { pub package: String, pub code: u64, pub version: String, pub signer: String, pub original: String, pub splits: Vec<String>, pub entry: String }
 
 impl App {
     pub fn text(&self) -> String {
         let mut text = format!("package={}\nversion_code={}\nversion={}\nsigner={}\n", self.package, self.code, self.version, self.signer);
+        if self.original != self.signer { text += &format!("original_signer={}\n", self.original); }
         for split in &self.splits { text += &format!("split={split}\n"); }
         text
     }
@@ -27,10 +29,11 @@ impl App {
         let text = fs::read_to_string(folder.join("app")).map_err(|_| format!("{} has no app", folder.display()))?;
         let all = |name: &'static str| text.lines().filter_map(move |l| l.split_once('=')).filter(move |l| l.0 == name).map(|l| l.1.to_string());
         let one = |name| all(name).next().ok_or("damaged app folder");
-        Ok(Self { package: one("package")?, code: one("version_code")?.parse()?, version: one("version")?, signer: one("signer")?, splits: all("split").collect(), entry: all("entry").next().unwrap_or_default() })
+        let signer = one("signer")?;
+        Ok(Self { original: all("original_signer").next().unwrap_or_else(|| signer.clone()), signer, package: one("package")?, code: one("version_code")?.parse()?, version: one("version")?, splits: all("split").collect(), entry: all("entry").next().unwrap_or_default() })
     }
     /// The base APK first, then the others.
-    fn apks(&self) -> impl Iterator<Item = &str> { std::iter::once("base.apk").chain(self.splits.iter().map(String::as_str)) }
+    pub fn apks(&self) -> impl Iterator<Item = &str> { std::iter::once("base.apk").chain(self.splits.iter().map(String::as_str)) }
     /// The names of the same APKs in selected.apkm.
     pub fn members(&self) -> Vec<String> { (0..=self.splits.len()).map(|i| format!("member-{i}.apk")).collect() }
 }
@@ -44,7 +47,7 @@ fn aapt(runtime: &Path, apk: &Path, what: &str, file: &[&str]) -> Result<String>
 }
 
 /// The certificate that signed an APK.
-fn signer(runtime: &Path, apk: &Path, name: &str) -> Result<String> {
+pub fn signer(runtime: &Path, apk: &Path, name: &str) -> Result<String> {
     let mut command = offline(&[(&runtime.join("jre"), "/jre"), (&runtime.join("java"), "/java"), (apk.parent().ok_or("no folder")?, "/apk")]);
     command.args(["/jre/bin/java", "-XX:+UseSerialGC", "-Xmx256m", "-jar", "/java/apksigner.jar", "verify", "--min-sdk-version", "24", "--verbose", "--print-certs"])
         .arg(Path::new("/apk").join(apk.file_name().ok_or("no name")?));
@@ -132,7 +135,7 @@ pub fn unpack(runtime: &Path, source: &Path, into: &Path) -> Result<App> {
         let package = text("package").filter(|p| plain(p)).ok_or("the package has a strange name")?;
         let code = number("versionCode").ok_or("the package has no version")?;
         if found.as_ref().is_some_and(|a| a.package != package || a.code != code || a.signer != signer) { return Err("the package mixes different apps or versions".into()); }
-        let app = found.get_or_insert(App { package, code, signer, version: String::new(), splits: Vec::new(), entry: String::new() });
+        let app = found.get_or_insert(App { package, code, original: signer.clone(), signer, version: String::new(), splits: Vec::new(), entry: String::new() });
         screens.0 |= text("http://schemas.android.com/apk/res/android:requiredSplitTypes(0x0101064e)").is_some_and(|t| t.contains("density"));
         let role = match text("split") {
             None if base => return Err("the package has two base APKs".into()),
