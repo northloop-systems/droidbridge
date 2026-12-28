@@ -10,11 +10,13 @@
 #include <X11/Xutil.h>
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
 #include <iostream>
 #include <poll.h>
@@ -176,6 +178,8 @@ class Live {
             } else if(fds[0].revents&(POLLHUP|POLLERR))return false;
         }
     }
+    std::chrono::steady_clock::time_point last=std::chrono::steady_clock::now();
+    size_t received=0;
 public:
     std::vector<unsigned char> payload;
 
@@ -218,6 +222,9 @@ public:
         // Presenting never blocks, so frames cannot pile up in the pipe.
         eglSwapInterval(egl,0);
         std::cerr<<glGetString(GL_RENDERER)<<" "<<glGetString(GL_VERSION)<<'\n';
+        auto extensions=reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
+        if(extensions&&strstr(extensions,"GL_KHR_texture_compression_astc_ldr"))
+            close(open((dir+"/astc").c_str(),O_WRONLY|O_CREAT|O_CLOEXEC,0600));
         GLuint color,depth;
         glGenTextures(1,&color);
         glBindTexture(GL_TEXTURE_2D,color);
@@ -262,10 +269,17 @@ public:
         while(end-begin<size)if(!fill())return false;
         payload.assign(data.data()+begin,data.data()+begin+size);
         begin+=size;
+        received+=size;
         return true;
     }
     void frame() {
         if(!shown){shown=true;XStoreName(x,win,title.c_str());}
+        // Say when the game stalls, and how much data the late frame brought.
+        auto now=std::chrono::steady_clock::now();
+        auto gap=std::chrono::duration_cast<std::chrono::milliseconds>(now-last).count();
+        if(gap>=250)std::cerr<<"stall at "<<std::time(nullptr)<<": "<<gap<<" ms, "<<(received>>10)<<" KiB\n";
+        last=now;
+        received=0;
         events();
         show();
         if(wantShot){wantShot=0;shot();}

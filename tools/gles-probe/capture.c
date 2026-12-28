@@ -42,6 +42,15 @@ __attribute__((format(printf,1,2))) static void say(const char *format,...){
     } else vdprintf(2,format,args);
     __builtin_va_end(args);
 }
+// The viewer leaves this file when its GPU takes ASTC. Without the extension
+// Unity unpacks every ASTC texture on the emulated CPU, which stalls frames.
+#define ASTC "GL_KHR_texture_compression_astc_ldr"
+extern int access(const char*,int);
+static int astc(void){
+    static int known=-1;
+    if(known<0)known=access("/ddb-live/astc",0)==0;
+    return known;
+}
 /// Called by the EGL library when a frame is complete.
 void ddb_gl_swap(void){if(streaming()){say("DGL swap\n");flush();}}
 static unsigned usage_suffix;
@@ -83,6 +92,7 @@ const char *glGetString(unsigned name){
     case 0x1f01:return "Diagnostic";
     case 0x1f02:return "OpenGL ES 3.0";
     case 0x8b8c:return "OpenGL ES GLSL ES 3.00";
+    case 0x1f03:return astc()?ASTC:"";
     default:return "";
     }
 }
@@ -90,7 +100,7 @@ unsigned glGetError(void){return 0;}
 void glGetIntegerv(unsigned name,int *v){
     if(!v)return;
     switch(name){
-    case 0x821d:TRACE("extensions");*v=0;break;
+    case 0x821d:TRACE("extensions");*v=astc();break;
     case 0x821b:*v=3;break;
     case 0x8073:case 0x88ff:case 0x8a34:*v=256;break;
     case 0x8a30:*v=16384;break;
@@ -356,7 +366,7 @@ void glGetFramebufferAttachmentParameteriv(U a,U b,U key,int *v){if(v)*v=0;}
 void glGetRenderbufferParameteriv(U a,U key,int *v){if(v)*v=0;}
 void glGetInternalformativ(U a,U b,U key,int cap,int *v){for(int i=0;v&&i<cap;i++)v[i]=0;}
 void glGetShaderSource(U s,int cap,int *len,char *out){if(len)*len=0;if(cap>0&&out)*out=0;}
-const unsigned char *glGetStringi(U name,U index){return (const unsigned char*)"";}
+const unsigned char *glGetStringi(U name,U index){return (const unsigned char*)(name==0x1f03&&index==0&&astc()?ASTC:"");}
 B glIsVertexArray(U a){return a!=0;}
 // No binary formats are advertised, so there is never a binary to exchange.
 void glGetProgramBinary(U p,int cap,int *len,U *format,void *out){if(len)*len=0;if(format)*format=0;}
