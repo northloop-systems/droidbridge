@@ -142,6 +142,17 @@ pub(super) unsafe fn open_chat() -> Option<()> {
     OPENING = 60;
     Some(())
 }
+/// Close the chat if it is open. Call between frames.
+pub(super) unsafe fn close_chat() -> Option<()> {
+    let kind = class(c"", c"ChatController")?;
+    let chat = find(kind, |c| enabled(c))?;
+    is(chat, c"get_IsOpenOrOpening").filter(|open| *open)?;
+    call(kind, chat, c"Toggle")?;
+    // The game refuses while another window covers the chat.
+    if is(chat, c"get_IsOpenOrOpening")? { return None; }
+    OPENING = 0;
+    Some(())
+}
 /// Once the chat is open, put the cursor in its text box, as on a PC.
 unsafe fn focus_chat() -> Option<()> {
     OPENING -= 1;

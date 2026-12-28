@@ -37,6 +37,7 @@ const KEYBOARD: i32 = 0x101;
 const KEY_DOWN: i32 = 16;
 /// Android key code. The PC game has no key for the chat.
 const T: i32 = 48;
+const ESCAPE: u32 = 111;
 const KEYS: usize = 320;
 /// When each held key went down, or 0, and how often it has repeated.
 static mut HELD: [(i64, i32); KEYS] = [(0, 0); KEYS];
@@ -207,6 +208,12 @@ pub(super) unsafe fn deliver(env: *mut Env) {
         if next(&mut action, &mut x, &mut y) == 0 { break; }
         let time = uptime() / 1_000_000;
         let event = if action == KEY_DOWN || action == KEY_DOWN + 1 {
+            // Escape closes the chat at once, even from its text box.
+            if action == KEY_DOWN && x.to_bits() & 0xffff == ESCAPE && !held(x.to_bits()) && desktop::close_chat().is_some() {
+                softinput::typed(ESCAPE as i32, 0);
+                let _ = key(action, x.to_bits(), 0, time); // Its repeats are not new presses.
+                continue;
+            }
             // A key held since before the field opened does not type into it.
             if action == KEY_DOWN && !held(x.to_bits()) && softinput::typed((x.to_bits() & 0xffff) as i32, y.to_bits()) { continue; }
             let Some(event) = key(action, x.to_bits(), y.to_bits(), time) else { continue; };
