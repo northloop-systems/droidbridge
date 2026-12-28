@@ -5,3 +5,4 @@
 *.xapk
 *.obb
 __pycache__/
+target/

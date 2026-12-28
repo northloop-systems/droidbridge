@@ -9,12 +9,37 @@ use std::{env, ffi::OsStr, fs, os::unix::{fs::{symlink, PermissionsExt}, process
 const JDK: &str = "bb8a93f9";
 const MODULES: &str = "java.base,java.logging,java.xml,java.sql,java.naming,java.management,java.net.http,jdk.unsupported,jdk.crypto.ec,jdk.zipfs";
 
+/// Keeps the folders of the computer that builds out of the programs: the
+/// compiler otherwise writes the path of each source file into them.
+fn hide_paths() -> Vec<String> {
+    // The last match counts, so the more exact folder comes last.
+    let repo = fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap();
+    vec![format!("--remap-path-prefix={}=/build", env::var("HOME").expect("HOME is not set")), format!("--remap-path-prefix={}=/droidbridge", repo.display())]
+}
+
+/// Stops the release if a file still names a folder of this computer.
+fn check_paths(folder: &Path, private: &[String]) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_symlink() { continue; }
+        if path.is_dir() { check_paths(&path, private); continue; }
+        let data = fs::read(&path).unwrap();
+        for name in private { assert!(!data.windows(name.len()).any(|w| w == name.as_bytes()), "{} contains the path {name}", path.display()); }
+    }
+}
+
 /// The build tools call `unshare -Urn -- COMMAND`. Some distributions only let
 /// bwrap make user namespaces, so this program stands in for unshare.
 fn unshare() -> ! {
     let args: Vec<_> = env::args_os().skip(1).collect();
     assert!(args.len() > 2 && args[0] == "-Urn" && args[1] == "--");
-    let args = &args[2..];
+    let mut args = args[2..].to_vec();
+    match Path::new(&args[0]).file_name().and_then(OsStr::to_str) {
+        Some("rustc") => args.extend(hide_paths().into_iter().map(Into::into)),
+        Some("cargo") => env::set_var("CARGO_ENCODED_RUSTFLAGS", hide_paths().join("\x1f")),
+        _ => {}
+    }
+    let args = &args[..];
     let error = match args.iter().position(|a| a == "bwrap") {
         Some(at) => {
             let all: Vec<&OsStr> = args[..=at].iter().map(|a| a.as_ref()).chain(["--unshare-net".as_ref()]).chain(args[at + 1..].iter().map(|a| a.as_ref())).collect();
@@ -96,7 +121,7 @@ fn main() {
     // The live window's libEGL: its own frame calls first, then the common ones.
     let clang = |source: &str, object: &Path| run(Command::new("clang").args(["--target=aarch64-linux-android", "-fPIC", "-ffreestanding", "-c"]).arg(repo.join(source)).arg("-o").arg(object));
     clang("runtime/graphics/live-egl.c", &work.join("live-egl.o"));
-    run(Command::new(&rustc).args(["--edition=2021", "--target=aarch64-linux-android", "--crate-type", "lib", "--emit=obj", "-D", "warnings", "-C", "panic=abort",
+    run(Command::new(&rustc).args(hide_paths()).args(["--edition=2021", "--target=aarch64-linux-android", "--crate-type", "lib", "--emit=obj", "-D", "warnings", "-C", "panic=abort",
         "-C", "relocation-model=pic", "-C", "opt-level=2", "--cfg", "installed_surface", "--cfg", "installed_combined", "--crate-name", "ddb_egl_guest"])
         .arg(repo.join("runtime/graphics/src/egl_guest.rs")).arg("-o").arg(work.join("egl.o")));
     fs::remove_file(ndk.join("libEGL.so")).unwrap();
@@ -108,11 +133,13 @@ fn main() {
     // Programs for this computer
     copy(&qemu, p.join("bin/qemu-aarch64"));
     for name in ["aapt2", "NOTICE.txt", "lib64/libc++.so"] { if b.join("android-15").join(name).exists() { copy(b.join("android-15").join(name), p.join("aapt").join(name)); } }
-    run(Command::new(b.join("rust/bin/cargo")).env("RUSTC", &rustc).args(["build", "--quiet", "--release", "--locked", "--offline", "--features", "nested-apk-stream", "--bins", "--manifest-path"])
+    run(Command::new(b.join("rust/bin/cargo")).env("RUSTC", &rustc).env("CARGO_ENCODED_RUSTFLAGS", hide_paths().join("\x1f")).args(["build", "--quiet", "--release", "--locked", "--offline", "--features", "nested-apk-stream", "--bins", "--manifest-path"])
         .arg(repo.join("Cargo.toml")).arg("--target-dir").arg(work.join("reader")));
     for name in ["ddb-nested-apk-reader", "droidbridge"] { copy(work.join("reader/release").join(name), p.join("bin").join(name)); }
     run(Command::new("strip").arg(p.join("bin/droidbridge")));
     run(Command::new("g++").args(["-std=c++17", "-O2", "-s", "-static-libstdc++", "-static-libgcc"]).arg(repo.join("runtime/graphics/replay.cpp")).arg("-o").arg(p.join("bin/viewer")).args(["-lEGL", "-lGLESv2", "-lX11"]));
+
+    check_paths(&p, &[env::var("HOME").unwrap(), repo.display().to_string(), work.display().to_string()]);
 
     // Pack it the same way each time, so an unchanged runtime keeps its name.
     let mut archive = tar::Builder::new(Vec::new());
