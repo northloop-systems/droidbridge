@@ -176,13 +176,23 @@ U glCreateProgram(void){LOG("CreateProgram %u",next);return next++;}
 extern int strcmp(const char*,const char*);
 extern int sscanf(const char*,const char*,...);
 struct declaration { U owner,type; int count; char name[100]; };
-static struct declaration declarations[2048];
+#define DECLARATIONS 16384
+static struct declaration declarations[DECLARATIONS];
 static int used;
 static void declare(U owner,struct declaration item){
     for(int i=0;i<used;i++)
         if(declarations[i].owner==owner && !strcmp(declarations[i].name,item.name))return;
     item.owner=owner;
-    if(used<2048)declarations[used++]=item;
+    if(used<DECLARATIONS){declarations[used++]=item;return;}
+    // Unity does not set what it is not told about, so its shader draws nothing.
+    static int told;
+    if(!told++)dprintf(2,"GLES: too many uniforms, parts of the picture will be missing\n");
+}
+// Unity loads its shaders again for each scene, so the old ones must make room.
+static void forget(U owner){
+    int kept=0;
+    for(int i=0;i<used;i++)if(declarations[i].owner!=owner){if(kept!=i)declarations[kept]=declarations[i];kept++;}
+    used=kept;
 }
 static void reflect(U shader,char *source){
     for(char *p=source;*p;p++){
@@ -213,8 +223,8 @@ void glAttachShader(U p,U s){
     LOG("AttachShader %d %d",p,s);
 }
 IGNORE(DetachShader,U p,U s)
-void glDeleteShader(U s){LOG("DeleteShader %u",s);}
-void glDeleteProgram(U p){LOG("DeleteProgram %u",p);}
+void glDeleteShader(U s){if(s)forget(s);LOG("DeleteShader %u",s);}
+void glDeleteProgram(U p){if(p)forget(p);LOG("DeleteProgram %u",p);}
 void glBindAttribLocation(U p,U i,const char *name){if(full())return;say("DGL glBindAttribLocation %u %u ",p,i);blob(name,strlen(name));}
 void glLinkProgram(U p){LOG("LinkProgram %d",p);}
 IGNORE(ValidateProgram,U p)
@@ -239,7 +249,7 @@ void glGetShaderInfoLog(U s,int size,int *len,char *out){if(len)*len=0;if(size&&
 void glGetProgramInfoLog(U p,int size,int *len,char *out){glGetShaderInfoLog(p,size,len,out);}
 int glGetUniformLocation(U p,const char *name){
     static int id;
-    if(!name||id>=16384)return -1;
+    if(!name)return -1;
     unsigned len=strlen(name);
     if(len>128)return -1;
     char buf[257];const char *hex="0123456789abcdef";
