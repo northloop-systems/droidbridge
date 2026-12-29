@@ -2,7 +2,7 @@
 use crate::session::{Session, Setup};
 use std::fs;
 
-const PLAN: &str = "2 4\norg/example/Game\ncom/unity3d/player/UnityPlayer\n0 S check (Ljava/lang/String;)V\n1 I nativeRender ()Z\n1 I initJni (Landroid/content/Context;)V\n1 I nativeRecreateGfxState (ILandroid/view/Surface;)V\n";
+pub const PLAN: &str = "2 4\norg/example/Game\ncom/unity3d/player/UnityPlayer\n0 S check (Ljava/lang/String;)V\n1 I nativeRender ()Z\n1 I initJni (Landroid/content/Context;)V\n1 I nativeRecreateGfxState (ILandroid/view/Surface;)V\n";
 
 #[test]
 fn a_bad_start_ends_the_game() {
@@ -10,7 +10,7 @@ fn a_bad_start_ends_the_game() {
         let mut game = Setup::new().raw(lines);
         assert_eq!(game.status().code(), Some(20), "{lines:?}: {}", game.errors());
     }
-    let mut game = Setup::new().raw(&format!("{PLAN}"));
+    let mut game = Setup::new().raw(PLAN);
     game.expect("GENERAL_READY");
     game.write("STOP\n");
     game.fails(24, "");
@@ -19,7 +19,7 @@ fn a_bad_start_ends_the_game() {
 #[test]
 fn a_game_must_have_what_it_declared() {
     // The pretend game registers no such method.
-    Setup::new().raw("1 1\norg/example/Game\n0 S other (Ljava/lang/String;)V\n").fails(0, "failure 223");
+    Setup::new().raw("1 1\norg/example/Game\n0 S other (Ljava/lang/String;)V\n").fails(0, "unknown class or method");
 }
 
 #[test]
@@ -27,7 +27,7 @@ fn missing_libraries_are_noticed() {
     for (name, code) in [("app", 29), ("libandroid.so", 26), ("libOpenSLES.so", 28), ("libddb_admitted_module.so", 21)] {
         let setup = Setup::new();
         fs::remove_file(setup.at("fixture").join(name)).unwrap();
-        setup.raw(&format!("{PLAN}")).fails(code, "");
+        setup.raw(PLAN).fails(code, "");
     }
 }
 

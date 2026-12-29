@@ -86,6 +86,10 @@ fn object_index(object:Object)->Option<usize> {
 }
 fn player_ready(s:&State)->bool { s.objects[PLAYER_OBJECT]==REALIZED }
 
+/// The start of OpenSL ES.
+///
+/// # Safety
+/// `out` must be null or a place for the object.
 #[no_mangle]
 pub unsafe extern "C" fn slCreateEngine(out:*mut Object, options:u32, _opts:*const EngineOption,
     interfaces:u32, _ids:*const Iid, _required:*const u32)->ResultCode

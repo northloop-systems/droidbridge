@@ -40,7 +40,7 @@ public abstract class Context {
     private final ContentResolver resolver = new ContentResolver();
     public ContentResolver getContentResolver() { return resolver; }
     public Object getSystemService(String name) {
-        System.err.println("Probe service: " + name);
+        System.err.println("service: " + name);
         if ("phone".equals(name)) return phone;
         if ("clipboard".equals(name)) return clipboard;
         if ("audio".equals(name)) return audio;

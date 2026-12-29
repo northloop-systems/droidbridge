@@ -1,7 +1,7 @@
 //! The key-value store behind EOSSDK's Keychain_ReadValue and
 //! Keychain_WriteValue. Android keeps it in the app's private preferences; here
 //! it is a file in the app's data directory, so an account survives a restart.
-use super::{literal, pool, Handle, Kept};
+use super::{pool, Handle, Kept};
 use core::{ffi::CStr, ptr};
 use ddb_system::{Block, File, Mutex};
 
@@ -42,7 +42,7 @@ pub(super) fn get(key: Handle) -> Handle {
 pub(super) unsafe fn set(key: Handle, value: Handle) -> bool {
     let mut store = STORE.lock();
     store.load();
-    if !literal(key) || !literal(value) || !store.put(key, value) { return false; }
+    if !pool::contains(key) || !pool::contains(value) || !store.put(key, value) { return false; }
     let Some(file) = File::create(PATH) else { return false; };
     store.entries[..store.count].iter().flat_map(|e| [e.0, e.1]).all(|text| file.write_all(CStr::from_ptr(text.0.cast()).to_bytes_with_nul()))
 }

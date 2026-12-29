@@ -28,9 +28,9 @@ fn independent_snapshots_masks_handle_validation_and_capacity() {
                 set_sdk(a, s);
                 assert_eq!(values(a), (o, d, s));
                 assert_eq!(values(b), (0, 0, 0));
-                let mask = i32::from(o != 0) * 0x80
-                    | i32::from(d != 0) * 0x100
-                    | i32::from(s != 0) * 0x400;
+                let mask = (i32::from(o != 0) * 0x80)
+                    | (i32::from(d != 0) * 0x100)
+                    | (i32::from(s != 0) * 0x400);
                 assert_eq!(diff(a, b), mask);
                 assert_eq!(diff(b, a), mask);
             }

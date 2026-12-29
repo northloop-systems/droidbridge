@@ -157,7 +157,7 @@ unsafe extern "C" fn run(_: *mut c_void) -> *mut c_void {
         drop(g);
         // Pace by stereo frame duration. A control change cancels this
         // reservation; no caller waits for more than one 10 ms sleep.
-        usleep(((packet.size as u32 / 4) * 1000 + 47) / 48);
+        usleep((packet.size as u32 / 4 * 1000).div_ceil(48));
         g = Guard::lock();
         let s = g.state();
         if !player_ready(s) || epoch != s.epoch || s.waiters != 0 {

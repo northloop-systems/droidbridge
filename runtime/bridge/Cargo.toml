@@ -4,6 +4,7 @@
 name = "ddb-guest"
 version = "0.0.0"
 edition = "2021"
+rust-version = "1.85"
 publish = false
 autotests = false
 

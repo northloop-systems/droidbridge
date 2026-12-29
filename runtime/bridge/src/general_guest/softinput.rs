@@ -1,7 +1,7 @@
 //! Unity's soft keyboard. A phone shows an edit field above the game and reports
 //! its text; here the viewer's keyboard edits that text directly, at its end.
-use super::{clipboard, equals, literal, patch, play::Args, pool, tag, Env, Handle};
-use core::{ffi::{c_char, c_void}, ptr, sync::atomic::{AtomicPtr, Ordering}};
+use super::{anything, args::Args, clipboard, methods::{self, method, Method}, patch, pool, Env, Handle, Registered};
+use core::{ffi::{c_char, c_void, CStr}, ptr, sync::atomic::{AtomicPtr, Ordering}};
 use ddb_system::Mutex;
 
 const LONGEST: usize = 1024;
@@ -18,13 +18,13 @@ const CTRL: u32 = 0x1000;
 #[derive(Clone, Copy, PartialEq)]
 enum Do { Show, Hide, SetText, Ignore }
 /// Methods libunity calls on UnityPlayer to control the field.
-static METHODS: &[(&[u8], &[u8], Do)] = &[
-    (b"showSoftInput\0", b"(Ljava/lang/String;IZZZZLjava/lang/String;IZZ)V\0", Do::Show),
-    (b"hideSoftInput\0", b"()V\0", Do::Hide),
-    (b"setSoftInputStr\0", b"(Ljava/lang/String;)V\0", Do::SetText),
-    (b"setHideInputField\0", b"(Z)V\0", Do::Ignore),
-    (b"setSelection\0", b"(II)V\0", Do::Ignore),
-    (b"setCharacterLimit\0", b"(I)V\0", Do::Ignore),
+static METHODS: &[Method<Do>] = &[
+    method(c"showSoftInput", c"(Ljava/lang/String;IZZZZLjava/lang/String;IZZ)V", Do::Show),
+    method(c"hideSoftInput", c"()V", Do::Hide),
+    method(c"setSoftInputStr", c"(Ljava/lang/String;)V", Do::SetText),
+    method(c"setHideInputField", c"(Z)V", Do::Ignore),
+    method(c"setSelection", c"(II)V", Do::Ignore),
+    method(c"setCharacterLimit", c"(I)V", Do::Ignore),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -36,45 +36,45 @@ static FIELD: Mutex<Field> = Mutex::new(Field { open: false, multiline: false, s
 /// Natives of UnityPlayer that report the field to the game.
 #[derive(Clone, Copy)]
 enum Tell { Text, Selection, Visible, Closed, Canceled }
-static NATIVES: &[(&[u8], &[u8])] = &[
-    (b"nativeSetInputString\0", b"(Ljava/lang/String;)V\0"),
-    (b"nativeSetInputSelection\0", b"(II)V\0"),
-    (b"nativeSetKeyboardIsVisible\0", b"(Z)V\0"),
-    (b"nativeSoftInputClosed\0", b"()V\0"),
-    (b"nativeSoftInputCanceled\0", b"()V\0"),
+static NATIVES: &[(&CStr, &CStr)] = &[
+    (c"nativeSetInputString", c"(Ljava/lang/String;)V"),
+    (c"nativeSetInputSelection", c"(II)V"),
+    (c"nativeSetKeyboardIsVisible", c"(Z)V"),
+    (c"nativeSoftInputClosed", c"()V"),
+    (c"nativeSoftInputCanceled", c"()V"),
 ];
 static FUNCTIONS: [AtomicPtr<c_void>; 5] = [const { AtomicPtr::new(ptr::null_mut()) }; 5];
-pub(super) unsafe fn capture(name: *const c_char, sig: *const c_char, function: Handle) {
-    if let Some(i) = NATIVES.iter().position(|n| equals(name, n.0) && equals(sig, n.1)) { FUNCTIONS[i].store(function, Ordering::Relaxed); }
+pub(super) unsafe fn capture(native: &Registered) {
+    for (own, function) in NATIVES.iter().zip(&FUNCTIONS) {
+        if native.is(c"com/unity3d/player/UnityPlayer", own.0, own.1) { function.store(native.function, Ordering::Relaxed); }
+    }
 }
 /// Call a native, which may use the field. Unused integer arguments are ignored
 /// by the callee.
 unsafe fn tell(env: *mut Env, what: Tell, a: usize, b: usize) {
     let function = FUNCTIONS[what as usize].load(Ordering::Relaxed);
     if function.is_null() { return; }
-    core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, usize, usize)>(function)(env, tag(3), a, b);
+    core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, usize, usize)>(function)(env, anything(), a, b);
 }
 
-pub(super) unsafe fn method(name: *const c_char, sig: *const c_char) -> Option<Handle> {
-    METHODS.iter().find(|m| equals(name, m.0) && equals(sig, m.1)).map(|m| ptr::from_ref(m) as Handle)
-}
+pub(super) unsafe fn method_id(name: *const c_char, signature: *const c_char) -> Option<Handle> { methods::find(METHODS, name, signature) }
 unsafe fn load(f: &mut Field, text: Handle) {
     f.len = 0;
-    if text.is_null() || !literal(text) { return; }
+    if !pool::contains(text) { return; }
     let Some((units, count)) = pool::units(text) else { return; };
     f.len = count.min(LONGEST);
     f.text[..f.len].copy_from_slice(&units[..f.len]);
 }
 /// Answer a void call, or report that the method is not one of these.
-pub(super) unsafe fn call(method: Handle, args: Handle) -> bool {
-    let Some(what) = METHODS.iter().find(|m| ptr::from_ref(*m) as Handle == method).map(|m| m.2) else { return false; };
+pub(super) unsafe fn call(method: Handle, args: Args) -> bool {
+    let Some(what) = methods::get(METHODS, method) else { return false; };
     let f = &mut *FIELD.lock();
     match what {
         Do::Show => {
-            load(f, Args::List(args).get(0) as Handle);
-            f.multiline = Args::List(args).get(3) as u8 != 0;
-            f.secret = Args::List(args).get(4) as u8 != 0;
-            let limit = Args::List(args).get(7) as i32;
+            load(f, args.handle(0));
+            f.multiline = args.get(3) as u8 != 0;
+            f.secret = args.get(4) as u8 != 0;
+            let limit = args.get(7) as i32;
             f.limit = if limit > 0 { (limit as usize).min(LONGEST) } else { LONGEST };
             f.end = End::No;
             f.enter = 0;
@@ -82,7 +82,7 @@ pub(super) unsafe fn call(method: Handle, args: Handle) -> bool {
             f.open = true;
         }
         Do::Hide => f.open = false,
-        Do::SetText => load(f, Args::List(args).get(0) as Handle),
+        Do::SetText => load(f, args.handle(0)),
         Do::Ignore => {}
     }
     true

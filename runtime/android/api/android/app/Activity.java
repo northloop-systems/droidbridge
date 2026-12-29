@@ -95,7 +95,7 @@ public class Activity extends ContextThemeWrapper {
     public void reportFullyDrawn() {
         if (fullyDrawnReported) return;
         fullyDrawnReported = true;
-        System.err.println("Probe: Activity.reportFullyDrawn requested");
+        System.err.println("Activity.reportFullyDrawn requested");
     }
     private String drive() {
         launch();
@@ -105,7 +105,7 @@ public class Activity extends ContextThemeWrapper {
         });
         try {
             window.ddbShow();
-            System.err.println("Probe: window shown");
+            System.err.println("window shown");
             onWindowFocusChanged(true);
             android.os.Handler.probeSurface();
             return finishCanvas();
@@ -138,12 +138,12 @@ public class Activity extends ContextThemeWrapper {
         lifecycle(callback -> callback.onActivityPreCreated(this, null));
         fragments.advance(1);
         onCreate(null);
-        System.err.println("Probe: Activity onCreate returned");
+        System.err.println("Activity onCreate returned");
         fragments.advance(2);
         lifecycle(callback -> callback.onActivityPostCreated(this, null));
         lifecycle(callback -> callback.onActivityPreStarted(this));
         onStart();
-        System.err.println("Probe: Activity onStart returned");
+        System.err.println("Activity onStart returned");
         fragments.advance(3);
         lifecycle(callback -> callback.onActivityPostStarted(this));
         running = true;
@@ -161,7 +161,7 @@ public class Activity extends ContextThemeWrapper {
     private void performResume() {
         lifecycle(callback -> callback.onActivityPreResumed(this));
         onResume();
-        System.err.println("Probe: Activity onResume returned");
+        System.err.println("Activity onResume returned");
         fragments.advance(4);
         onPostResume();
         lifecycle(callback -> callback.onActivityPostResumed(this));

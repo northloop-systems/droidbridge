@@ -37,7 +37,7 @@ impl PersistentGraphics {
             guest.read_exact(&mut first)?;
             if let [15, state @ 0..=1, g, w, h, 0] = words(&first) {
                 if [g,w,h] != geometry { return Err("bad probe geometry".into()); }
-                eprintln!("Probe: surface returned before EGL, disposition {state}");
+                eprintln!("surface returned before EGL, disposition {state}");
                 return Ok(Vec::new());
             }
             let guest = &mut (&first[..]).chain(&mut *guest);

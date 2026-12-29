@@ -120,12 +120,6 @@ unsafe fn admitted_asset_manager(env: *mut Env, reference: Handle) -> Option<()>
 }
 
 unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, mut packet: g::Call, reference: Option<Handle>, second: Option<Handle>, reflection_args: Option<[Handle; 3]>) -> Outcome {
-    // Sessions with a live window make a call per frame for hours.
-    static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    if LOGGED.load(Ordering::Relaxed) < 1024 {
-        LOGGED.fetch_add(1, Ordering::Relaxed);
-        eprintln!("Probe native id={id} owner={:?} caller={:?} finished={}", BOOT_OWNER.get(), thread::current().id(), FINISHED.load(Ordering::Acquire));
-    }
     let outcome = enter(|| SESSION.with(|slot| {
         if BOOT_OWNER.get() != Some(&thread::current().id()) || FINISHED.load(Ordering::Acquire) || receiver.is_null() {
             return None;

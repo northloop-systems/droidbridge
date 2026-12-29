@@ -27,12 +27,6 @@ pub const REFLECTION: usize = 42;
 pub const REFLECTION_SLOTS: usize = 16;
 pub const REFLECTION_STEPS: usize = 64;
 pub const REFLECTION_ARGS: usize = 16;
-pub const METHOD_GETTERS: [(&[u8], &[u8]); 3] = [
-    (b"getDeclaringClass\0", b"()Ljava/lang/Class;\0"),
-    (b"getReturnType\0", b"()Ljava/lang/Class;\0"),
-    (b"getName\0", b"()Ljava/lang/String;\0"),
-];
-
 /// Fixed, single-hex-digit slot IDs. Slot 0 is null, 1 the native receiver,
 /// 2 the Class, 3 the Method, 4 the argument array. No pointer crosses peers.
 pub fn reflection_command(line: &[u8]) -> Option<(u8, usize, usize)> {
@@ -42,7 +36,6 @@ pub fn reflection_command(line: &[u8]) -> Option<(u8, usize, usize)> {
         b'S' => (), // IsSameObject
         b'C' | b'D' if a != 0 && b == 0 => (), // GetObjectClass / DeleteLocalRef
         b'E' if a == 4 && b < REFLECTION_ARGS => (), // GetObjectArrayElement
-        b'M' if a == 3 && b < METHOD_GETTERS.len() => (), // Method metadata
         b'Z' if b == 0 => (), // return local object
         _ => return None,
     }

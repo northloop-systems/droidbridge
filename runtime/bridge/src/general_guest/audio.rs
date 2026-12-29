@@ -1,20 +1,20 @@
 //! Sound output. The game's FMOD engine mixes by itself, and expects the Java
 //! class FMODAudioDevice to run a thread that asks for blocks of samples and
 //! plays them. Here that thread hands them to a player outside the sandbox.
-use super::{diag_class, diag_text, equals, threads, Env, Handle};
-use core::{ffi::{c_char, c_void}, ptr, sync::atomic::{AtomicBool, AtomicPtr, Ordering}};
+use super::{classes, log::note, methods::{self, method, Method}, threads, workers, Env, Handle, Native, Registered};
+use core::{ffi::{c_char, c_void, CStr}, ptr, sync::atomic::{AtomicBool, AtomicPtr, Ordering}};
 use ddb_system::{sleep, spawn, Block, File, Mutex, Once, Thread};
 
-const CLASS: &[u8] = b"org/fmod/FMODAudioDevice\0";
+const CLASS: &CStr = c"org/fmod/FMODAudioDevice";
 #[derive(Clone, Copy, PartialEq)]
 enum Do { Start, Stop, Ignore }
-static METHODS: &[(&[u8], &[u8], Do)] = &[
-    (b"start\0", b"()V\0", Do::Start),
-    (b"stop\0", b"()V\0", Do::Stop),
-    (b"close\0", b"()V\0", Do::Stop),
+static METHODS: &[Method<Do>] = &[
+    method(c"start", c"()V", Do::Start),
+    method(c"stop", c"()V", Do::Stop),
+    method(c"close", c"()V", Do::Stop),
     // There is no microphone. FMOD only checks that these exist.
-    (b"startAudioRecord\0", b"(III)I\0", Do::Ignore),
-    (b"stopAudioRecord\0", b"()V\0", Do::Ignore),
+    method(c"startAudioRecord", c"(III)I", Do::Ignore),
+    method(c"stopAudioRecord", c"()V", Do::Ignore),
 ];
 /// Questions fmodGetInfo answers.
 const RATE: i32 = 0;
@@ -37,35 +37,21 @@ static PIPE: Once<File> = Once::new();
 static THREAD: Mutex<Option<Thread>> = Mutex::new(None);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
-/// fmodProcess asks its JNI table only for the address of its buffer, whose
-/// entry lies past the end of the bridge's own table.
-const SLOTS: usize = 233;
-const DIRECT_BUFFER_ADDRESS: usize = 230;
-struct Table([Handle; SLOTS]);
-// SAFETY: It never changes.
-unsafe impl Sync for Table {}
-static TABLE: Table = Table({
-    let mut table = [unavailable as unsafe extern "system" fn() -> usize as Handle; SLOTS];
-    table[DIRECT_BUFFER_ADDRESS] = address as unsafe extern "system" fn(*mut Env, Handle) -> Handle as Handle;
-    table
-});
-unsafe extern "system" fn unavailable() -> usize { 0 }
+/// The buffer is not a Java object here, only its address.
 unsafe extern "system" fn address(_: *mut Env, buffer: Handle) -> Handle { buffer }
 
-pub(super) unsafe fn capture(class: Handle, name: *const c_char, function: Handle) {
-    if !diag_class(class) || !equals(class.cast(), CLASS) { return; }
-    if equals(name, b"fmodGetInfo\0") { GET_INFO.store(function, Ordering::Relaxed); }
-    if equals(name, b"fmodProcess\0") { PROCESS.store(function, Ordering::Relaxed); }
+pub(super) unsafe fn capture(native: &Registered) {
+    if native.is(CLASS, c"fmodGetInfo", c"(I)I") { GET_INFO.store(native.function, Ordering::Relaxed); }
+    if native.is(CLASS, c"fmodProcess", c"(Ljava/nio/ByteBuffer;)I") { PROCESS.store(native.function, Ordering::Relaxed); }
 }
 /// Without a player there is no device, and the game runs silently.
-pub(super) unsafe fn method(class: Handle, name: *const c_char, sig: *const c_char) -> Option<Handle> {
-    if !diag_class(class) || !equals(class.cast(), CLASS) { return None; }
-    let method = METHODS.iter().find(|m| equals(name, m.0) && equals(sig, m.1))?;
-    PIPE.get_or(|| File::pipe(c"/ddb-live/audio")).map(|_| ptr::from_ref(method) as Handle)
+pub(super) unsafe fn method_id(class: Handle, name: *const c_char, signature: *const c_char) -> Option<Handle> {
+    let method = classes::is(class, CLASS).then(|| methods::find(METHODS, name, signature)).flatten()?;
+    PIPE.get_or(|| File::pipe(c"/ddb-live/audio")).map(|_| method)
 }
 /// Answer a void call, or report that the method is not one of these.
 pub(super) unsafe fn call(method: Handle) -> bool {
-    let Some(what) = METHODS.iter().find(|m| ptr::from_ref(*m) as Handle == method).map(|m| m.2) else { return false; };
+    let Some(what) = methods::get(METHODS, method) else { return false; };
     if what != Do::Ignore { stop(); }
     if what == Do::Start { start(); }
     true
@@ -77,7 +63,7 @@ unsafe fn start() {
     let thread = spawn(run);
     if thread.is_none() {
         RUNNING.store(false, Ordering::Release);
-        diag_text(b"audio thread not started\0".as_ptr().cast());
+        note("audio thread not started");
     }
     *THREAD.lock() = thread;
 }
@@ -108,11 +94,15 @@ fn run() {
 }
 unsafe fn play() {
     // The mixer may call the game's own code, which expects an attached thread.
-    if threads::enter().is_null() { diag_text(b"audio thread not attached\0".as_ptr().cast()); }
-    let mut table = TABLE.0.as_ptr();
-    let env: Handle = ptr::from_mut(&mut table).cast();
-    let info: unsafe extern "system" fn(Handle, Handle, i32) -> i32 = core::mem::transmute(GET_INFO.load(Ordering::Relaxed));
-    let process: unsafe extern "system" fn(Handle, Handle, Handle) -> i32 = core::mem::transmute(PROCESS.load(Ordering::Relaxed));
+    if threads::enter().is_null() { note("audio thread not attached"); }
+    // The mixer only asks for the address of its buffer.
+    let mut table = Native::empty();
+    table.get_direct_buffer_address = Some(address);
+    workers::fill(&mut table);
+    let mut env = Env { slots: &table };
+    let env = ptr::from_mut(&mut env);
+    let info: unsafe extern "system" fn(*mut Env, Handle, i32) -> i32 = core::mem::transmute(GET_INFO.load(Ordering::Relaxed));
+    let process: unsafe extern "system" fn(*mut Env, Handle, Handle) -> i32 = core::mem::transmute(PROCESS.load(Ordering::Relaxed));
     let Some(mut block) = Block::<u8>::new(SAMPLES + LONGEST) else { return; };
     while RUNNING.load(Ordering::Acquire) {
         if info(env, ptr::null_mut(), MIXING) != 1 { pause(); continue; }

@@ -20,10 +20,10 @@ fn reflection_requires_exact_descriptor_and_scoped_operations() {
                  "0 3 0 8 32 1 0 0", "0 3 0 8 32 0 1 0", "0 3 0 8 32 0 0 0 4"] {
         assert!(!packet(line).unwrap().valid(g::REFLECTION, 1));
     }
-    for line in ["RS00", "RC30", "RE4f", "RM32", "RD50", "RZ00"] {
+    for line in ["RS00", "RC30", "RE4f", "RD50", "RZ00"] {
         assert!(g::reflection_command(line.as_bytes()).is_some());
     }
-    for line in ["RM33", "RM21", "RC00", "RD00", "RE50", "RE4g", "RZ01", "RZ10 x", "RX10"] {
+    for line in ["RM32", "RM33", "RM21", "RC00", "RD00", "RE50", "RE4g", "RZ01", "RZ10 x", "RX10"] {
         assert!(g::reflection_command(line.as_bytes()).is_none());
     }
 }

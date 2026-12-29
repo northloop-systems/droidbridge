@@ -2,8 +2,11 @@
 //! libraries that the bridge expects, and as an app's patch. It behaves like Unity
 //! and does what the test says, one command at a time. What it sees goes to the file /tmp/seen.
 mod commands;
+mod engine;
 mod jni;
+mod objects;
 mod platform;
+mod types;
 
 use ddb_fixture_jni::{Env, Handle, Vm, VERSION};
 use jni::Jni;
@@ -25,7 +28,10 @@ unsafe extern "system" fn check(env: *mut Env, _: Handle, command: Handle) {
         None => commands::run(Jni(env), &command),
     }
 }
-unsafe extern "system" fn init(_: *mut Env, _: Handle, context: Handle) { assert!(!context.is_null()); see("initJni"); }
+unsafe extern "system" fn init(env: *mut Env, _: Handle, activity: Handle) {
+    assert_eq!(["android/app/Activity", "android/content/Context", "android/view/View"].map(|class| Jni(env).is(activity, class)), [true, true, false]);
+    see("initJni");
+}
 unsafe extern "system" fn render(env: *mut Env, _: Handle) -> u8 {
     let commands = std::mem::take(&mut *LATER.lock().unwrap());
     for command in commands { commands::run(Jni(env), &command); }
@@ -37,7 +43,8 @@ unsafe extern "system" fn surface(_: *mut Env, _: Handle, number: i32, surface: 
 extern "system" fn JNI_OnLoad(vm: *mut Vm, _: Handle) -> i32 {
     // SAFETY: The bridge gives a machine that lives as long as the game.
     let env = unsafe { ddb_fixture_jni::env_for(vm) }.unwrap();
-    platform::MACHINE.store(vm, std::sync::atomic::Ordering::Relaxed);
+    if !platform::MACHINE.swap(vm, std::sync::atomic::Ordering::Relaxed).is_null() { see("started again"); return VERSION; }
+    if std::path::Path::new("/fixture/types").exists() { types::register(Jni(env)); return VERSION; }
     assert_eq!(Jni(env).register("org/example/Game", &[(c"check", c"(Ljava/lang/String;)V", check as Handle)]), 0);
     VERSION
 }

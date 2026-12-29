@@ -2,6 +2,8 @@
 mod clipboard;
 mod input;
 mod java;
+mod objects;
 mod outside;
 mod protocol;
 mod session;
+mod types;

@@ -1,7 +1,7 @@
 //! The clipboard, which the window asks the desktop for. The window decides
 //! whether the app may have it; see runtime/graphics/clipboard.hpp.
-use super::{super::complain, equals, literal, play::Args, pool, Handle};
-use core::{ffi::c_char, ptr};
+use super::{super::complain, args::Args, methods::{self, method, Method}, pool, Handle};
+use core::ffi::c_char;
 use ddb_system::{sleep, uptime, File, Mutex, Once};
 
 /// Bytes of UTF-8. With the header it fits into an empty pipe.
@@ -11,28 +11,22 @@ const READ: u32 = u32::MAX;
 /// Milliseconds to wait for the window.
 const PATIENCE: i32 = 500;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Do { Get, Set }
 /// Methods libunity calls on UnityPlayer.
-static METHODS: [(&[u8], &[u8]); 2] = [
-    (b"getClipboardText\0", b"()Ljava/lang/String;\0"),
-    (b"setClipboardText\0", b"(Ljava/lang/String;)V\0"),
-];
-pub(super) unsafe fn method(name: *const c_char, sig: *const c_char) -> Option<Handle> {
-    METHODS.iter().find(|m| equals(name, m.0) && equals(sig, m.1)).map(|m| ptr::from_ref(m) as Handle)
-}
+static METHODS: &[Method<Do>] = &[method(c"getClipboardText", c"()Ljava/lang/String;", Do::Get), method(c"setClipboardText", c"(Ljava/lang/String;)V", Do::Set)];
+pub(super) unsafe fn method_id(name: *const c_char, signature: *const c_char) -> Option<Handle> { methods::find(METHODS, name, signature) }
 /// Answer a call that returns text.
-pub(super) fn get(method: Handle) -> Option<Handle> {
-    if method != ptr::from_ref(&METHODS[0]) as Handle { return None; }
+pub(super) fn call(method: Handle) -> Option<Handle> {
+    if methods::get(METHODS, method)? != Do::Get { return None; }
     // Unity expects a string, even if there is nothing.
-    Some(text(|t| pool::intern_utf8(t.as_bytes())).flatten().or_else(|| pool::intern_bytes(b"")).unwrap_or(ptr::null_mut()))
+    text(|t| pool::intern_utf8(t.as_bytes())).flatten().or_else(|| pool::intern_bytes(b""))
 }
 /// Answer a void call, or report that the method is not one of these.
-pub(super) unsafe fn call(method: Handle, args: Handle) -> bool {
-    if method != ptr::from_ref(&METHODS[1]) as Handle { return false; }
-    let text = Args::List(args).get(0) as Handle;
-    if text.is_null() || !literal(text) { return true; }
-    if let Some((units, count)) = pool::units(text) {
-        copy(&units[..count]);
-    }
+pub(super) unsafe fn call_void(method: Handle, args: Args) -> bool {
+    if methods::get(METHODS, method) != Some(Do::Set) { return false; }
+    let text = args.handle(0);
+    if let Some((units, count)) = pool::contains(text).then(|| pool::units(text)).flatten() { copy(&units[..count]); }
     true
 }
 
@@ -63,7 +57,7 @@ pub(super) fn copy(units: &[u16]) {
     let mut length = 0;
     for c in char::decode_utf16(units.iter().copied()) {
         let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
-        if length + c.len_utf8() > LONGEST { complain(b"The text is too long for the clipboard\n"); return; }
+        if length + c.len_utf8() > LONGEST { complain("The text is too long for the clipboard"); return; }
         length += c.encode_utf8(&mut desk.message[HEADER + length..]).len();
     }
     let _ = send(desk, length as u32, length);

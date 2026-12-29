@@ -1,9 +1,8 @@
 //! Which thread may use which JNI environment. The app's main thread has the full
 //! one. Every other thread that attaches itself gets its own, restricted one.
-use super::{abi, Env, Handle, Vm, ptr};
-use super::super::complain;
+use super::{super::complain, abi, workers, Env, Handle, Vm};
 use ddb_system::thread;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use core::{ptr, sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering}};
 
 pub(super) const MAX_ATTACH: usize = 64;
 static OWNER: AtomicI32 = AtomicI32::new(0);
@@ -13,9 +12,8 @@ static VM: AtomicUsize = AtomicUsize::new(0);
 static FAILED: AtomicBool = AtomicBool::new(false);
 /// The threads that are attached. Their place says which environment they have.
 static ATTACHED: [AtomicI32; MAX_ATTACH] = [const { AtomicI32::new(0) }; MAX_ATTACH];
-pub(super) unsafe extern "system" fn no_exception(_: *mut Env) -> u8 { 0 }
 
-fn fail(message: &[u8]) {
+fn fail(message: &str) {
     if !FAILED.swap(true, Ordering::AcqRel) { complain(message); }
 }
 fn owner() -> bool { thread() == OWNER.load(Ordering::Acquire) }
@@ -29,7 +27,7 @@ pub(super) fn initialize(vm: *mut Vm, main: *mut Env, workers: *mut Env) {
 
 pub(super) fn owner_env(env: *mut Env) -> bool {
     if owner() && env as usize == MAIN_ENV.load(Ordering::Acquire) { true }
-    else { fail(b"DDB JNI owner environment used from wrong thread\n"); false }
+    else { fail("The app uses the main thread's JNI on another thread"); false }
 }
 
 pub(super) fn failed() -> bool { FAILED.load(Ordering::Acquire) }
@@ -96,7 +94,7 @@ pub(super) unsafe extern "system" fn detach(vm: *mut Vm) -> i32 {
     // JNI: detaching a thread that is not attached does nothing.
     let Some(i) = ATTACHED.iter().position(|slot| slot.load(Ordering::Acquire) == id) else { return 0; };
     // Release this thread's locals before another thread can take the slot.
-    super::workers::detached(i);
+    workers::detached(i);
     ATTACHED[i].store(0, Ordering::Release);
     0
 }
@@ -108,14 +106,14 @@ pub(super) unsafe extern "system" fn owner_vm(env: *mut Env, out: *mut *mut Vm) 
 }
 pub(super) unsafe extern "system" fn worker_vm(env: *mut Env, out: *mut *mut Vm) -> i32 {
     if out.is_null() || worker_env() != Some(env) {
-        fail(b"DDB JNI stale or wrong-thread worker environment\n"); return -1;
+        fail("The app uses another thread's JNI"); return -1;
     }
     out.write(VM.load(Ordering::Acquire) as *mut Vm);
     0
 }
 pub(super) unsafe extern "system" fn worker_version(env: *mut Env) -> i32 {
     if worker_env() != Some(env) {
-        fail(b"DDB JNI stale or wrong-thread worker environment\n"); return -1;
+        fail("The app uses another thread's JNI"); return -1;
     }
     abi::VERSION
 }

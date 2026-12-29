@@ -1,7 +1,7 @@
 //! A patch for one app, supplied by its launcher as `patch.so` in the live
 //! directory. DroidBridge itself changes no app. docs/patches.md describes the
 //! interface. Everything here runs on the app's main thread, between frames.
-use super::{diag_text, Handle};
+use super::{log::{note, note_text}, pool, Handle};
 use core::{ffi::{c_char, CStr}, mem::transmute, ops::Range, ptr::{self, NonNull}};
 use ddb_system::{exists, File, Library, Mutex, Once};
 
@@ -29,7 +29,7 @@ struct Patch { frame: Option<Frame>, key: Option<Key>, resize: Option<Resize>, s
 /// Set before the first frame. Without a patch it is empty.
 static PATCH: Once<Patch> = Once::new();
 
-unsafe extern "C" fn log(text: *const c_char) { diag_text(text); }
+unsafe extern "C" fn log(text: *const c_char) { note_text(text); }
 /// `before`, `name` and `after` as one C string.
 unsafe fn join<'a>(out: &'a mut [u8; 256], before: &[u8], name: *const c_char, after: &[u8]) -> Option<&'a CStr> {
     if name.is_null() { return None; }
@@ -46,7 +46,7 @@ unsafe fn join<'a>(out: &'a mut [u8; 256], before: &[u8], name: *const c_char, a
 pub(super) unsafe fn library(name: *const c_char) -> Option<Handle> {
     let mut path = [0; 256];
     let path = join(&mut path, b"/fixture/lib", name, b".so").filter(|p| exists(p))?;
-    super::intern_ascii(path.as_ptr())
+    pool::intern_bytes(path.to_bytes())
 }
 unsafe extern "C" fn find(name: *const c_char, symbol: *const c_char) -> Handle {
     let mut path = [0; 256];
@@ -56,7 +56,7 @@ unsafe extern "C" fn find(name: *const c_char, symbol: *const c_char) -> Handle 
 }
 unsafe extern "C" fn option(name: *const c_char) -> i32 {
     let mut path = [0; 256];
-    i32::from(join(&mut path, b"/ddb-live/option-", name, b"").is_some_and(|p| exists(p)))
+    i32::from(join(&mut path, b"/ddb-live/option-", name, b"").is_some_and(exists))
 }
 
 unsafe fn load() -> Patch {
@@ -65,10 +65,10 @@ unsafe fn load() -> Patch {
     let symbol = |name: &CStr| module.and_then(|m| m.symbol(name)).map_or(ptr::null_mut(), NonNull::as_ptr);
     let start = symbol(c"ddb_patch_start");
     if start.is_null() || transmute::<Handle, unsafe extern "C" fn(*const Host) -> i32>(start)(&HOST) == 0 {
-        diag_text(c"the app's patch does not load".as_ptr());
+        note("the app's patch does not load");
         return Patch::default();
     }
-    diag_text(c"the app's patch is loaded".as_ptr());
+    note("the app's patch is loaded");
     // Each of these is optional; a null pointer becomes None.
     Patch {
         frame: transmute::<Handle, Option<Frame>>(symbol(c"ddb_patch_frame")),

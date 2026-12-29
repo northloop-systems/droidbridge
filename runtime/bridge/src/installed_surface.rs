@@ -90,11 +90,15 @@ pub unsafe extern "C" fn ddb_surface_egl_acquire(window: Handle, out: *mut u32) 
     })
 }
 
+/// The opposite of `ddb_surface_egl_acquire`.
+///
+/// # Safety
+/// The window must be the one that it gave.
 #[no_mangle]
-pub extern "C" fn ddb_surface_egl_release(window: Handle) {
+pub unsafe extern "C" fn ddb_surface_egl_release(window: Handle) {
     scoped(|s| {
         if s.window != 0 && s.env != 0 && window.addr() == s.window {
-            unsafe { ANativeWindow_release(window) };
+            ANativeWindow_release(window);
         }
     });
 }

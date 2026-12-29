@@ -54,13 +54,8 @@ impl Setup {
     }
     /// A running game, whose frames have begun.
     pub fn start(self) -> Session {
-        let mut session = self.raw("2 4\norg/example/Game\ncom/unity3d/player/UnityPlayer\n\
-            0 S check (Ljava/lang/String;)V\n1 I nativeRender ()Z\n1 I initJni (Landroid/content/Context;)V\n1 I nativeRecreateGfxState (ILandroid/view/Surface;)V\n");
-        session.expect("GENERAL_READY");
-        session.write("START\n");
-        session.say("register");
-        session.call("C 2 0 0 0 7 32 0 0 0\n", 0);
-        session.say("start");
+        let mut session = self.raw(crate::protocol::PLAN);
+        session.begin();
         assert_eq!(session.seen(), ["initJni", "message"]);
         session
     }
@@ -69,6 +64,14 @@ impl Setup {
 pub struct Session { setup: Setup, child: Child, input: Option<ChildStdin>, output: BufReader<ChildStdout>, read: usize, window: u32 }
 impl Session {
     pub fn at(&self, name: &str) -> PathBuf { self.setup.at(name) }
+    /// Everything until the first frame.
+    pub fn begin(&mut self) {
+        self.expect("GENERAL_READY");
+        self.write("START\n");
+        self.say("register");
+        self.call("C 2 0 0 0 7 32 0 0 0\n", 0);
+        self.say("start");
+    }
     pub fn errors(&self) -> String { String::from_utf8_lossy(&fs::read(self.at("errors")).unwrap()).into_owned() }
     /// The end of that.
     fn last_errors(&self) -> String { let all = self.errors(); let lines: Vec<_> = all.lines().collect(); lines[lines.len().saturating_sub(15)..].join("\n") }

@@ -23,7 +23,7 @@ pub mod number {
 }
 
 impl Jni {
-    fn function(self, number: usize) -> Handle {
+    pub fn function(self, number: usize) -> Handle {
         // SAFETY: The table has 233 entries, all as large as a pointer.
         unsafe { (*self.0).slots.cast::<Handle>().add(number).read() }
     }
@@ -137,6 +137,10 @@ impl Jni {
     pub fn class_of(self, object: Handle) -> Handle {
         // SAFETY: The bridge checks the object.
         unsafe { (*(*self.0).slots).get_object_class.unwrap()(self.0, object) }
+    }
+    pub fn same(self, a: Handle, b: Handle) -> bool {
+        // SAFETY: The bridge checks both.
+        unsafe { (*(*self.0).slots).is_same_object.unwrap()(self.0, a, b) != 0 }
     }
     pub fn is(self, object: Handle, class: &str) -> bool {
         let class = self.class(class);

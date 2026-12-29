@@ -1,142 +1,81 @@
-//! Local tokens are unique per call. Only numeric slot IDs reach the host.
-use super::{emit, g, owner_state, read_name, Env, Handle, State, MAX_CALLS};
-use super::super::complain;
-use core::{ffi::c_void, ptr};
+//! A call of JNIBridge.invoke by real Java code. What its class, its method and its
+//! arguments are, only the Java side knows, so ask it. No address goes there, only
+//! the numbers of these references: 1 is the receiver, 2 the class, 3 the method and
+//! 4 the array of arguments. More come with the answers. 0 is null.
+use super::{super::complain, g, references::Ref, wire, Handle, State};
+use core::ptr::{self, null_mut};
 
-const HEX: &[u8; 16] = b"0123456789abcdef";
 const SLOTS: usize = g::REFLECTION_SLOTS;
+const HEX: &[u8; SLOTS] = b"0123456789abcdef";
+const ARRAY: usize = 4;
 
-pub(super) struct Scope {
-    tokens: [[u8; SLOTS]; MAX_CALLS],
-    methods: [[u8; g::METHOD_GETTERS.len()]; MAX_CALLS],
-    live: [bool; SLOTS],
-    method_classes: [bool; SLOTS],
-    resolved: [bool; g::METHOD_GETTERS.len()],
-}
-
+pub(super) struct Scope { tokens: [[u8; SLOTS]; g::MAX_CALLS], live: [bool; SLOTS] }
 impl Scope {
-    pub const fn new() -> Self {
-        Self {
-            tokens: [[0; SLOTS]; MAX_CALLS], methods: [[0; g::METHOD_GETTERS.len()]; MAX_CALLS],
-            live: [false; SLOTS], method_classes: [false; SLOTS],
-            resolved: [false; g::METHOD_GETTERS.len()],
-        }
-    }
+    pub const fn new() -> Self { Self { tokens: [[0; SLOTS]; g::MAX_CALLS], live: [false; SLOTS] } }
+    pub fn clear(&mut self) { self.live.fill(false); }
 }
+pub(super) fn active(state: &State) -> bool { state.active_method.is_some() && state.packet.kind == g::REF_REFLECTION }
 
-pub(super) fn active(state: &State) -> bool {
-    state.active_method.is_some() && state.packet.kind == g::REF_REFLECTION
+fn token(state: &State, slot: usize) -> Handle {
+    if !state.reflection.live[slot] { return null_mut(); }
+    if slot == 1 { return state.references.handle(Ref::Receiver); }
+    ptr::from_ref(&state.reflection.tokens[state.references.call()][slot]).cast_mut().cast()
 }
-
-fn token(state: &mut State, id: usize) -> Handle {
-    if !state.reflection.live[id] { return ptr::null_mut(); }
-    if id == 1 { return ptr::addr_of_mut!(state.receiver_tokens[state.call]).cast(); }
-    ptr::addr_of_mut!(state.reflection.tokens[state.call][id]).cast()
+fn slot(state: &State, h: Handle) -> Option<usize> {
+    if h.is_null() { return Some(0); }
+    (1..SLOTS).find(|&i| token(state, i) == h)
 }
-
-fn slot(state: &mut State, handle: Handle) -> Option<usize> {
-    if handle.is_null() { return Some(0); }
-    (1..SLOTS).find(|&i| token(state, i) == handle)
-}
-
-fn command(op: u8, a: usize, b: usize) -> Option<usize> {
-    let line = [b'R', op, *HEX.get(a)?, *HEX.get(b)?];
+/// Ask the Java side to do something with one or two of them.
+fn ask(what: u8, a: usize, b: usize) -> Option<usize> {
+    let line = [b'R', what, *HEX.get(a)?, *HEX.get(b)?];
     g::reflection_command(&line)?;
-    if !emit(&line) || !emit(b"\n") { return None; }
-    if op == b'Z' { return Some(0); }
-    let mut reply = [0u8; 3];
-    if read_name(&mut reply)? != 2 || reply[0] != b'V' { return None; }
-    Some(g::hex_value(reply[1])? as usize)
+    if !wire::say(format_args!("{}", line.escape_ascii())) { return None; }
+    if what == b'Z' { return Some(0); }
+    let mut reply = [0; 3];
+    let &[b'V', answer] = wire::line(&mut reply)? else { return None; };
+    g::hex_value(answer).map(usize::from)
 }
-
-fn reference(state: &mut State, op: u8, a: usize, b: usize) -> Option<Handle> {
-    let id = command(op, a, b)?;
-    if id == 0 && op == b'E' { return Some(ptr::null_mut()); }
-    if id < 5 || state.reflection.live[id] { return None; }
-    state.reflection.live[id] = true;
-    state.reflection.method_classes[id] = op == b'C' && a == 3;
-    Some(token(state, id))
+/// The same for a new reference.
+fn reference(state: &mut State, what: u8, a: usize, b: usize) -> Option<Handle> {
+    let new = ask(what, a, b)?;
+    if new == 0 && what == b'E' { return Some(null_mut()); }
+    if new <= ARRAY || state.reflection.live[new] { return None; }
+    state.reflection.live[new] = true;
+    Some(token(state, new))
 }
-
-fn checked<T>(state: &mut State, failed: T, operation: impl FnOnce(&mut State) -> Option<T>) -> T {
-    if active(state) && !state.failed {
-        if let Some(value) = operation(state) { return value; }
-    }
-    state.failed = true;
-    failed
+fn checked<T>(state: &mut State, otherwise: T, work: impl FnOnce(&mut State) -> Option<T>) -> T {
+    if let Some(value) = (active(state) && !state.failed).then(|| work(state)).flatten() { return value; }
+    state.refuse("a reflected call with an unknown reference");
+    otherwise
 }
 
 pub(super) fn same(state: &mut State, a: Handle, b: Handle) -> u8 {
-    checked(state, 0, |s| {
-        let result = command(b'S', slot(s, a)?, slot(s, b)?)?;
-        (result <= 1).then_some(result as u8)
-    })
+    checked(state, 0, |s| ask(b'S', slot(s, a)?, slot(s, b)?).filter(|same| *same <= 1).map(|same| same as u8))
 }
-
-pub(super) fn delete(state: &mut State, value: Handle) {
+pub(super) fn delete(state: &mut State, h: Handle) {
     checked(state, (), |s| {
-        let id = slot(s, value)?;
-        if command(b'D', id, 0)? != 0 { return None; }
-        s.reflection.live[id] = false;
+        let slot = slot(s, h)?;
+        if ask(b'D', slot, 0)? != 0 { return None; }
+        s.reflection.live[slot] = false;
         Some(())
+    });
+}
+pub(super) fn class(state: &mut State, h: Handle) -> Handle { checked(state, null_mut(), |s| reference(s, b'C', slot(s, h)?, 0)) }
+pub(super) fn length(state: &mut State, array: Handle) -> i32 { checked(state, -1, |s| (slot(s, array)? == ARRAY).then_some(s.packet.args[2] as i32)) }
+pub(super) fn element(state: &mut State, array: Handle, index: i32) -> Option<Handle> {
+    checked(state, None, |s| {
+        if slot(s, array)? != ARRAY || index < 0 || i64::from(index) >= s.packet.args[2] { return None; }
+        reference(s, b'E', ARRAY, index as usize).map(Some)
     })
 }
 
-pub(super) fn class(state: &mut State, value: Handle) -> Handle {
-    checked(state, ptr::null_mut(), |s| {
-        let id = slot(s, value)?;
-        reference(s, b'C', id, 0)
-    })
+/// The class, the method and the array for the app. Each may be null.
+pub(super) fn prepare(state: &mut State) -> [Handle; 3] {
+    let [_, there, length] = state.packet.args;
+    state.reflection.live[1..=ARRAY].copy_from_slice(&[true, there & 1 != 0, there & 2 != 0, length >= 0]);
+    [2, 3, ARRAY].map(|slot| token(state, slot))
 }
-
-pub(super) fn length(state: &mut State, value: Handle) -> i32 {
-    checked(state, -1, |s| (slot(s, value)? == 4).then_some(s.packet.args[2] as i32))
-}
-
-pub(super) unsafe extern "system" fn element(env: *mut Env, array: Handle, index: i32) -> Handle {
-    let Some(state) = owner_state(env) else { return ptr::null_mut(); };
-    checked(state, ptr::null_mut(), |s| {
-        if slot(s, array)? != 4 || index < 0 || index as i64 >= s.packet.args[2] { return None; }
-        reference(s, b'E', 4, index as usize)
-    })
-}
-
-pub(super) unsafe extern "system" fn call_object(
-    env: *mut Env, target: Handle, method: Handle, _: *const c_void,
-) -> Handle {
-    let Some(state) = owner_state(env) else { return ptr::null_mut(); };
-    checked(state, ptr::null_mut(), |s| {
-        if slot(s, target)? != 3 { return None; }
-        let getter = (0..g::METHOD_GETTERS.len()).find(|&i| s.reflection.resolved[i]
-            && method == ptr::addr_of_mut!(s.reflection.methods[s.call][i]).cast())?;
-        reference(s, b'M', 3, getter)
-    })
-}
-
-pub(super) unsafe fn invoke(env: *mut Env, function: Handle, receiver: Handle) -> Option<Handle> {
-    let (key, class, method, array) = {
-        let s = owner_state(env)?;
-        let [key, mask, len] = s.packet.args;
-        s.reflection.live.fill(false);
-        s.reflection.live[1..5].copy_from_slice(&[true, mask & 1 != 0, mask & 2 != 0, len >= 0]);
-        s.reflection.method_classes.fill(false);
-        s.reflection.resolved.fill(false);
-        (key, token(s, 2), token(s, 3), token(s, 4))
-    };
-    type Invoke = unsafe extern "system" fn(*mut Env, Handle, i64, Handle, Handle, Handle) -> Handle;
-    Some(core::mem::transmute::<Handle, Invoke>(function)(env, receiver, key, class, method, array))
-}
-
-pub(super) unsafe fn finish(env: *mut Env, result: Handle) -> Option<()> {
-    let s = owner_state(env)?;
-    if s.failed || !active(s) { return None; }
-    let id = slot(s, result).or_else(|| {
-        complain(b"DDB JNI reflection refused: stale or foreign local return\n");
-        None
-    })?;
-    command(b'Z', id, 0)?;
-    s.active_method = None;
-    s.receiver_live = false;
-    s.reflection.live.fill(false);
-    Some(())
+pub(super) fn receipt(state: &State, returned: Handle) -> Option<()> {
+    let Some(slot) = slot(state, returned) else { complain("The app returned an object that this call does not have"); return None; };
+    ask(b'Z', slot, 0).map(|_| ())
 }

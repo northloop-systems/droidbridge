@@ -2,7 +2,7 @@
 //! the default TrustManagerFactory for its accepted issuers and reads each
 //! certificate's DER bytes. The answers come from the PEM bundle in the guest's
 //! system store and never change, so any thread can read them without a frame.
-use super::{diag_class, equals, pool, Handle, DIAG_CLASSES};
+use super::{classes, methods::{self, method, Method}, pool, Handle};
 use core::{ffi::{c_char, CStr}, ptr};
 use ddb_system::{Block, File, Once};
 
@@ -26,17 +26,13 @@ static ISSUERS: u8 = 4;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Get { Algorithm, Factory, Init, Managers, Issuers, Encoded }
-static METHODS: &[(&[u8], &[u8], Get)] = &[
-    (b"getDefaultAlgorithm\0", b"()Ljava/lang/String;\0", Get::Algorithm),
-    (b"getInstance\0", b"(Ljava/lang/String;)Ljavax/net/ssl/TrustManagerFactory;\0", Get::Factory),
-    (b"init\0", b"(Ljava/security/KeyStore;)V\0", Get::Init),
-    (b"getTrustManagers\0", b"()[Ljavax/net/ssl/TrustManager;\0", Get::Managers),
-    (b"getAcceptedIssuers\0", b"()[Ljava/security/cert/X509Certificate;\0", Get::Issuers),
-    (b"getEncoded\0", b"()[B\0", Get::Encoded),
-];
-static CLASSES: &[&[u8]] = &[
-    b"javax/net/ssl/TrustManagerFactory\0", b"javax/net/ssl/X509TrustManager\0", b"javax/net/ssl/TrustManager\0",
-    b"java/security/cert/Certificate\0", b"java/security/cert/X509Certificate\0", b"java/security/KeyStore\0",
+static METHODS: &[Method<Get>] = &[
+    method(c"getDefaultAlgorithm", c"()Ljava/lang/String;", Get::Algorithm),
+    method(c"getInstance", c"(Ljava/lang/String;)Ljavax/net/ssl/TrustManagerFactory;", Get::Factory),
+    method(c"init", c"(Ljava/security/KeyStore;)V", Get::Init),
+    method(c"getTrustManagers", c"()[Ljavax/net/ssl/TrustManager;", Get::Managers),
+    method(c"getAcceptedIssuers", c"()[Ljava/security/cert/X509Certificate;", Get::Issuers),
+    method(c"getEncoded", c"()[B", Get::Encoded),
 ];
 
 fn at(value: &'static u8) -> Handle { ptr::from_ref(value) as Handle }
@@ -104,22 +100,21 @@ pub(super) fn element(h: Handle, index: i32) -> Option<Handle> {
     let index = usize::try_from(index).ok().filter(|&i| (i as i32) < length(h).unwrap_or(0))?;
     Some(at(if h == at(&MANAGERS) { &MANAGER } else { &TOKENS[index] }))
 }
-pub(super) unsafe fn class(name: *const c_char) -> Option<Handle> {
-    let known = CLASSES.iter().find(|n| equals(name, n))?;
-    DIAG_CLASSES.iter().find(|n| *n == known).map(|n| n.as_ptr() as Handle)
-}
-pub(super) unsafe fn instance(h: Handle, class: Handle) -> Option<bool> {
+static CLASSES: [&CStr; 6] = [
+    c"javax/net/ssl/TrustManagerFactory", c"javax/net/ssl/X509TrustManager", c"javax/net/ssl/TrustManager",
+    c"java/security/cert/Certificate", c"java/security/cert/X509Certificate", c"java/security/KeyStore",
+];
+pub(super) unsafe fn class(name: *const c_char) -> Option<Handle> { classes::find_text(name).filter(|class| classes::name(*class).is_some_and(|name| CLASSES.contains(&name))) }
+/// Whether an object is of a class, if it is one of these.
+pub(super) fn is_instance(h: Handle, class: &CStr) -> Option<bool> {
     if !object(h) { return None; }
-    let names: &[&[u8]] = if h == at(&FACTORY) { &CLASSES[..1] } else if h == at(&MANAGER) { &CLASSES[1..3] }
-        else if certificate(h).is_some() { &CLASSES[3..5] } else { &[] };
-    Some(diag_class(class) && names.iter().any(|n| equals(class.cast(), n)))
+    let own = if h == at(&FACTORY) { &CLASSES[..1] } else if h == at(&MANAGER) { &CLASSES[1..3] } else if certificate(h).is_some() { &CLASSES[3..5] } else { &[] };
+    Some(own.contains(&class))
 }
-pub(super) unsafe fn method(name: *const c_char, sig: *const c_char) -> Option<Handle> {
-    METHODS.iter().find(|m| equals(name, m.0) && equals(sig, m.1)).map(|m| ptr::from_ref(m) as Handle)
-}
+pub(super) unsafe fn method_id(name: *const c_char, signature: *const c_char) -> Option<Handle> { methods::find(METHODS, name, signature) }
 /// `None` when the method belongs to somebody else.
-pub(super) unsafe fn call(target: Handle, method: Handle) -> Option<Handle> {
-    let get = METHODS.iter().find(|m| ptr::from_ref(*m) as Handle == method)?.2;
+pub(super) fn call(target: Handle, method: Handle) -> Option<Handle> {
+    let get = methods::get(METHODS, method)?;
     Some(match get {
         Get::Algorithm => pool::intern_bytes(b"PKIX").unwrap_or(ptr::null_mut()),
         Get::Factory => at(&FACTORY),

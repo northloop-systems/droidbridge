@@ -1,5 +1,5 @@
 //! What the test can ask for, and what Java tells the game.
-use crate::{jni::{number::*, Jni}, platform, see};
+use crate::{objects, jni::{number::*, Jni}, platform, see};
 use ddb_fixture_jni::{Env, Handle};
 use std::{ptr::null_mut, sync::{atomic::{AtomicI64, Ordering}, Mutex}};
 
@@ -48,7 +48,7 @@ pub fn run(jni: Jni, command: &str) {
             const SDK: &str = "com/epicgames/mobile/eossdk/EOSSDK";
             match rest.split_once('=') {
                 Some((key, value)) => {
-                    let done = jni.ask::<i64>(STATIC_BOOLEAN_V, null_mut(), SDK, "Keychain_WriteValue", "(Ljava/lang/String;Ljava/lang/String;)Z", &[java(jni, key) as i64, java(jni, value) as i64]);
+                    let done = jni.ask::<u8>(STATIC_BOOLEAN_V, null_mut(), SDK, "Keychain_WriteValue", "(Ljava/lang/String;Ljava/lang/String;)Z", &[java(jni, key) as i64, java(jni, value) as i64]);
                     see(format!("wrote {done}"));
                 }
                 None => { let value = jni.ask::<Handle>(STATIC_OBJECT_V, null_mut(), SDK, "Keychain_ReadValue", "(Ljava/lang/String;)Ljava/lang/String;", &[java(jni, rest) as i64]); see(format!("read {:?}", jni.text(value))); }
@@ -69,6 +69,13 @@ pub fn run(jni: Jni, command: &str) {
             assert!(passed > 20_000_000 && passed % 16_666_667 == 0, "{passed}");
         }
         "sign-in" => sign_in(jni),
+        "classes" => objects::classes(jni),
+        "epic" => objects::epic(jni),
+        "references" => objects::references(jni),
+        "games" => objects::games(jni),
+        "refuse" => return objects::refuse(jni, rest),
+        "own-thread" => std::thread::spawn(|| attached(objects::worker)).join().unwrap(),
+        "many-threads" => many_threads(),
         "crash" => panic!("as asked"),
         other => panic!("unknown command {other}"),
     }
@@ -104,6 +111,9 @@ pub unsafe extern "system" fn invoke(env: *mut Env, _: Handle, key: i64, class: 
     }
     assert_eq!(class, jni.class(FRAME_CALLBACK));
     assert_eq!(method, jni.method(class, "doFrame", "(J)V"));
+    // What Unity asks on both threads that get here.
+    let text = jni.method(jni.class("java/lang/reflect/Method"), "toString", "()Ljava/lang/String;");
+    assert!(!text.is_null() && jni.is(jni.element(args, 0), "java/lang/Long") == (LAST_FRAME.load(Ordering::Relaxed) > 0));
     let time: i64 = jni.ask(LONG_V, jni.element(args, 0), "java/lang/Long", "longValue", "()J", &[]);
     let before = LAST_FRAME.swap(time, Ordering::Relaxed);
     assert!(time > before, "time went back");
@@ -212,7 +222,7 @@ fn names(jni: Jni) {
 }
 
 /// The chain that Unity follows to the trusted certificates.
-fn certificates(jni: Jni) {
+pub fn certificates(jni: Jni) {
     const FACTORY: &str = "javax/net/ssl/TrustManagerFactory";
     let kind: Handle = jni.ask(STATIC_OBJECT_V, null_mut(), FACTORY, "getDefaultAlgorithm", "()Ljava/lang/String;", &[]);
     assert_eq!(jni.text(kind), "PKIX");
@@ -228,6 +238,43 @@ fn certificates(jni: Jni) {
         let data: Handle = jni.ask(OBJECT_V, certificate, "java/security/cert/Certificate", "getEncoded", "()[B", &[]);
         see(format!("certificate {}", String::from_utf8(jni.data(data)).unwrap()));
     }
+}
+
+/// Attach this thread, for some work.
+fn attached(work: impl FnOnce(Jni)) {
+    let machine = platform::MACHINE.load(Ordering::Relaxed);
+    // SAFETY: The machine lives as long as the game.
+    let functions = unsafe { &*(*machine).slots };
+    let mut env = null_mut();
+    // SAFETY: As above. The version is the start of what else Java takes.
+    assert_eq!(unsafe { functions.attach_current_thread.unwrap()(machine, &mut env, std::ptr::from_ref(&0x10006i32).cast_mut().cast()) }, 0);
+    let own = env;
+    // SAFETY: As above.
+    unsafe {
+        assert_eq!((functions.get_env.unwrap()(machine, &mut env, 0x10006), env), (0, own));
+        assert_eq!((functions.attach_current_thread.unwrap()(machine, &mut env, null_mut()), env), (0, own));
+        assert_eq!(functions.get_env.unwrap()(machine, &mut env, 9), -3);
+        assert_eq!(functions.get_env.unwrap()(machine, null_mut(), 0x10006), -1);
+        assert_eq!(functions.attach_current_thread.unwrap()(machine, null_mut(), null_mut()), -1);
+    }
+    work(Jni(own.cast()));
+    // SAFETY: As above.
+    unsafe { assert_eq!([functions.detach_current_thread.unwrap()(machine), functions.detach_current_thread.unwrap()(machine)], [0, 0]); }
+}
+/// As many as there is room for, as the one for refreshes also needs a place.
+fn many_threads() {
+    let (ready, done) = (std::sync::Barrier::new(64), std::sync::Barrier::new(64));
+    std::thread::scope(|scope| {
+        for _ in 0..63 { scope.spawn(|| attached(|_| { ready.wait(); done.wait(); })); }
+        ready.wait();
+        let refused = scope.spawn(|| {
+            let machine = platform::MACHINE.load(Ordering::Relaxed);
+            // SAFETY: The machine lives as long as the game.
+            unsafe { (*(*machine).slots).attach_current_thread.unwrap()(machine, &mut null_mut(), null_mut()) }
+        }).join().unwrap();
+        done.wait();
+        assert_eq!(refused, -1);
+    });
 }
 
 /// A thread of the game that attaches itself to Java.
@@ -270,6 +317,8 @@ fn sign_in(jni: Jni) {
 pub unsafe extern "system" fn callback(env: *mut Env, _: Handle, key: i64, name: Handle, args: Handle) -> Handle {
     const TOKEN: &str = "com/google/games/bridge/TokenResult";
     let jni = Jni(env);
+    assert!(jni.element(args, 1).is_null());
+    if key != 55 { see(format!("told {key} {}", jni.text(name))); return null_mut(); }
     assert_eq!((key, jni.text(name).as_str(), jni.length(args)), (55, "onResult", 1));
     let result = jni.element(args, 0);
     assert_eq!(jni.class_of(result), jni.class(TOKEN));

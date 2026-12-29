@@ -8,6 +8,6 @@ public final class Process {
 
     public static void killProcess(int pid) {
         if (pid != myPid()) throw new SecurityException("Not the guest process");
-        System.err.println("Probe: guest requested exit during teardown");
+        System.err.println("guest requested exit during teardown");
     }
 }

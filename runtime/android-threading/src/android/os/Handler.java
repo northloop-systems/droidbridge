@@ -46,10 +46,10 @@ public class Handler {
         try {
             java.util.concurrent.FutureTask<Void> task = surfaceCalls.poll(2, java.util.concurrent.TimeUnit.SECONDS);
             if (task == null) throw new IllegalStateException("No surface task");
-            System.err.println("Probe: dispatching surface on owner");
+            System.err.println("dispatching surface on owner");
             task.run();
             task.get();
-            System.err.println("Probe: surface task returned");
+            System.err.println("surface task returned");
             long next = System.nanoTime();
             for (int i=0; LIVE || i<900; i++) {
                 if (LIVE) {
@@ -62,7 +62,7 @@ public class Handler {
                 if (task == null) break;
                 task.run();
                 task.get();
-                if (!LIVE || i < 100) System.err.println("Probe: Unity task returned " + i);
+                if (!LIVE || i < 100) System.err.println("Unity task returned " + i);
             }
         } catch (Exception e) { throw new IllegalStateException(e); }
     }
@@ -70,7 +70,7 @@ public class Handler {
         Runnable action = message.getCallback();
         if (Thread.currentThread().getName().equals("UnityMain")
                 && Looper.myLooper() != Looper.getMainLooper()) {
-            if (!LIVE || logged++ < 100) System.err.println("Probe: UnityMain " + getMessageName(message) + " " + message.obj);
+            if (!LIVE || logged++ < 100) System.err.println("UnityMain " + getMessageName(message) + " " + message.obj);
             java.util.concurrent.FutureTask<Void> task = new java.util.concurrent.FutureTask<>(() -> dispatchMessage(message), null);
             surfaceCalls.add(task);
             try { task.get(60, java.util.concurrent.TimeUnit.SECONDS); }

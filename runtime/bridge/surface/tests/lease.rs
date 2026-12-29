@@ -43,7 +43,8 @@ fn a_window_lives_as_long_as_the_app_holds_it() {
     assert_eq!(begin(env, next, 72, 31, 19), -1);
     assert_eq!(begin(env, next, 71, 40, 30), -1);
     assert_eq!(begin(env, next, 71, 31, 19), 0);
-    ddb_surface_egl_release(window);
+    // SAFETY: It gave this window.
+    unsafe { ddb_surface_egl_release(window) };
     assert_eq!(end(env, next), 0, "one reference is left");
     assert_eq!(begin(env, first, 71, 31, 19), 0);
     ANativeWindow_release(window.cast());

@@ -1,10 +1,9 @@
-//! Pointer and keyboard input for the package probe. The display library may
-//! export `ddb_pointer_next`; each event it returns becomes a MotionEvent or a
+//! Pointer and keyboard input. The display library may export `ddb_pointer_next`; each event it returns becomes a MotionEvent or a
 //! KeyEvent whose getters are answered here. Unity can read an event after the
 //! native call returns, so events live in a small ring instead of a call-scoped
 //! token. Keys typed while a text field is open go to `softinput` instead.
-use super::{diag_class, diag_text, equals, patch, pool, softinput, tag, Env, Handle};
-use core::{ffi::{c_char, c_void}, ptr, sync::atomic::{AtomicPtr, Ordering}};
+use super::{anything, args::Args, classes, log::note, methods::{self, method, Method}, patch, pool, softinput, Env, Handle, Registered};
+use core::{ffi::{c_char, c_void, CStr}, ptr, sync::atomic::{AtomicPtr, Ordering}};
 use ddb_system::{uptime, Library, Mutex, Once};
 
 type Next = unsafe extern "C" fn(*mut i32, *mut f32, *mut f32) -> i32;
@@ -58,64 +57,56 @@ const KEYBOARD_DEVICE: i32 = -1;
 enum Get { Action, One, Zero, Source, ToolType, Time, X, Y, Pressure, None, AxisAt, Obtain, Recycle, Down, Key, Meta, Typed, Repeat, Text, Device, Layout, Character, Buttons }
 
 /// Everything libunity looks up on MotionEvent, KeyEvent and InputEvent.
-static METHODS: &[(&[u8], &[u8], Get)] = &[
-    (b"getAction\0", b"()I\0", Get::Action), (b"getActionMasked\0", b"()I\0", Get::Action),
-    (b"getActionIndex\0", b"()I\0", Get::Zero), (b"getPointerCount\0", b"()I\0", Get::One),
-    (b"getPointerId\0", b"(I)I\0", Get::Zero), (b"getToolType\0", b"(I)I\0", Get::ToolType),
-    (b"getSource\0", b"()I\0", Get::Source), (b"getDeviceId\0", b"()I\0", Get::Device),
-    (b"getFlags\0", b"()I\0", Get::Zero), (b"getMetaState\0", b"()I\0", Get::Meta),
-    (b"getButtonState\0", b"()I\0", Get::Buttons), (b"getHistorySize\0", b"()I\0", Get::Zero),
-    (b"getEventTime\0", b"()J\0", Get::Time), (b"getDownTime\0", b"()J\0", Get::Down),
-    (b"getHistoricalEventTime\0", b"(I)J\0", Get::Time),
-    (b"getX\0", b"(I)F\0", Get::X), (b"getY\0", b"(I)F\0", Get::Y),
-    (b"getPressure\0", b"(I)F\0", Get::Pressure), (b"getPressure\0", b"()F\0", Get::Pressure),
-    (b"getSize\0", b"(I)F\0", Get::None), (b"getOrientation\0", b"()F\0", Get::None),
-    (b"getTouchMajor\0", b"(I)F\0", Get::None), (b"getTouchMinor\0", b"(I)F\0", Get::None),
-    (b"getAxisValue\0", b"(I)F\0", Get::AxisAt), (b"getAxisValue\0", b"(II)F\0", Get::AxisAt),
-    (b"obtain\0", b"(Landroid/view/MotionEvent;)Landroid/view/MotionEvent;\0", Get::Obtain),
-    (b"recycle\0", b"()V\0", Get::Recycle),
-    (b"<init>\0", b"(Landroid/view/KeyEvent;)V\0", Get::Obtain),
-    (b"getKeyCode\0", b"()I\0", Get::Key), (b"getScanCode\0", b"()I\0", Get::Zero),
-    (b"getRepeatCount\0", b"()I\0", Get::Repeat),
-    (b"getUnicodeChar\0", b"()I\0", Get::Typed), (b"getUnicodeChar\0", b"(I)I\0", Get::Typed),
-    (b"load\0", b"(I)Landroid/view/KeyCharacterMap;\0", Get::Layout), (b"get\0", b"(II)I\0", Get::Character),
-    (b"getCharacters\0", b"()Ljava/lang/String;\0", Get::Text),
+static METHODS: &[Method<Get>] = &[
+    method(c"getAction", c"()I", Get::Action), method(c"getActionMasked", c"()I", Get::Action),
+    method(c"getActionIndex", c"()I", Get::Zero), method(c"getPointerCount", c"()I", Get::One),
+    method(c"getPointerId", c"(I)I", Get::Zero), method(c"getToolType", c"(I)I", Get::ToolType),
+    method(c"getSource", c"()I", Get::Source), method(c"getDeviceId", c"()I", Get::Device),
+    method(c"getFlags", c"()I", Get::Zero), method(c"getMetaState", c"()I", Get::Meta),
+    method(c"getButtonState", c"()I", Get::Buttons), method(c"getHistorySize", c"()I", Get::Zero),
+    method(c"getEventTime", c"()J", Get::Time), method(c"getDownTime", c"()J", Get::Down),
+    method(c"getHistoricalEventTime", c"(I)J", Get::Time),
+    method(c"getX", c"(I)F", Get::X), method(c"getY", c"(I)F", Get::Y),
+    method(c"getPressure", c"(I)F", Get::Pressure), method(c"getPressure", c"()F", Get::Pressure),
+    method(c"getSize", c"(I)F", Get::None), method(c"getOrientation", c"()F", Get::None),
+    method(c"getTouchMajor", c"(I)F", Get::None), method(c"getTouchMinor", c"(I)F", Get::None),
+    method(c"getAxisValue", c"(I)F", Get::AxisAt), method(c"getAxisValue", c"(II)F", Get::AxisAt),
+    method(c"obtain", c"(Landroid/view/MotionEvent;)Landroid/view/MotionEvent;", Get::Obtain),
+    method(c"recycle", c"()V", Get::Recycle),
+    method(c"<init>", c"(Landroid/view/KeyEvent;)V", Get::Obtain),
+    method(c"getKeyCode", c"()I", Get::Key), method(c"getScanCode", c"()I", Get::Zero),
+    method(c"getRepeatCount", c"()I", Get::Repeat),
+    method(c"getUnicodeChar", c"()I", Get::Typed), method(c"getUnicodeChar", c"(I)I", Get::Typed),
+    method(c"load", c"(I)Landroid/view/KeyCharacterMap;", Get::Layout), method(c"get", c"(II)I", Get::Character),
+    method(c"getCharacters", c"()Ljava/lang/String;", Get::Text),
 ];
 
-pub(super) fn capture(function: Handle) { INJECT.store(function, Ordering::Relaxed); }
+pub(super) unsafe fn capture(native: &Registered) {
+    if native.is(c"com/unity3d/player/UnityPlayer", c"nativeInjectEvent", c"(Landroid/view/InputEvent;I)Z") { INJECT.store(native.function, Ordering::Relaxed); }
+}
 
 fn token(i: usize) -> Handle { ptr::from_ref(&TOKENS[i]) as Handle }
 fn find(h: Handle) -> Option<Event> {
     let i = (h as usize).checked_sub(token(0) as usize).filter(|i| *i < RING)?;
     Some(SENT.lock().events[i])
 }
-fn layout(h: Handle) -> bool { h == ptr::addr_of!(LAYOUT) as Handle }
-pub(super) fn event(h: Handle) -> bool { layout(h) || find(h).is_some() }
+fn layout(h: Handle) -> bool { h == ptr::from_ref(&LAYOUT) as Handle }
+pub(super) fn object(h: Handle) -> bool { layout(h) || find(h).is_some() }
 /// The Java class of an event.
-pub(super) fn class(h: Handle) -> Option<&'static [u8]> {
-    if layout(h) { return Some(b"android/view/KeyCharacterMap\0"); }
-    find(h).map(|e| if e.key != 0 { b"android/view/KeyEvent\0".as_slice() } else { b"android/view/MotionEvent\0" })
+pub(super) fn class(h: Handle) -> Option<&'static CStr> {
+    if layout(h) { return Some(c"android/view/KeyCharacterMap"); }
+    find(h).map(|e| if e.key != 0 { c"android/view/KeyEvent" } else { c"android/view/MotionEvent" })
 }
 
-pub(super) unsafe fn method(class: Handle, name: *const c_char, sig: *const c_char) -> Option<Handle> {
-    if !diag_class(class) || !(equals(class.cast(), b"android/view/MotionEvent\0")
-        || equals(class.cast(), b"android/view/KeyEvent\0") || equals(class.cast(), b"android/view/InputEvent\0")
-        || equals(class.cast(), b"android/view/KeyCharacterMap\0")) { return None; }
-    METHODS.iter().find(|m| equals(name, m.0) && equals(sig, m.1)).map(|m| ptr::from_ref(m) as Handle)
+static CLASSES: [&CStr; 4] = [c"android/view/MotionEvent", c"android/view/KeyEvent", c"android/view/InputEvent", c"android/view/KeyCharacterMap"];
+pub(super) unsafe fn method_id(class: Handle, name: *const c_char, signature: *const c_char) -> Option<Handle> {
+    classes::name(class).filter(|class| CLASSES.contains(class)).and_then(|_| methods::find(METHODS, name, signature))
 }
-fn getter(method: Handle) -> Option<Get> {
-    METHODS.iter().find(|m| ptr::from_ref(*m) as Handle == method).map(|m| m.2)
-}
-/// First general-purpose argument of an AArch64 `va_list`.
-unsafe fn argument(args: Handle) -> i64 {
-    #[repr(C)] struct Va { stack: *const i64, top: *const u8, fp: *const u8, offset: i32, v: i32 }
-    let Some(a) = args.cast::<Va>().as_ref() else { return 0; };
-    if a.offset < 0 { *a.top.offset(a.offset as isize).cast::<i64>() } else { *a.stack }
-}
+fn getter(method: Handle) -> Option<Get> { methods::get(METHODS, method) }
 
-pub(super) unsafe extern "system" fn call_int(_: *mut Env, object: Handle, method: Handle, args: Handle) -> i32 {
+pub(super) unsafe fn call_int(object: Handle, method: Handle, args: Args) -> i32 {
     if layout(object) && getter(method) == Some(Get::Character) {
-        return usize::try_from(argument(args) as i32).ok().filter(|k| *k < KEYS).map_or(0, |k| BOARD.lock().typed[k]);
+        return usize::try_from(args.get(0) as i32).ok().filter(|k| *k < KEYS).map_or(0, |k| BOARD.lock().typed[k]);
     }
     let Some(event) = find(object) else { return 0; };
     match getter(method) {
@@ -133,7 +124,7 @@ pub(super) unsafe extern "system" fn call_int(_: *mut Env, object: Handle, metho
         _ => 0,
     }
 }
-pub(super) unsafe extern "system" fn call_float(_: *mut Env, object: Handle, method: Handle, args: Handle) -> f32 {
+pub(super) unsafe fn call_float(object: Handle, method: Handle, args: Args) -> f32 {
     let Some(event) = find(object) else { return 0.0; };
     let pressure = if matches!(event.action, DOWN | DRAG) { 1.0 } else { 0.0 };
     match getter(method) {
@@ -141,7 +132,7 @@ pub(super) unsafe extern "system" fn call_float(_: *mut Env, object: Handle, met
         Some(Get::Y) => event.y,
         Some(Get::Pressure) => pressure,
         // AXIS_X, AXIS_Y, AXIS_PRESSURE and AXIS_VSCROLL.
-        Some(Get::AxisAt) => match argument(args) as i32 { 0 => event.x, 1 => event.y, 2 => pressure, 9 => event.wheel, _ => 0.0 },
+        Some(Get::AxisAt) => match args.get(0) as i32 { 0 => event.x, 1 => event.y, 2 => pressure, 9 => event.wheel, _ => 0.0 },
         _ => 0.0,
     }
 }
@@ -152,14 +143,16 @@ pub(super) fn call_long(object: Handle, method: Handle) -> i64 {
         _ => 0,
     }
 }
-/// A copy may share the original: ring entries never change while in use.
-pub(super) unsafe fn copied(method: Handle, args: Handle) -> Option<Handle> {
-    if getter(method) == Some(Get::Layout) { return Some(ptr::addr_of!(LAYOUT) as Handle); }
-    // Only KeyEvents that carry no key code have characters.
-    if getter(method) == Some(Get::Text) { return Some(pool::intern_bytes(b"").unwrap_or(ptr::null_mut())); }
-    if getter(method) != Some(Get::Obtain) { return None; }
-    let source = argument(args) as Handle;
-    Some(if event(source) { source } else { ptr::null_mut() })
+/// Answer a method that returns an object, if it is one of these.
+pub(super) unsafe fn call(method: Handle, args: Args) -> Option<Handle> {
+    match getter(method)? {
+        Get::Layout => Some(ptr::from_ref(&LAYOUT) as Handle),
+        // Only KeyEvents that carry no key code have characters.
+        Get::Text => pool::intern_bytes(b""),
+        // A copy may share the original: ring entries never change while in use.
+        Get::Obtain => Some(args.handle(0)).filter(|source| object(*source)),
+        _ => None,
+    }
 }
 
 /// Turn a key record into an event. The viewer packs the Android key code and
@@ -191,7 +184,7 @@ unsafe fn send(env: *mut Env, inject: Inject, event: Event) {
         i
     };
     // The app asks for the event's values during this call.
-    if inject(env, tag(3), token(i), 0) == 0 { diag_text(b"input event refused\0".as_ptr().cast()); }
+    if inject(env, anything(), token(i), 0) == 0 { note("input event refused"); }
 }
 
 /// Hand waiting input to Unity, as its View does before a frame.
