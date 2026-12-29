@@ -1,6 +1,6 @@
 //! Runs a prepared app: one sandbox for its Java code, one for its ARM64 code,
 //! one for the window, and the asset service that feeds them.
-use super::{audio, prepare::{App, ASSET_BUDGET}, Result};
+use super::{audio, prepare::App, Result};
 use command_fds::{CommandFdExt, FdMapping};
 use rustix::{fs::{mknodat, FileType, Mode, CWD}, pipe::{pipe_with, PipeFlags}, process::{kill_process_group, Pid, Signal}};
 use signal_hook::{consts::{SIGHUP, SIGINT, SIGTERM}, flag};
@@ -222,8 +222,8 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
     path.push(java.join("apksig.jar"));
     let mut service = tied(runtime.join("jre/bin/java"));
     service.args(["-XX:ActiveProcessorCount=1", "-Xmx128m", "-Djava.awt.headless=true", "-Xverify:all", "-cp"]).arg(path)
-        .args(["SignedAssetService", "--pipes", ASSET_BUDGET]).arg(format!("--expected-signer={}", app.signer))
-        .arg(runtime.join("bin/ddb-nested-apk-reader")).arg(folder.join("selected.apkm")).args([&app.package, "arm64-v8a"]).args(app.members())
+        .arg("SignedAssetService")
+        .arg(runtime.join("bin/ddb-nested-apk-reader")).arg(folder.join("selected.apkm")).args([&app.package, &app.signer]).args(app.members())
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(log("app.log")?);
     channels(&mut service, [java_in, java_out, native_in, native_out])?;
     let mut service = Group::start(service)?;
@@ -235,7 +235,7 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
         java.args(["-Xverify:all", "-Dddb.dataRoot=/out/data"]).arg(format!("-Dddb.display={}x{}", options.size.0, options.size.1));
         if let Some(activity) = &options.activity { java.arg(format!("-Dddb.activity={activity}")); }
         if !options.skip.is_empty() { java.arg(format!("-Dddb.skipLibraries={}", options.skip.join(","))); }
-        java.args(["-Dddb.live=true", "-cp", "/input/compat.jar", "ddb.runtime.InstalledLauncher", &app.package, &app.entry]);
+        java.args(["-cp", "/input/compat.jar", "ddb.runtime.InstalledLauncher", &app.package, &app.entry]);
         let guest = guest(runtime, folder, &live, &save, servers.as_deref());
         let mut bridge = tied(runtime.join("runtime/supervisor"));
         bridge.arg(java.get_program()).args(java.get_args())

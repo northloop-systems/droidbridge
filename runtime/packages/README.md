@@ -1,135 +1,77 @@
-# Signed nested APK range access
+# Checking an app's APKs
 
-`src/nested_apk.rs` gives DDB a bounded, seekable view of one exact APK entry
-in a local bundle. A source can be stored or raw-deflated. It uses the
-`miniz_oxide` crate and the existing bounded ZIP directory parser.
+An app comes as a bundle, which is a ZIP file with its APKs in it. Nothing of it is used
+before the APKs were checked, and what was checked is what is used: no APK is ever
+unpacked to a place where it could change in between.
 
-- Before publishing the view, validate the exact expanded length,
-  compressed end and CRC across the entire declared ZIP member.
-- For raw Deflate, record a restart checkpoint every 4 MiB: both offsets
-  and a copy of the decoder as it was there (about 43 KiB).
-- Cap indexing at 513 checkpoints, use two checkpoint-aligned pages capped at 8 MiB each, and cap
-  decompressed replay to 5 × entry length plus 128 MiB. A straight
-  single pass does not reopen the previous checkpoint for every page.
-- The [official Android APK verifier](https://android.googlesource.com/platform/tools/apksig/)
-  reads this seekable source, checks the original APK signatures, and
-  requires one real v2/v3 signer with an identical certificate across
-  the selected set. The outer ZIP CRC is only an integrity check, not
-  an APK signature.
-- The trusted verifier can switch its final authenticated APK view
-  irreversibly to an asset-only protocol after all selected signers
-  agree. The Rust asset index has exact relative names and finite
-  handles; each stream has an immutable size and at most 128 KiB per
-  read. Missing files are not guessed. There are no expanded APKs,
-  arbitrary host files, or extracted asset files.
-- Package membership, manifest and split-set validation are still
-  separate installer gates. No Android application is installed,
-  verified for runtime linkage, or executed by this tool. The
-  asset-only broker is not yet wired into the production managed
-  AssetManager or guest NDK API for arbitrary apps.
+| | |
+| --- | --- |
+| `reader.rs` | a program that reads one APK inside the bundle, also if it is compressed there |
+| `ApkReader` | talks to it |
+| `ApkSignature` | checks who signed the APK, with [Android's own code](https://android.googlesource.com/platform/tools/apksig/) |
+| `BinaryXml`, `InstallIdentity` | read the manifest, and check that the APKs belong together |
+| `Admission` | does all of this for each APK, in the right order |
+| `StageInstalledNative`, `ElfLibrary` | put the ARM64 libraries where QEMU can load them |
+| `SignedAssetService`, `AssetCatalog`, `AssetSession` | give the running app its assets |
+| `ApkSign` | says who signed an APK, and signs a patched one again |
 
-A diagnostic with a large released game verified the base,
-ARM64 and Unity data APK entries with v2 and v3 and one matching
-certificate. The last entry measured 1,094,311,092 expanded bytes,
-737,081,508 compressed bytes, 257 restart points and 8 MiB of retained
-restart dictionaries. The successful signature pass used roughly
-14.66 MB of cached payload/dictionary and 3.285 GB of total replay
-within the unchanged cap, with zero expanded disk bytes. The same
-authenticated view admitted a 478-file asset catalog. These are
-read-only integrity and asset-index observations, not boot, asset
-consumption in the game or offline-practice claims.
+The reader keeps a copy of the decoder for every 4 MiB of a compressed APK, so that it can
+go back without starting again. How much it may decompress again has a limit.
 
-## Signed install asset service
+## What is checked
 
-`SignedAssetService` keeps every APK view open across official v2/v3 signature
-verification, install identity admission, and asset-only delivery. There is no
-raw package access on either guest-facing pipe. The trusted installer must own
-one read-only (`0400`) immutable bundle snapshot inside a private `0700`
-directory, and give the exact member names, expected signed package name and
-selected CPU ABI. Neither game bytes nor the bundle pathname are exposed to
-the guest. The Android manifest parser reads only bounded binary XML from the
-verified view, checks Android framework resource IDs and typed attributes, and
-rejects unsupported structures. The identity gate refuses mixed signers,
-packages, versions, major versions, duplicate roles/names, missing/cyclic
-feature dependencies, missing required types or selected ABI, incompatible
-native ELF headers, and asset overlays. It does not claim to install Android
-resources, resolve package services, load ELF libraries, or initialize an app.
+- The bundle is a file that cannot be written (`0400`), in a folder of this user alone (`0700`).
+- Each APK is signed in versions 2 and 3 of Android's signature, by the one signer that the
+  launcher knows for this app.
+- All have the same package and version. There is one base, no split twice, everything that
+  the manifests ask for is there, and the libraries are for ARM64.
+- An APK with only assets may be larger than one with code.
+- No asset is in two APKs, and every library is one that the app loads or that another needs.
 
-Before spawn the trusted supervisor creates two separate duplex IPC pairs
-(four anonymous Linux pipes; no socket or listener), hands the broker just
-its four direction-specific ends, and supplies each isolated guest just its
-own two complementary ends. Nothing is accessed by host filename or mounted
-from the snapshot. The broker owns FD 3 JVM request-read / FD 4 JVM reply-write,
-FD 5 native request-read / FD 6 native reply-write. Each guest owns FD 3
-request-write / FD 4 reply-read. Verify these directions and distinct
-descriptors at spawn; close every unrelated endpoint before starting guest code.
-The two dedicated asset handlers run independently of the JNI protocol;
-application providers can read assets before JNI initialization without waiting
-for the main JNI supervisor loop. Broker stdout is a single trusted readiness
-line; broker stdin is the parent lease. The parent must impose a bounded wall
-clock, keep the lease through guest execution, and refuse to publish any result
-on either asset worker error, unacknowledged active-peer close, or absent
-readiness. No general-purpose IPC, pathname or arbitrary FD access is offered.
+## Commands
 
-Wire protocol (big endian): the client expects `DDBAST02` only after
-admission; the exact inherited pipe is the capability. Opcodes are 0 end session, 1 open, 2 read-at, 3 close, 4 list. Paths use u16
-length + strict normalized UTF-8; open returns u32 handle (zero = missing)
-and u64 byte length for a nonzero handle. Read sends u32 handle, u64 offset,
-u32 length and returns u32 count followed by that many bytes; count zero is
-EOF or a zero-length read. Close sends u32 handle and returns byte 1. List
-returns u32 child count (all ones = missing) and length-prefixed child names.
-Directory open (5) takes the same path as list, including the empty root,
-and returns a u32 cursor ID (zero for missing or a file). Unlike Java list (4),
-the native cursor emits only direct regular file basenames; a directory with no
-direct files yields EOF, including after rewind. Both views retain the
-verified catalog’s deterministic order. Next (6), rewind
-(7) and directory close (8) take that ID on the originating pipe. Next returns
-one u16-length UTF-8 immediate child in Java list order, with zero length
-at EOF until rewind. Rewind and close acknowledge with byte 1. Cursors
-share the four file permits and iterate the admitted catalog without copying
-a listing. The inherited AAsset ABI keeps a separate NUL-terminated name
-per slot, valid until the next operation on that directory or detach.
-The original file-only callback ABI remains unchanged.
-End session revokes outstanding handles before ACK byte 1. The other peer
-never inherits them. An untouched optional peer may close by EOF; a used peer
-must explicitly end/ack, even though opening Linux proc descriptors in the
-managed process leaves the original ends alive until process exit. Requests
-after END are not routed. Malformed input or truncated active IPC fails the
-broker outcome and releases scoped resources. No path fallback, overlays, content resolver, arbitrary file access,
-FDs or mmap.
+    StageInstalledNative [--dynamic-module=LIBRARY ...] READER BUNDLE PACKAGE SIGNER ENTRY STAGE APK...
+    SignedAssetService READER BUNDLE PACKAGE SIGNER APK...
+    ApkSign signer APK
+    ApkSign sign KEYSTORE PASSWORD ALIAS APK...
 
-Limits: two simultaneous peers, four aggregate handles, at most 128 KiB
-per read/list, assets at most 128 MiB per open, bounded merged catalog,
-and cumulative request and work budgets. Open reserves expanded and
-compressed size plus the remaining outer replay envelope before CRC decoding.
-Read reserves requested size, maximum inner replay, and the remaining outer
-replay envelope, then settles against measured work *before* returning any
-payload. The existing raw Deflate per-view caps remain unchanged.
+`SIGNER` is the SHA-256 of the certificate, and `APK` the name of one in the bundle, the
+base first. `StageInstalledNative` prints `DDB runtime dependency: NAME` for each library of
+Android that the app needs.
 
-The Rust side is tested with `cargo test --test nested_apk --test packaged_assets`.
+## The asset service
 
-Compile host-only helper classes using the pinned `apksigner.jar`:
+`SignedAssetService` runs next to the app, in a process of its own. It has four pipes: the
+Java side asks on 3 and is answered on 4, the ARM64 side on 5 and 6. Neither can reach the
+bundle or name a file outside of the assets. The service prints `DDB signed asset service
+ready` when it is, and ends when its input does.
 
-    javac -cp "$SDK/lib/apksigner.jar" -d "$HOST_CLASSES" \
-      runtime/packages/src/{InstallIdentity,VerifyNestedApk,SignedAssetService}.java
-    # From the trusted parent wrapper, after assigning exactly the four pipe FDs.
-    java -cp "$HOST_CLASSES:$SDK/lib/apksigner.jar" SignedAssetService --pipes \
-      "$TRUSTED_READER" "$PRIVATE_BUNDLE" org.example.app arm64-v8a \
-      base.apk data.apk config.arm64_v8a.apk
+All numbers are big-endian, and texts are UTF-8 with their length before them as a `u16`.
+The service begins with `DDBAST02`. Then each request is a byte, and what it needs:
 
-The Android-facing Java adapter is `ddb.assets.PipeAssetBackend` (JDK 21).
-The ARM64 side is `compat/android/src/broker.rs`, part of `libandroid.so`. Its test
-app, `compat/android/tests/app/assets.rs`, reads from this service in the script below,
-and from a small stand-in with `cargo test --workspace`.
+| Request | With | Answer |
+| --- | --- | --- |
+| 0 end | | `1`, after closing everything that is open |
+| 1 open | path | `u32` file, 0 if there is none, or else its length as a `u64` too |
+| 2 read | `u32` file, `u64` from, `u32` count | `u32` count and the bytes, at least one, or 0 at the end |
+| 3 close | `u32` file | `1` |
+| 4 list | path | `u32` count and the names, or -1 if it is no folder |
+| 5 open folder | path | `u32` folder, 0 if there is none |
+| 6 next | `u32` folder | the name of its next file, empty at the end |
+| 7 rewind | `u32` folder | `1` |
+| 8 close folder | `u32` folder | `1` |
 
-Standalone authored package regression (not a real Android Activity launch):
+A list has files and folders, while an open folder only gives its files, as Android's
+`AAssetDir` does. Paths are relative, without `.` and `..`. The first wrong request ends the
+service, and with it the app.
 
-    cargo build --locked --bin ddb-nested-apk-reader
-    runtime/packages/run-signed-asset-service.sh \
-      target/debug/ddb-nested-apk-reader "$SDK" "$ANDROID_JAR"
+Both sides together can have 4 files and folders open, read 128 KiB at once, and use assets
+of up to 256 MiB. There also is a limit for the number of requests and for how much is read
+and decompressed in all.
 
-It signs a base, split-only data, and a read-only ARM ABI header witness with
-official tooling; checks actual Java AssetManager and host-native Rust AAsset
-reads; streams a 40 MiB split asset with exact SHA-256; and covers refusal of
-invalid split identity, conflicting assets, and tampered signatures before
-endpoint publication. Both test peers use inherited anonymous pipes. It makes no network connection.
+The Java client is `ddb.assets` in `runtime/android`, the other is `compat/android/src/broker.rs`.
+
+## Tests
+
+`runtime/test-java.sh` makes small APKs, signs them for real and uses all of this on them.
+`cargo test --test nested_apk --test packaged_assets --test reader` tests the reader.

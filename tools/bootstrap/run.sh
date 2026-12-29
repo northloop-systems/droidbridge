@@ -71,9 +71,6 @@ done
 for package in "$inputs"/*.deb; do
     dpkg-deb -x "$package" "$prefix"
 done
-for archive in "$inputs"/*.zip; do
-    unzip -q "$archive" -d "$prefix"
-done
 bash tools/bionic/prepare.sh "$inputs/com.android.runtime-arm64.apex" \
     "$inputs/crtbegin_dynamic.o" "$inputs/crtend_android.o" "$(command -v debugfs)" "$prefix/bionic"
 

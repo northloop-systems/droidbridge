@@ -1,0 +1,19 @@
+package android.view;
+
+public final class KeyEvent extends InputEvent {
+    public static final int ACTION_DOWN = 0;
+    public static final int ACTION_UP = 1;
+
+    private final int action;
+    private final int keyCode;
+
+    public KeyEvent(int action, int keyCode) {
+        if ((action != ACTION_DOWN && action != ACTION_UP) || keyCode < 0) throw new IllegalArgumentException("invalid key event");
+        this.action = action;
+        this.keyCode = keyCode;
+    }
+
+    @Override public int getSource() { return InputDevice.SOURCE_KEYBOARD; }
+    public int getAction() { return action; }
+    public int getKeyCode() { return keyCode; }
+}

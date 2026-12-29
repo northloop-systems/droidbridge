@@ -34,10 +34,6 @@ before extraction. Only listed inputs enter the staging directory.
 - The [Bionic preparer](../bionic/) extracts and verifies the Android 14
   runtime and retains its notice. Gitiles checksums in the lock cover decoded
   APEX and NDK r26 API 34 startup objects.
-- Google's [SDK repository](https://dl.google.com/android/repository/repository2-3.xml)
-  lists Build-Tools 35.0.0 for Linux and Platform 35 revision 2. The locked
-  ZIPs matched Google's sizes and SHA-1 values. Only
-  `runtime/packages/run-signed-asset-service.sh` uses them.
 - [dex2jvm source](https://github.com/kksimp/dex2jvm/tree/6041373e6403cf4f742fd3198b8328c1bcc53b9b)
   comes from GitHub's archive of the pinned commit. The build fixes entry
   dates and normalizes the generated Created-By field to the reference

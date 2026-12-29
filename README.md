@@ -51,6 +51,6 @@ under [their own licenses](THIRD_PARTY.md). None of this covers the apps you run
 `tools/runtime-release` builds the archive; its `src/main.rs` names what it needs.
 
     cargo test --workspace --locked
-    runtime/test-java.sh
+    DDB_APKSIG=apksig-8.7.3.jar runtime/test-java.sh
 
 No app, game file or account data belongs in this repository.

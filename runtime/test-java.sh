@@ -1,18 +1,38 @@
 #!/usr/bin/env bash
-# Tests Android's Java classes on this computer, compiled as for a release. Needs Java 21.
+# Tests the Java classes on this computer: Android's, compiled as for a release, and those that
+# check the APKs. Needs Java 21, and Google's apksig as DDB_APKSIG. An argument picks tests by name.
 set -euo pipefail
 umask 077
-cd -- "$(dirname -- "$0")"
-out=$(mktemp -d)
-trap 'rm -rf -- "$out"' EXIT
-mapfile -t files < <(find android/api android-threading/src android-package-assets/src \
-    android/tests android-threading/tests android-package-assets/tests -name '*.java' | sort)
-javac -source 8 -target 8 -Xlint:all,-options -Werror -d "$out/classes" "${files[@]}"
+here=$(dirname -- "$(realpath -- "$0")")
+apksig=$(realpath -- "${DDB_APKSIG:-$here/../target/apksig-8.7.3.jar}")
+cd -- "$here"
+[[ -f $apksig ]] || { echo "DDB_APKSIG must be the file that tools/runtime-release downloads" >&2; exit 1; }
+[[ -v DDB_READER ]] || { cargo build -q --locked --bin ddb-nested-apk-reader --manifest-path ../Cargo.toml; DDB_READER=$(realpath ../target/debug/ddb-nested-apk-reader); }
+# Not in /tmp, which may be memory.
+out=$(mktemp -d "$(realpath ../target)/java-tests.XXXXXX")
+trap 'chmod -R u+rwX -- "$out"; rm -rf -- "$out"' EXIT
+sources() { find "$@" -name '*.java' | sort; }
+compile() { local to=$1 path=$2; shift 2; javac -Xlint:all,-options,-serial,-this-escape,-try -Werror -d "$out/$to" -cp "$path" "$@"; }
+
+mkdir -p "$out"/data/{android,packages}
+compile testing "$out" $(sources testing)
+compile android "$out" -source 8 -target 8 $(sources android/src) & one=$!
+compile packages "$apksig" $(sources packages/src) & two=$!
+wait $two; wait $one
+compile android-tests "$out/android:$out/testing" -Xlint:-deprecation $(sources android/tests) & one=$!
+compile packages-tests "$out/packages:$out/testing:$apksig" $(sources packages/tests) & two=$!
+wait $two; wait $one
+
+run() {
+    local name=$1; shift
+    # shellcheck disable=SC2086
+    java ${DDB_JAVA_OPTIONS:-} -Xmx256m -Djava.awt.headless=true -Dddb.filter="$filter" -Dddb.testData="$out/data/$name" -Dddb.reader="$DDB_READER" -Dddb.classes="$(IFS=:; echo "$out/$name-tests:$out/$name:$out/testing:$*")" \
+        -cp "$out/testing" ddb.testing.RunTests "$out/$name-tests" "$out/$name" "$out/testing" "$@" > "$out/$name.log" 2>&1
+}
+filter=${1:-}
+run android & one=$!
+run packages "$apksig" & two=$!
 failed=0
-for test in ddb.assets.AssetManagerContractTest android.os.ThreadingContractTest ddb.runtime.StorageTest; do
-    mkdir "$out/data"
-    if timeout --kill-after=2s 25s java -Xverify:all -Xmx128m -Djava.awt.headless=true -Dddb.dataRoot="$out/data" \
-        -cp "$out/classes" "$test" > "$out/log" 2>&1; then echo "ok $test"; else cat "$out/log"; echo "FAILED $test"; failed=1; fi
-    rm -rf -- "$out/data"
-done
+wait $one && tail -n 1 "$out/android.log" || { failed=1; cat "$out/android.log"; }
+wait $two && tail -n 1 "$out/packages.log" || { failed=1; cat "$out/packages.log"; }
 exit $failed

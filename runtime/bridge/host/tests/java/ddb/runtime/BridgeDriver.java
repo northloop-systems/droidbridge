@@ -6,8 +6,6 @@ import android.view.Surface;
 import ddb.assets.AssetBackend;
 import java.io.File;
 import java.io.FileNotFoundException;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.net.URL;
@@ -26,11 +24,6 @@ public final class BridgeDriver {
     private static Activity activity;
     private static Surface surface;
 
-    private static Object field(Class<?> type, String name, Object of) throws Exception {
-        Field field = type.getDeclaredField(name);
-        field.setAccessible(true);
-        return field.get(of);
-    }
     private static AssetManager manager() {
         return new AssetManager(new AssetBackend() {
             @Override public AssetFile open(String path) throws FileNotFoundException { throw new FileNotFoundException(path); }
@@ -44,20 +37,19 @@ public final class BridgeDriver {
         return (Surface) acquire.invoke(null, width, height);
     }
     /** What ManagedProcess does before it starts the app. */
-    @SuppressWarnings("unchecked")
     private static void prepare() throws Exception {
         assets = manager();
         activity = new Activity();
         surface = window(640, 480);
-        ((ThreadLocal<Object>) field(ManagedProcess.class, "CURRENT_ASSETS", null)).set(assets);
-        Class<?> type = Class.forName("ddb.runtime.ManagedProcess$ProcessContext");
-        Constructor<?> constructor = type.getDeclaredConstructors()[0];
-        constructor.setAccessible(true);
-        Object context = constructor.newInstance(null, app, assets, null);
-        Field current = type.getDeclaredField("activity");
-        current.setAccessible(true);
-        current.set(context, activity);
-        ((ThreadLocal<Object>) field(ManagedProcess.class, "CURRENT_CONTEXT", null)).set(context);
+        String android = "http://schemas.android.com/apk/res/android:";
+        Manifest manifest = new Manifest("N: android=x\n  E: manifest (line=1)\n    A: package=\"a.game\"\n      E: uses-sdk (line=2)\n"
+                + "      E: application (line=3)\n          E: activity (line=4)\n            A: " + android + "name=\"a.Main\"\n"
+                + "              E: intent-filter (line=5)\n                  E: action (line=6)\n"
+                + "                    A: " + android + "name=\"android.intent.action.MAIN\"\n                  E: category (line=7)\n"
+                + "                    A: " + android + "name=\"android.intent.category.LAUNCHER\"\n", "Binary APK\n");
+        AppContext context = new AppContext(manifest, app, assets, null);
+        context.activity = activity;
+        ManagedProcess.enter(context);
     }
 
     private static Object create(String name) throws Exception {

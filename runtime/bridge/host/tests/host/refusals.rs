@@ -70,7 +70,7 @@ fn a_session_that_does_not_begin() {
         session.plan();
         session.write(first);
         if first.starts_with("REG") { session.expect("GENERAL_BOUND"); session.write(second); }
-        session.throws("admitted multi-class native registration failed");
+        session.throws("native methods could not be bound");
     }
 }
 
@@ -79,17 +79,17 @@ fn a_session_that_does_not_end() {
     let mut session = Session::start(&["finish"]);
     session.expect("JVM_DONE");
     session.write("NO\n");
-    session.throws("installed native session did not finish");
+    session.throws("ARM64 side did not finish");
     // Nothing can be called or ended after the end.
     for (last, aborts) in [("a00", true), ("finish", false)] {
         let mut session = Session::start(&["finish", last]);
         session.expect("JVM_DONE");
         session.write("INSTALLED_ACK\n");
-        if aborts { session.throws("UnsatisfiedLinkError"); } else { session.throws("installed native session did not finish"); }
+        if aborts { session.throws("UnsatisfiedLinkError"); } else { session.throws("ARM64 side did not finish"); }
     }
     // Another thread than the one that began the session has nothing to end.
     let mut other = Session::start(&["thread finish"]);
-    other.sees("installed native session did not finish");
+    other.sees("ARM64 side did not finish");
 }
 
 #[test]
@@ -97,20 +97,20 @@ fn declarations_must_be_right() {
     let all = declarations();
     let last = "game/Other\town\t()V\tI\n";
     each(&[
-        (String::new(), "inventory size"), (all.clone() + last, "inventory size"), 
-        (all.clone() + "game/Token\tmissing\t()V\tI\n", "inventory mismatch"), (all.replace("a00\t()V\tS", "a00\t()V\tI"), "inventory mismatch"), (all.replace("a00\t()V\tS", "a00\t(F)V\tS"), "unsupported native declaration"),
+        (String::new(), "no, too many or repeated native declarations"), (all.clone() + last, "no, too many or repeated native declarations"),
+        (all.clone() + "game/Token\tmissing\t()V\tI\n", "that its class does not have"), (all.replace("a00\t()V\tS", "a00\t()V\tI"), "that its class does not have"), (all.replace("a00\t()V\tS", "a00\t(F)V\tS"), "unsupported native declaration"),
         (all.replace("a00\t()V\tS", "a00\t()V"), "unsupported native declaration"), (all.replace("game/Other\t", "Other\t"), "unsupported native declaration"),
-        ("java/lang/Object\thashCode\t()I\tI\n".into(), "escaped admitted loader"), ("game/None\ta\t()V\tI\n".into(), "ClassNotFoundException"),
-        ((0..129).map(|i| format!("game/Natives\ta{i}\t()V\tI\n")).collect(), "inventory size"), ("x".repeat(32769), "inventory budget"),
+        ("java/lang/Object\thashCode\t()I\tI\n".into(), "is not a class of the app"), ("game/None\ta\t()V\tI\n".into(), "ClassNotFoundException"),
+        ((0..129).map(|i| format!("game/Natives\ta{i}\t()V\tI\n")).collect(), "no, too many or repeated native declarations"), ("x".repeat(32769), "too many native declarations"),
     ], |(text, complaint)| Session::new(text, &[]).throws(complaint));
 }
 
 #[test]
 fn java_and_the_bridge_know_the_same_shapes() {
     // In both directions: this list is the one that Java accepts, and the bridge has a number for each.
-    let source = include_str!("../../../../android/api/ddb/runtime/NativeBootstrap.java");
-    let body = source.split("supportedDescriptor(String signature) {").nth(1).unwrap().split("return true;\n            default").next().unwrap();
-    let mut java: Vec<_> = body.split("case \"").skip(1).map(|part| part.split('"').next().unwrap()).collect();
+    let source = include_str!("../../../../android/src/ddb/runtime/NativeBootstrap.java");
+    let body = source.split("SHAPES = new HashSet<>(Arrays.asList(").nth(1).unwrap().split("\"));").next().unwrap();
+    let mut java: Vec<_> = body.split('"').skip(1).step_by(2).collect();
     let mut ours: Vec<_> = SHAPES[16..44].to_vec();
     java.sort_unstable();
     ours.sort_unstable();

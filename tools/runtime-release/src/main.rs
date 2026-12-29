@@ -142,15 +142,12 @@ fn main() {
     run(Command::new("tar").arg("-xzf").arg(&jdk).arg("-C").arg(work.join("jdk")).arg("--strip-components=1"));
     let java = |name: &str| Command::new(work.join("jdk/bin").join(name));
     run(java("jlink").args(["--no-header-files", "--no-man-pages", "--strip-debug", "--add-modules", MODULES, "--output"]).arg(p.join("jre")));
-    let mut api = Vec::new();
-    for folder in ["runtime/android/api", "runtime/android-threading/src", "runtime/android-package-assets/src"] { java_files(&repo.join(folder), &mut api); }
-    api.sort();
-    run(java("javac").args(["-source", "8", "-target", "8", "-Xlint:all,-options", "-Werror", "-d"]).arg(work.join("api")).args(&api));
+    let java_sources = |folder: &str| { let mut found = Vec::new(); java_files(&repo.join(folder), &mut found); found.sort(); found };
+    run(java("javac").args(["-source", "8", "-target", "8", "-Xlint:all,-options", "-Werror", "-d"]).arg(work.join("api")).args(java_sources("runtime/android/src")));
     run(java("jar").args(["--create", "--date=2020-01-01T00:00:00Z", "--file"]).arg(p.join("java/compat.jar")).arg("-C").arg(work.join("api")).arg("."));
     copy(&apksig, p.join("java/apksig.jar"));
     copy(b.join("dex2jvm.jar"), p.join("java/dex2jvm.jar"));
-    let broker = ["VerifyNestedApk", "InstallIdentity", "SignedAssetService", "StageInstalledNative", "ApkSign"].map(|n| repo.join(format!("runtime/packages/src/{n}.java")));
-    run(java("javac").args(["-Xlint:all", "-Werror", "-cp"]).arg(&apksig).arg("-d").arg(p.join("java/broker")).args(&broker));
+    run(java("javac").args(["-Xlint:all", "-Werror", "-cp"]).arg(&apksig).arg("-d").arg(p.join("java/broker")).args(java_sources("runtime/packages/src")));
 
     // The bridge between Java and the ARM64 side, and Android's own libraries
     let lld = b.join("rust/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld");

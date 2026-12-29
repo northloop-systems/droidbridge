@@ -36,7 +36,7 @@ fn classes() -> &'static Path {
             let done = Command::new(java("javac")).args(["-nowarn", "-proc:none", "-cp"]).arg(folder.join("api")).arg("-d").arg(folder.join(to)).args(files).output().expect("the tests need Java 21 or newer");
             assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
         };
-        compile(&["../../android/api", "../../android-threading/src", "../../android-package-assets/src", "tests/java/ddb"], "api");
+        compile(&["../../android/src", "tests/java/ddb"], "api");
         compile(&["tests/java/game"], "app");
         folder
     })

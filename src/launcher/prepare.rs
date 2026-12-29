@@ -4,8 +4,6 @@ use super::{run::{offline, output}, Result};
 use std::{collections::BTreeSet, ffi::OsString, fs, io::{Read, Write}, os::unix::fs::PermissionsExt, path::Path, process::Command};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-/// The most that the parts of one app may hold, for the checks in java/broker.
-pub const ASSET_BUDGET: &str = "--asset-split-budget=1300000000";
 pub const LARGEST_APK: u64 = 1700 << 20;
 const LARGEST_JAR: u64 = 128 << 20;
 /// What starts a Unity app. For other apps the entry is guessed.
@@ -418,7 +416,7 @@ pub fn prepare(runtime: &Path, apks: &Path, out: &Path) -> Result<()> {
     let mut path = OsString::from(java.join("broker"));
     path.push(":");
     path.push(java.join("apksig.jar"));
-    command.args(["-XX:+UseSerialGC", "-Xmx256m", "-cp"]).arg(path).args(["StageInstalledNative", "--ndk-combined-v1", "--native-budget=536870912", "--inflate-v1", ASSET_BUDGET]);
+    command.args(["-XX:+UseSerialGC", "-Xmx256m", "-cp"]).arg(path).arg("StageInstalledNative");
     // An app may open any of its other libraries by name while it runs.
     for name in &libraries { command.arg(format!("--dynamic-module={name}")); }
     command.arg(runtime.join("bin/ddb-nested-apk-reader")).arg(out.join("selected.apkm")).args([&app.package, &app.signer, &entry]).arg(&guest).args(app.members());
