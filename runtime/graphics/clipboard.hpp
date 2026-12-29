@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
+#include <poll.h>
 #include <string>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -22,7 +23,7 @@ class Clipboard {
     Display *x;
     Window win;
     int questions,answers;
-    Atom clipboard,utf8,plain,targets,timestamp,here;
+    Atom clipboard,utf8,plain,targets,timestamp,here,manager,keep;
     std::string own,incoming;
     bool owner=false,waiting=false;
     uint32_t asked=0;
@@ -105,6 +106,7 @@ public:
         auto atom=[&](const char *name){return XInternAtom(x,name,False);};
         clipboard=atom("CLIPBOARD");utf8=atom("UTF8_STRING");plain=atom("text/plain;charset=utf-8");
         targets=atom("TARGETS");timestamp=atom("TIMESTAMP");here=atom("DDB_CLIPBOARD");
+        manager=atom("CLIPBOARD_MANAGER");keep=atom("SAVE_TARGETS");
         XSetErrorHandler(ignore);
     }
     /// To wait for the app; negative if there is no such pipe.
@@ -118,6 +120,26 @@ public:
         if(e.type==SelectionRequest)give(e.xselectionrequest);
         if(e.type==SelectionNotify)take(e.xselection);
         if(e.type==SelectionClear&&e.xselectionclear.selection==clipboard){owner=false;own.clear();}
+    }
+    /// Before the window closes: what the app copied would go with it, so hand it
+    /// to the desktop's clipboard manager. Some desktops need no such request.
+    void leave() {
+        if(!owner||XGetSelectionOwner(x,manager)==None)return;
+        XDeleteProperty(x,win,here); // Without a list, it takes every format.
+        XConvertSelection(x,manager,keep,here,win,since);
+        auto end=std::chrono::steady_clock::now()+std::chrono::seconds(1);
+        while(true){
+            XEvent e;
+            while(XPending(x)){
+                XNextEvent(x,&e);
+                if(e.type==SelectionRequest)give(e.xselectionrequest);
+                if(e.type==SelectionNotify&&e.xselection.selection==manager)return;
+                if(e.type==SelectionClear&&e.xselectionclear.selection==clipboard)return;
+            }
+            auto left=std::chrono::duration_cast<std::chrono::milliseconds>(end-std::chrono::steady_clock::now()).count();
+            pollfd wait{ConnectionNumber(x),POLLIN,0};
+            if(left<=0||poll(&wait,1,int(left))<=0||wait.revents&(POLLERR|POLLHUP))return;
+        }
     }
     /// Do what the app has asked for.
     void work() {

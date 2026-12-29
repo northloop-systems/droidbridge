@@ -116,6 +116,7 @@ class Live {
             if(e.type==ClientMessage&&Atom(e.xclient.data.l[0])==closing){
                 // Before the pipes close, since the app may end because of that.
                 close(open((dir+"/closed").c_str(),O_WRONLY|O_CREAT|O_CLOEXEC,0600));
+                leave();
                 std::exit(0);
             }
             if(e.type==ConfigureNotify){
@@ -300,6 +301,13 @@ public:
     }
     /// The guest's default framebuffer.
     GLuint screen() const {return screenBuffer;}
+
+    /// The window is about to close.
+    void leave() {
+        XUnmapWindow(x,win);
+        XFlush(x);
+        clipboard->leave();
+    }
 
     bool line(std::string &out) {
         size_t from=begin;

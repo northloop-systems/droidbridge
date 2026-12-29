@@ -395,7 +395,7 @@ int main(int argc,char **argv) try {
         if(!live) throw;
         if(++errors<=16) cerr<<"line "<<lineNo<<" "<<line.substr(0,120)<<": "<<e.what()<<'\n';
     }
-    if(live) return 0;
+    if(live) { live->leave(); return 0; }
     for(auto &entry:ignored) cerr<<"ignored "<<entry.first<<" x"<<entry.second<<'\n';
     check(draws && (!stop||stop==draws),"requested draw missing");
     ofstream out(argv[2],ios::binary);

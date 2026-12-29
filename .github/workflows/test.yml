@@ -14,11 +14,12 @@ jobs:
       # The tests run real sandboxes, which Ubuntu does not allow by itself.
       - run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap
+          sudo apt-get install -y bubblewrap xvfb libx11-dev libegl-dev libgles-dev libegl1 libgl1-mesa-dri
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           rustup toolchain install 1.85.0 --profile minimal
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +1.85.0 test --workspace --locked --no-fail-fast
+      - run: runtime/graphics/test-clipboard.sh
       # Google's own check of an APK's signature, the same file as in a release.
       - run: |
           curl -sSfL -o apksig.jar https://dl.google.com/dl/android/maven2/com/android/tools/build/apksig/8.7.3/apksig-8.7.3.jar

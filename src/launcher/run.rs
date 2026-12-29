@@ -258,6 +258,9 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
         };
         // The app notices that its window is gone, and finishes writing.
         if status.is_none() { drop(viewer); bridge.wait(5); }
+        // An app that ends by itself takes its window along, which may still have to
+        // hand over what was copied.
+        else { viewer.wait(2); }
         // It may also have failed over that, before the loop saw the window end.
         status.filter(|_| !live.join("closed").exists())
     } else { Some(false) };
