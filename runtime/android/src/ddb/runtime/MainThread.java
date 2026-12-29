@@ -26,9 +26,12 @@ public final class MainThread {
 
     private MainThread() { }
 
+    /** If the main thread does what is posted to it while the app runs, and is not lent out. */
+    public static boolean hasLoop() { return Calls.isUsed(); }
+
     /** If work of the current thread belongs on the main thread. */
     public static boolean isNeeded() {
-        return Thread.currentThread().getName().equals(ENGINE) && Looper.myLooper() != Looper.getMainLooper();
+        return !Calls.isUsed() && Thread.currentThread().getName().equals(ENGINE) && Looper.myLooper() != Looper.getMainLooper();
     }
 
     /** Has the main thread do this, and waits until it did. */
@@ -62,6 +65,11 @@ public final class MainThread {
     static void lend(long silenceMillis) {
         if (Looper.myLooper() == null || Looper.myLooper() != Looper.getMainLooper())
             throw new IllegalStateException("only the main thread can be lent out");
+        if (Calls.isUsed()) {
+            // Every thread can call the app, so this one only does its own work.
+            Looper.ddbLoopOn();
+            return;
+        }
         try {
             long next = System.nanoTime();
             for (FutureTask<Void> turn; (turn = TURNS.poll(silenceMillis, TimeUnit.MILLISECONDS)) != null;) {

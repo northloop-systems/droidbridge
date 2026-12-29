@@ -1,7 +1,9 @@
 package ddb.runtime;
 
+import android.content.Context;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Modifier;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -71,8 +73,27 @@ public final class SystemServices {
         CLASSES.put("wifip2p", "android.net.wifi.p2p.WifiP2pManager");
     }
 
+    /** What Android calls the service of this class, or null if it has none. */
+    public static String name(Class<?> type) {
+        for (Map.Entry<String, String> service : CLASSES.entrySet())
+            if (service.getValue().equals(type.getName())) return service.getKey();
+        return null;
+    }
+
+    /** Some want to know for whom they are. */
+    private static Object start(Context context, Class<?> type) throws ReflectiveOperationException {
+        for (Constructor<?> each : type.getDeclaredConstructors()) {
+            if (!Arrays.equals(each.getParameterTypes(), new Class<?>[] {Context.class})) continue;
+            each.setAccessible(true);
+            return each.newInstance(context);
+        }
+        Constructor<?> constructor = type.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        return constructor.newInstance();
+    }
+
     /** Null if Android has no such service, as in Android. */
-    public synchronized Object find(String name) {
+    public synchronized Object find(Context context, String name) {
         Object found = started.get(name);
         if (found != null || !CLASSES.containsKey(name)) return found;
         try {
@@ -82,9 +103,7 @@ public final class SystemServices {
                 Missing.used(type.getName());
                 return null;
             }
-            Constructor<?> constructor = type.getDeclaredConstructor();
-            constructor.setAccessible(true);
-            found = constructor.newInstance();
+            found = start(context, type);
         } catch (ClassNotFoundException missing) {
             Missing.used(CLASSES.get(name));
             return null;

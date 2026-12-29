@@ -80,7 +80,7 @@ final class ActivityTest {
         main.getApplication().registerActivityLifecycleCallbacks(listener("app"));
         main.registerActivityLifecycleCallbacks(listener("own"));
         Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> { });
-        Check.that(main.isFinishing(), "it does not run yet");
+        Check.that(!main.isFinishing(), "it is still to run");
         Check.fails(IllegalStateException.class, "interrupted while the main thread was lent out", main::ddbRun);
         Check.that(Thread.interrupted(), "by the interrupt");
         Check.equal(List.of(
@@ -196,9 +196,9 @@ final class ActivityTest {
         Check.equal(manager, activity.getSystemService(Context.WINDOW_SERVICE));
         Check.that(activity.getSystemService(Context.AUDIO_SERVICE) != null, "the other services");
         Check.that(activity.requestWindowFeature(1) && !activity.requestWindowFeature(2), "there is no title, and nothing else");
-        Check.equal(11, activity.getRequestedOrientation());
+        Check.equal(-1, activity.getRequestedOrientation());
         Check.that(!activity.isInMultiWindowMode() && !activity.isInPictureInPictureMode(), "it has the whole window");
-        Check.that(!activity.onTouchEvent(null) && !activity.dispatchTouchEvent(null), "nothing to do with touches");
+        Check.that(!activity.onTouchEvent(null) , "nothing to do with touches");
         Intent next = new Intent();
         activity.setIntent(next);
         Check.equal(next, activity.getIntent());

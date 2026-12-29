@@ -12,7 +12,7 @@ impl Place {
         for folder in ["rt/bin", "rt/jre/bin", "rt/runtime", "rt/java/broker", "rt/aapt", "rt/ndk", "rt/bionic/bin", "rt/bionic/lib64/bionic", "tmp", "tools"] { fs::create_dir_all(place.at(folder)).unwrap(); }
         fs::copy(program, place.at("rt/bin/droidbridge")).unwrap();
         for name in ["rt/bin/viewer", "rt/jre/bin/java", "rt/jre/bin/keytool", "rt/runtime/supervisor", "rt/aapt/aapt2"] { fs::copy(stand_in, place.at(name)).unwrap(); }
-        for name in ["rt/java/compat.jar", "rt/java/dex2jvm.jar", "rt/java/apksig.jar", "rt/runtime/libddb_live_jni.so", "rt/runtime/bionic_jni_harness", "rt/ndk/liblog.so", "rt/ndk/libGLESv2.so"] { fs::write(place.at(name), name).unwrap(); }
+        for name in ["rt/java/compat.jar", "rt/java/dex2jvm.jar", "rt/java/apksig.jar", "rt/runtime/libddb_live_jni.so", "rt/runtime/bionic_jni_harness", "rt/runtime/libddb_calls.so", "rt/runtime/calls_guest", "rt/ndk/liblog.so", "rt/ndk/libEGL.so", "rt/ndk/libGLESv2.so", "rt/ndk/libandroid.so"] { fs::write(place.at(name), name).unwrap(); }
         place
     }
     fn at(&self, name: &str) -> PathBuf { self.0.path().join(name) }
@@ -71,9 +71,11 @@ fn an_app_is_unpacked_and_prepared() {
     assert_eq!(place.text("app/app"), app + "entry=libmain.so\n");
     assert_eq!(place.text("app/boot/native-declarations.txt"), "com/unity3d/player/NativeLoader\tload\t(Ljava/lang/String;)Z\tS\ncom/unity3d/player/UnityPlayer\tnativeRender\t()Z\tI\n");
     assert_eq!(place.text("app/boot/resources.dump"), "resources\n");
+    assert_eq!(place.text("app/boot/native-methods.txt").lines().count(), 3);
+    assert_eq!(place.text("app/boot/libddb_calls.so"), "rt/runtime/libddb_calls.so");
     assert_eq!(place.text("app/guest/app"), "org.example.app\nsplit_config.arm64_v8a.apk\n");
     assert_eq!(place.text("app/guest/libddb_admitted_module.so"), "libmain.so");
-    for name in ["libgame.so", "liblog.so", "libGLESv2.so", "bionic_jni_harness", "base.apk", "split_config.arm64_v8a.apk"] { assert!(place.at("app/guest").join(name).exists(), "{name}"); }
+    for name in ["libgame.so", "liblog.so", "libEGL.so", "libGLESv2.so", "libandroid.so", "bionic_jni_harness", "calls_guest", "base.apk", "split_config.arm64_v8a.apk"] { assert!(place.at("app/guest").join(name).exists(), "{name}"); }
     let mut jar = ZipArchive::new(fs::File::open(place.at("app/boot/guest.jar")).unwrap()).unwrap();
     let mut linked = Vec::new();
     jar.by_name("org/example/Plain.class").unwrap().read_to_end(&mut linked).unwrap();
@@ -268,6 +270,41 @@ fn the_app_gets_what_its_launcher_gives() {
     assert!(!log.contains("--unshare-net --setenv ANDROID_ROOT") && log.contains(&format!("--bind {} /tmp", place.at("elsewhere").display())));
     place.bad(&["run", "app", "--patch", "nothing.so"], "nothing.so");
     place.bad(&["run", "nothing"], "No such file");
+}
+
+/// The app's side: it waits for a word of Java in the shared memory, and answers there.
+const APP: &str = r#"
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+int main(int count, char **args) {
+    char word[8] = "", link[64] = "";
+    if (strcmp(args[count - 1], "/fixture/calls_guest") || readlink("/proc/self/fd/4", link, 63) < 5 || strncmp(link, "pipe:", 5)) return 2;
+    while (strcmp(word, "java")) { if (pread(5, word, 5, 1L << 48) != 5) return 3; usleep(1000); }
+    if (access("/data/user", W_OK) || access("/fixture/base.apk", R_OK)) return 4;
+    fputs("the app is here\n", stderr);
+    if (pwrite(5, "app", 4, (1L << 48) + 4096) != 4) return 5;
+    if (pread(5, word, 5, (1L << 48) + 8192) == 5 && !strcmp(word, "fail")) return 6;
+    for (;;) pause();
+}
+"#;
+
+#[test]
+fn both_sides_meet_in_memory() {
+    let place = Place::prepared();
+    place.save("app.c", APP);
+    let built = Command::new("cc").args(["-static", "-o", "rt/bin/qemu-aarch64", "app.c"]).current_dir(place.0.path()).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for name in ["bin/linker64", "lib64/bionic/libc.so", "lib64/bionic/libdl.so", "lib64/bionic/libm.so"] { place.save(&format!("rt/bionic/{name}"), ""); }
+    let run = |how: &str| { place.save("app/boot/how", how); place.command(&["run", "app", "--save", "kept", "--log", "log"]).env("DDB_CALLS", "1").output().unwrap() };
+    // Java ends well, Java fails, the app's side fails.
+    for (how, status) in [("", Some(0)), ("crash", Some(3)), ("app-fails", Some(3))] {
+        let done = run(how);
+        let log = place.text("log");
+        assert_eq!(done.status.code(), status, "{how}: {log}{}", String::from_utf8_lossy(&done.stderr));
+        for part in ["the app is here", "Java heard from the app", "-Dddb.calls=true", "-Dddb.dataRoot=/data/user/0"] { assert!(log.contains(part), "{how}, {part}: {log}"); }
+    }
+    assert!(place.at("kept/from-java").exists() && place.left_over() == 0);
 }
 
 const PULSE: &str = r#"

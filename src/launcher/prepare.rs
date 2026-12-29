@@ -246,8 +246,8 @@ fn connected((owner, name, signature, _): &Native, unity: bool) -> bool {
     }
 }
 
-/// Class names in the package, and the list of native methods for the bridge.
-fn inspect(base: &Path, unity: bool) -> Result<(BTreeSet<String>, String)> {
+/// Class names in the package, the native methods that the first bridge can connect, and all.
+fn inspect(base: &Path, unity: bool) -> Result<(BTreeSet<String>, String, String)> {
     let mut apk = open(base)?;
     let (mut classes, mut natives) = (BTreeSet::new(), Vec::new());
     let names: Vec<String> = apk.file_names().filter(|n| n.starts_with("classes") && n.ends_with(".dex")).map(String::from).collect();
@@ -266,13 +266,15 @@ fn inspect(base: &Path, unity: bool) -> Result<(BTreeSet<String>, String)> {
         println!("Connected {} of its {} native methods", lines.len(), natives.len());
     }
     if lines.is_empty() { return Err("the app has no native methods that DroidBridge can connect".into()); }
-    Ok((classes, lines.into_iter().collect()))
+    let all: BTreeSet<_> = natives.iter().map(|(owner, name, signature, _)| format!("{owner}\t{name}\t{signature}\n")).collect();
+    Ok((classes, lines.into_iter().collect(), all.into_iter().collect()))
 }
 
-/// Send System.load and System.loadLibrary to DroidBridge's loader. Only the class
-/// that those two references name changes; the code itself stays as it was.
-fn relink(class: &[u8]) -> Result<Option<Vec<u8>>> {
-    const HOOK: &[u8] = b"ddb/runtime/NativeLoad";
+/// Send System.load and System.loadLibrary to DroidBridge's loader, and direct buffers to where
+/// both sides of the app see them. Only the class that those references name changes; the code
+/// itself stays as it was. Also says if there was a loader.
+fn relink(class: &[u8]) -> Result<Option<(Vec<u8>, bool)>> {
+    const HOOKS: [&[u8]; 2] = [b"ddb/runtime/NativeLoad", b"ddb/runtime/SharedMemory"];
     let bad = "damaged class file";
     let u16_at = |at: usize| class.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize).ok_or(bad);
     if !class.starts_with(b"\xca\xfe\xba\xbe") { return Err(bad.into()); }
@@ -288,27 +290,31 @@ fn relink(class: &[u8]) -> Result<Option<Vec<u8>>> {
     let entry = |index: usize, tag: u8| entries.get(index).filter(|e| e.0 == tag).map(|e| e.1).ok_or(bad);
     let text = |index: usize| { let at = entry(index, 1)?; class.get(at + 2..at + 2 + u16_at(at)?).ok_or(bad) };
     let mut out = class.to_vec();
-    let mut changed = false;
+    let mut used = [false; 2];
     for (tag, at) in entries.iter().copied().filter(|e| e.0 == 10) {
         debug_assert_eq!(tag, 10);
         let owner = text(u16_at(entry(u16_at(at)?, 7)?)?)?;
         let method = entry(u16_at(at + 2)?, 12)?;
         let (name, signature) = (text(u16_at(method)?)?, text(u16_at(method + 2)?)?);
-        if !matches!(name, b"load" | b"loadLibrary") || signature != b"(Ljava/lang/String;)V" { continue; }
-        if owner == b"java/lang/Runtime" { return Err("the app loads native code in an unsupported way".into()); }
-        if owner != b"java/lang/System" { continue; }
-        out[at..at + 2].copy_from_slice(&u16::try_from(count + 1)?.to_be_bytes());
-        changed = true;
+        let loads = matches!(name, b"load" | b"loadLibrary") && signature == b"(Ljava/lang/String;)V";
+        if loads && owner == b"java/lang/Runtime" { return Err("the app loads native code in an unsupported way".into()); }
+        let hook = if loads && owner == b"java/lang/System" { 0 } else if (owner, name, signature) == (b"java/nio/ByteBuffer", b"allocateDirect", b"(I)Ljava/nio/ByteBuffer;") { 1 } else { continue };
+        // Each hook has two places after the last one: its name, and the class with that name.
+        out[at..at + 2].copy_from_slice(&u16::try_from(count + 2 * hook + 1)?.to_be_bytes());
+        used[hook] = true;
     }
-    if !changed { return Ok(None); }
-    out[8..10].copy_from_slice(&u16::try_from(count + 2)?.to_be_bytes());
-    let mut extra = vec![1];
-    extra.extend((HOOK.len() as u16).to_be_bytes());
-    extra.extend(HOOK);
-    extra.push(7);
-    extra.extend((count as u16).to_be_bytes());
+    if used == [false; 2] { return Ok(None); }
+    out[8..10].copy_from_slice(&u16::try_from(count + 2 * HOOKS.len())?.to_be_bytes());
+    let mut extra = Vec::new();
+    for (index, hook) in HOOKS.iter().enumerate() {
+        extra.push(1);
+        extra.extend((hook.len() as u16).to_be_bytes());
+        extra.extend(*hook);
+        extra.push(7);
+        extra.extend(u16::try_from(count + 2 * index)?.to_be_bytes());
+    }
     out.splice(at..at, extra);
-    Ok(Some(out))
+    Ok(Some((out, used[0])))
 }
 
 /// Copy the converted classes, relinked, after checking that none is missing.
@@ -319,7 +325,7 @@ fn relink_jar(from: &Path, to: &Path, expected: &BTreeSet<String>) -> Result<()>
     let mut out = ZipWriter::new(std::io::BufWriter::new(fs::File::create_new(to)?));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).compression_level(Some(1));
     let mut total = 0;
-    let mut changed = 0;
+    let mut loaders = 0;
     for index in 0..jar.len() {
         let member = jar.by_index(index)?;
         let name = member.name().to_string();
@@ -328,14 +334,14 @@ fn relink_jar(from: &Path, to: &Path, expected: &BTreeSet<String>) -> Result<()>
         total += data.len() as u64;
         if total > 2 * LARGEST_JAR { return Err("the converted app is too large".into()); }
         if name.ends_with(".class") {
-            if let Some(linked) = relink(&data).map_err(|e| format!("{name}: {e}"))? { data = linked; changed += 1; }
+            if let Some(linked) = relink(&data).map_err(|e| format!("{name}: {e}"))? { data = linked.0; loaders += usize::from(linked.1); }
         }
         if name.ends_with('/') { continue; }
         out.start_file(name, options)?;
         out.write_all(&data)?;
     }
     out.finish()?.flush()?;
-    if changed == 0 { return Err("the app does not load its native code in the usual way".into()); }
+    if loaders == 0 { return Err("the app does not load its native code in the usual way".into()); }
     Ok(())
 }
 
@@ -392,18 +398,20 @@ pub fn prepare(runtime: &Path, apks: &Path, out: &Path) -> Result<()> {
     let unity = entry == UNITY;
     if !unity { println!("Not a Unity app: this will probably not get far. Starting it with {entry}"); }
     libraries.remove(&entry);
-    let (classes, natives) = inspect(&base, unity)?;
+    let (classes, natives, all) = inspect(&base, unity)?;
     fs::write(out.join("boot/native-declarations.txt"), natives)?;
+    fs::write(out.join("boot/native-methods.txt"), all)?;
     fs::write(out.join("boot/AndroidManifest.dump"), aapt(runtime, &base, "xmltree", &["--file", "AndroidManifest.xml"])?)?;
     fs::write(out.join("boot/resources.dump"), aapt(runtime, &base, "resources", &[])?)?;
     fs::copy(java.join("compat.jar"), out.join("boot/compat.jar"))?;
-    fs::copy(runtime.join("runtime/libddb_live_jni.so"), out.join("boot/libddb_live_jni.so"))?;
+    for name in ["libddb_live_jni.so", "libddb_calls.so"] { fs::copy(runtime.join("runtime").join(name), out.join("boot").join(name))?; }
+    link(&base, &out.join("boot/base.apk"))?;
 
     println!("Converting its Java code");
     fs::copy(java.join("compat.jar"), out.join("in/compat.jar"))?;
     fs::copy(java.join("dex2jvm.jar"), out.join("in/converter.jar"))?;
     link(&base, &out.join("in/base.apk"))?;
-    let mut command = super::run::jvm(&runtime.join("jre"), &out.join("in"), &out.join("out"), super::run::CONVERT);
+    let mut command = super::run::jvm(&runtime.join("jre"), &out.join("in"), &out.join("out"), super::run::CONVERT, &[]);
     command.args(["-jar", "/input/converter.jar", "/input/base.apk", "/out/guest.jar", "--classpath", "/input/compat.jar", "--threads", "1"]);
     output(&mut command)?;
     relink_jar(&out.join("out/guest.jar"), &out.join("boot/guest.jar"), &classes)?;
@@ -422,13 +430,14 @@ pub fn prepare(runtime: &Path, apks: &Path, out: &Path) -> Result<()> {
     command.arg(runtime.join("bin/ddb-nested-apk-reader")).arg(out.join("selected.apkm")).args([&app.package, &app.signer, &entry]).arg(&guest).args(app.members());
     let admitted = String::from_utf8(output(&mut command)?)?;
     let mut system: Vec<&str> = admitted.lines().filter_map(|l| l.strip_prefix("DDB runtime dependency: ")).collect();
-    if !system.contains(&"libGLESv2.so") { system.push("libGLESv2.so"); } // Unity opens this one by name.
+    // Unity opens the first by name, and Java uses all of them.
+    for library in ["libGLESv2.so", "libEGL.so", "libandroid.so"] { if !system.contains(&library) { system.push(library); } }
     for library in system {
         let from = runtime.join("ndk").join(library);
         if library.contains('/') || !from.exists() { return Err(format!("the app needs Android's {library}, which DroidBridge does not have").into()); }
         fs::copy(from, guest.join(library))?;
     }
-    fs::copy(runtime.join("runtime/bionic_jni_harness"), guest.join("bionic_jni_harness"))?;
+    for name in ["bionic_jni_harness", "calls_guest"] { fs::copy(runtime.join("runtime").join(name), guest.join(name))?; }
     let mut list = format!("{}\n", app.package);
     for name in &app.splits { list += &format!("{name}\n"); }
     fs::write(guest.join("app"), list)?;

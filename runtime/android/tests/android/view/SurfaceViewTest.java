@@ -59,19 +59,20 @@ final class SurfaceViewTest {
         holder.setFixedSize(640, 360);
         expect("changed 1 640x360");
         holder.setFixedSize(640, 360);
-        view.setLayoutParams(new ViewGroup.LayoutParams(100, 100));
+        view.setLayoutParams(new FrameLayout.LayoutParams(100, 100));
         expect();
         holder.setSizeFromLayout();
         expect("changed 1 100x100");
         Check.equal(surface, holder.getSurface());
-        view.setLayoutParams(new ViewGroup.LayoutParams(0, 100));
+        view.setLayoutParams(new FrameLayout.LayoutParams(0, 100));
         expect("destroyed true");
-        view.setLayoutParams(new ViewGroup.LayoutParams(5, 100));
+        view.setLayoutParams(new FrameLayout.LayoutParams(5, 100));
         expect("created truetrue", "changed 1 5x100");
-        for (int[] wrong : new int[][] {{0, 1}, {1, 0}, {2049, 1}, {1, 2049}})
+        for (int[] wrong : new int[][] {{2049, 1}, {1, 2049}})
             Check.fails(IllegalArgumentException.class, "surface size", () -> holder.setFixedSize(wrong[0], wrong[1]));
         holder.setFormat(PixelFormat.OPAQUE);
-        Check.fails(UnsupportedOperationException.class, "surface format 4", () -> holder.setFormat(4));
+        holder.setFormat(4);
+        holder.setFixedSize(0, -1);
         expect();
     }
 
@@ -80,7 +81,7 @@ final class SurfaceViewTest {
         holder.getSurface().release();
         holder.getSurface().release();
         Check.fails(IllegalStateException.class, "surface is gone", () -> holder.getSurface().resize(1, 1));
-        view.setLayoutParams(new ViewGroup.LayoutParams(5, 6));
+        view.setLayoutParams(new FrameLayout.LayoutParams(5, 6));
         expect("destroyed false", "created truetrue", "changed 1 5x6");
     }
 
@@ -142,7 +143,7 @@ final class SurfaceViewTest {
         all.get(0).release();
         Check.equal(17, Surface.acquire(2048, 2048).getGenerationId());
         all.get(1).release();
-        for (int[] wrong : new int[][] {{0, 1}, {1, 0}, {2049, 1}, {1, 2049}})
+        for (int[] wrong : new int[][] {{2049, 1}, {1, 2049}})
             Check.fails(IllegalArgumentException.class, "surface size", () -> Surface.acquire(wrong[0], wrong[1]));
         Check.equal(18, Surface.acquire(1, 1).getGenerationId());
     }

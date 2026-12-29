@@ -47,12 +47,22 @@ public final class NativeLoad {
     }
 
     public static void loadLibrary(String name) {
+        boolean skipped = Arrays.asList(System.getProperty(SKIP_PROPERTY, "").split(",")).contains(name);
+        if (Calls.isUsed()) {
+            if (!skipped) Libraries.load("lib" + name + ".so");
+            return;
+        }
         NativeLoad load = of(CALLER.getCallerClass());
-        if (Arrays.asList(System.getProperty(SKIP_PROPERTY, "").split(",")).contains(name)) return;
+        if (skipped) return;
         load.load(name, load.library);
     }
 
     public static void load(String path) {
+        if (Calls.isUsed()) {
+            // Some apps copy a library first, or look for it where Android would put it.
+            Libraries.load(path.substring(path.lastIndexOf('/') + 1));
+            return;
+        }
         NativeLoad load = of(CALLER.getCallerClass());
         load.load(path, LIBRARY_FOLDER + "/lib" + load.library + ".so");
     }

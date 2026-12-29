@@ -1,4 +1,5 @@
 import java.util.List;
+import java.util.Map;
 import jdk.internal.org.objectweb.asm.Opcodes;
 import jdk.internal.org.objectweb.asm.Type;
 import jdk.internal.org.objectweb.asm.tree.ClassNode;
@@ -9,6 +10,10 @@ import jdk.internal.org.objectweb.asm.tree.MethodNode;
 final class Stubs {
     private static final int CONSTANT = Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL;
 
+    /** Android gives empty ones of these rather than none, and apps rely on that. */
+    private static final Map<String, String> EMPTY = Map.of("java/util/List", "java/util/ArrayList", "java/util/Collection", "java/util/ArrayList",
+            "java/util/Set", "java/util/HashSet", "java/util/Map", "java/util/HashMap");
+
     private Stubs() { }
 
     static MethodNode method(ClassNode owner, boolean inInterface, int access, String name, String type) {
@@ -18,9 +23,52 @@ final class Stubs {
         boolean isStatic = (access & Opcodes.ACC_STATIC) != 0;
         // A builder, for example.
         if (!isStatic && result.getSort() == Type.OBJECT && result.getInternalName().equals(owner.name)) method.visitVarInsn(Opcodes.ALOAD, 0);
-        else nothing(method, result);
+        else if (EMPTY.containsKey(result.getInternalName())) {
+            method.visitTypeInsn(Opcodes.NEW, EMPTY.get(result.getInternalName()));
+            method.visitInsn(Opcodes.DUP);
+            method.visitMethodInsn(Opcodes.INVOKESPECIAL, EMPTY.get(result.getInternalName()), "<init>", "()V", false);
+        } else nothing(method, result);
         method.visitInsn(result.getOpcode(Opcodes.IRETURN));
         return method;
+    }
+
+    /** A method of OpenGL or EGL, which C has too. */
+    static MethodNode drawing(int access, String name, String type) {
+        MethodNode method = new MethodNode(access, name, type, null, null);
+        Type[] given = Type.getArgumentTypes(type);
+        method.visitLdcInsn(name);
+        method.visitLdcInsn(type);
+        method.visitIntInsn(Opcodes.BIPUSH, given.length);
+        method.visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object");
+        int at = 0;
+        for (int i = 0; i < given.length; i++) {
+            method.visitInsn(Opcodes.DUP);
+            method.visitIntInsn(Opcodes.BIPUSH, i);
+            method.visitVarInsn(given[i].getOpcode(Opcodes.ILOAD), at);
+            String box = box(given[i]);
+            if (box != null) method.visitMethodInsn(Opcodes.INVOKESTATIC, box, "valueOf", "(" + given[i] + ")L" + box + ";", false);
+            method.visitInsn(Opcodes.AASTORE);
+            at += given[i].getSize();
+        }
+        method.visitMethodInsn(Opcodes.INVOKESTATIC, "ddb/runtime/Gl", "call", "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;", false);
+        Type result = Type.getReturnType(type);
+        String box = box(result);
+        if (result.getSort() == Type.VOID) method.visitInsn(Opcodes.POP);
+        else method.visitTypeInsn(Opcodes.CHECKCAST, box != null ? box : result.getInternalName());
+        if (box != null) method.visitMethodInsn(Opcodes.INVOKEVIRTUAL, box, result.getClassName() + "Value", "()" + result, false);
+        method.visitInsn(result.getOpcode(Opcodes.IRETURN));
+        return method;
+    }
+    private static String box(Type type) {
+        return switch (type.getSort()) {
+            case Type.BOOLEAN -> "java/lang/Boolean";
+            case Type.INT -> "java/lang/Integer";
+            case Type.LONG -> "java/lang/Long";
+            case Type.FLOAT -> "java/lang/Float";
+            case Type.SHORT -> "java/lang/Short";
+            case Type.BYTE -> "java/lang/Byte";
+            default -> null;
+        };
     }
 
     /** {@code above} is the type of the constructor above that it calls. */

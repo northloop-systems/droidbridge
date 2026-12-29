@@ -6,10 +6,16 @@ import android.content.ComponentName;
 import android.content.ContentProvider;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.res.AssetManager;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
+import android.provider.Settings;
 import ddb.assets.AssetBackend;
+import java.io.File;
+import java.security.SecureRandom;
 import java.util.Objects;
 import java.util.function.Consumer;
 
@@ -40,6 +46,9 @@ final class ManagedProcess {
         Objects.requireNonNull(life, "life");
         try (AssetManager assets = new AssetManager(backend); AppStorage storage = new AppStorage(manifest.packageName)) {
             AppContext context = new AppContext(manifest, loader, assets, storage);
+            Settings.Secure.ddbSetId(id(context));
+            Process.ddbSetName(manifest.packageName);
+            Environment.ddbSetStorage(new File(context.getDataDir(), "external"));
             Looper.RuntimeMain main = Looper.prepareMainLooperForRuntime();
             Handler queue = new Handler(Looper.getMainLooper());
             boolean[] finished = {false};
@@ -53,6 +62,7 @@ final class ManagedProcess {
                         throw new StartFailure(failure);
                     }
                     post(queue, () -> {
+                        Libraries.settle();
                         try {
                             life.accept(context.activity);
                         } finally {
@@ -73,6 +83,16 @@ final class ManagedProcess {
             }
             if (!finished[0]) throw new IllegalStateException("the app's Activity did not finish");
         }
+    }
+
+    /** A number that this app knows the computer by. It says nothing about the computer. */
+    private static String id(AppContext context) {
+        SharedPreferences own = context.getSharedPreferences("ddb", Context.MODE_PRIVATE);
+        String known = own.getString("id", null);
+        if (known != null) return known;
+        String made = String.format("%016x", new SecureRandom().nextLong());
+        own.edit().putString("id", made).apply();
+        return made;
     }
 
     private static void post(Handler queue, Runnable work) {
@@ -102,16 +122,18 @@ final class ManagedProcess {
         for (Manifest.Provider declared : manifest.providers) {
             ContentProvider provider = Objects.requireNonNull(factory.instantiateProvider(loader, declared.name), "provider");
             provider.attachInfo(context, context.packages.providerInfo(declared, true));
-            if (!provider.ddbCreated() || provider.getContext() != context)
-                throw new IllegalStateException("provider did not start: " + declared.name);
+            if (provider.getContext() != context) throw new IllegalStateException("provider did not start: " + declared.name);
             context.providers.add(provider);
         }
         context.application.onCreate();
 
         Intent intent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                 .setComponent(new ComponentName(manifest.packageName, manifest.activityName));
-        Activity activity = Objects.requireNonNull(factory.instantiateActivity(loader, manifest.activityName, intent), "Activity");
-        activity.ddbAttach(context, context.application, intent);
-        context.activity = activity;
+        Screens.setMaker(wanted -> {
+            Activity activity = Objects.requireNonNull(factory.instantiateActivity(loader, wanted.getComponent().getClassName(), wanted), "Activity");
+            activity.ddbAttach(context, context.application, wanted);
+            return activity;
+        });
+        context.activity = Screens.make(intent);
     }
 }

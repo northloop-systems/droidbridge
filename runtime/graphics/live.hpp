@@ -34,7 +34,7 @@ class Live {
     int toldWidth,toldHeight; // The last window size the app was told.
     std::chrono::steady_clock::time_point resized{};
     GLuint screenColor=0,screenDepth=0;
-    int commands=-1,input=-1;
+    int commands=-1,input=-1,answers=-1;
     Display *x=nullptr;
     Window win=0;
     Atom closing=0;
@@ -246,7 +246,8 @@ public:
     Live(std::string where,std::string name,int w,int h):dir(where),title(name),width(w),height(h),outWidth(w),outHeight(h),toldWidth(w),toldHeight(h) {
         commands=open((dir+"/gl").c_str(),O_RDONLY|O_NONBLOCK|O_CLOEXEC);
         input=open((dir+"/input").c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC);
-        need(commands>=0&&input>=0,"missing gl or input pipe");
+        answers=open((dir+"/gl-answer").c_str(),O_RDWR|O_CLOEXEC);
+        need(commands>=0&&input>=0&&answers>=0,"missing gl or input pipe");
         fcntl(commands,F_SETPIPE_SZ,1<<20);
         std::signal(SIGUSR1,[](int){wantShot=1;});
         x=XOpenDisplay(nullptr);
@@ -292,6 +293,20 @@ public:
         glViewport(0,0,w,h);
         glClear(GL_COLOR_BUFFER_BIT);
         show();
+    }
+    /// The app has asked something, and waits for this.
+    void answer(const std::string &text) {
+        uint32_t size=text.size();
+        std::string all(reinterpret_cast<char*>(&size),sizeof size);
+        all+=text;
+        for(size_t done=0;done<all.size();) {
+            ssize_t n=write(answers,all.data()+done,all.size()-done);
+            if(n<=0){
+                if(errno==EINTR)continue;
+                need(false,"cannot answer the app");
+            }
+            done+=n;
+        }
     }
     /// The app now draws frames of this size.
     void resize(int w,int h) {

@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.res.Resources;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.util.AttributeSet;
 import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Set;
@@ -14,10 +15,15 @@ public class SurfaceView extends View {
     private final Holder holder = new Holder();
 
     public SurfaceView(Context context) { super(context); }
+    public SurfaceView(Context context, AttributeSet attributes) { super(context, attributes); }
+    public SurfaceView(Context context, AttributeSet attributes, int style) { super(context, attributes, style); }
+    public SurfaceView(Context context, AttributeSet attributes, int style, int resource) { super(context, attributes, style, resource); }
+    public void setZOrderOnTop(boolean value) { }
+    public void setZOrderMediaOverlay(boolean value) { }
+    public void setSecure(boolean value) { }
     public SurfaceHolder getHolder() { return holder; }
 
-    @Override void validateLayout(int width, int height) { holder.validateSize(width, height); }
-    @Override void update() { holder.refresh(); }
+    @Override void placed() { holder.refresh(); }
     @Override void disconnect() { holder.destroy(); }
 
     private final class Holder implements SurfaceHolder {
@@ -44,16 +50,17 @@ public class SurfaceView extends View {
             callbacks.remove(callback);
         }
 
+        /** It is always the best one. */
         @Override public void setFormat(int format) {
             Window.checkMutation();
-            if (format != PixelFormat.RGBA_8888 && format != PixelFormat.OPAQUE)
-                throw new UnsupportedOperationException("surface format " + format);
         }
         @Override public void setFixedSize(int newWidth, int newHeight) {
             Window.checkMutation();
-            checkSize(newWidth, newHeight);
-            fixedWidth = newWidth;
-            fixedHeight = newHeight;
+            // As in Android, without a size of its own it gets that of the view.
+            boolean own = newWidth > 0 && newHeight > 0;
+            if (own) checkSize(newWidth, newHeight);
+            fixedWidth = own ? newWidth : 0;
+            fixedHeight = own ? newHeight : 0;
             refresh();
         }
         @Override public void setSizeFromLayout() {
@@ -68,18 +75,13 @@ public class SurfaceView extends View {
             if (newWidth < 1 || newHeight < 1 || newWidth > most || newHeight > most)
                 throw new IllegalArgumentException("surface size " + newWidth + "x" + newHeight);
         }
-        void validateSize(int viewWidth, int viewHeight) {
-            int newWidth = fixedWidth == 0 ? viewWidth : fixedWidth;
-            int newHeight = fixedHeight == 0 ? viewHeight : fixedHeight;
-            if (newWidth != 0 && newHeight != 0) checkSize(newWidth, newHeight);
-        }
 
         /** Makes the surface what the view and the app want it to be now. */
         void refresh() {
             if (!isAttachedToWindow()) return;
             int newWidth = fixedWidth == 0 ? getWidth() : fixedWidth;
             int newHeight = fixedHeight == 0 ? getHeight() : fixedHeight;
-            if (newWidth == 0 || newHeight == 0) {
+            if (newWidth == 0 || newHeight == 0 || !isShown()) {
                 destroy();
                 return;
             }

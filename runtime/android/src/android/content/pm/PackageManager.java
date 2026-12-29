@@ -3,10 +3,16 @@ package android.content.pm;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.res.Resources;
+import android.content.res.XmlResourceParser;
 
 /** Tells an app about itself. It is the only one that is installed. */
 public abstract class PackageManager {
     public static final int GET_META_DATA = 128;
+    public static final int GET_PERMISSIONS = 4096;
+    public static final int PERMISSION_GRANTED = 0;
+    public static final int PERMISSION_DENIED = -1;
+
+    public abstract int checkPermission(String permission, String packageName);
 
     public boolean hasSystemFeature(String name) { return false; }
 
@@ -21,29 +27,37 @@ public abstract class PackageManager {
         return getResourcesForApplication(info.packageName);
     }
 
+    public XmlResourceParser getXml(String packageName, int id, ApplicationInfo info) {
+        try {
+            return getResourcesForApplication(packageName).getXml(id);
+        } catch (NameNotFoundException | Resources.NotFoundException missing) {
+            return null;
+        }
+    }
+
     public abstract ProviderInfo getProviderInfo(ComponentName component, int flags) throws NameNotFoundException;
+    public abstract ActivityInfo getReceiverInfo(ComponentName component, int flags) throws NameNotFoundException;
+    public abstract ServiceInfo getServiceInfo(ComponentName component, int flags) throws NameNotFoundException;
     public abstract ApplicationInfo getApplicationInfo(String packageName, int flags) throws NameNotFoundException;
 
     public PackageInfo getPackageInfo(String packageName, PackageInfoFlags flags) throws NameNotFoundException {
-        return getPackageInfo(packageName, localFlags(flags.getValue()));
+        return getPackageInfo(packageName, (int) flags.getValue());
     }
     public ApplicationInfo getApplicationInfo(String packageName, ApplicationInfoFlags flags) throws NameNotFoundException {
-        return getApplicationInfo(packageName, localFlags(flags.getValue()));
+        return getApplicationInfo(packageName, (int) flags.getValue());
     }
     public ActivityInfo getActivityInfo(ComponentName component, ComponentInfoFlags flags) throws NameNotFoundException {
-        return getActivityInfo(component, localFlags(flags.getValue()));
+        return getActivityInfo(component, (int) flags.getValue());
     }
     public ProviderInfo getProviderInfo(ComponentName component, ComponentInfoFlags flags) throws NameNotFoundException {
-        return getProviderInfo(component, localFlags(flags.getValue()));
+        return getProviderInfo(component, (int) flags.getValue());
     }
     public ProviderInfo resolveContentProvider(String authority, ComponentInfoFlags flags) {
-        return resolveContentProvider(authority, localFlags(flags.getValue()));
+        return resolveContentProvider(authority, (int) flags.getValue());
     }
 
-    private static int localFlags(long flags) {
-        if ((flags & ~((long) GET_META_DATA)) != 0)
-            throw new UnsupportedOperationException("package flags " + Long.toHexString(flags));
-        return (int) flags;
+    public ServiceInfo getServiceInfo(ComponentName component, ComponentInfoFlags flags) throws NameNotFoundException {
+        return getServiceInfo(component, (int) flags.getValue());
     }
 
     public static final class PackageInfoFlags {

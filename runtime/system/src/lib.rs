@@ -260,6 +260,8 @@ pub unsafe fn default_variable(name: &CStr, value: &CStr) -> bool {
 /// A library that stays loaded.
 #[derive(Clone, Copy)]
 pub struct Library(NonNull<c_void>);
+// SAFETY: The system's loader can be used in any thread.
+unsafe impl Send for Library {}
 impl Library {
     /// # Safety
     /// This runs the library's own start code.

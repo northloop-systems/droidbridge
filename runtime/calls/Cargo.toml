@@ -1,0 +1,34 @@
+# The release builds these sources for ARM64 with rustc directly. This package
+# is for the tests, which run the same code on this computer.
+[package]
+name = "ddb-calls-guest"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+autotests = false
+
+[lib]
+name = "ddb_calls_guest"
+path = "src/guest.rs"
+test = false
+doctest = false
+
+[features]
+default = ["host"]
+host = []
+
+[dependencies]
+ddb_system = { package = "ddb-system", path = "../system" }
+
+[[bin]]
+name = "calls-guest"
+path = "tests/program.rs"
+test = false
+
+[[test]]
+name = "calls"
+path = "tests/calls/main.rs"
+
+[dev-dependencies]
+tempfile = "3"

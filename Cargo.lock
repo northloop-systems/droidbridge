@@ -111,6 +111,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ddb-calls"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
+name = "ddb-calls-guest"
+version = "0.0.0"
+dependencies = [
+ "ddb-system",
+ "tempfile",
+]
+
+[[package]]
 name = "ddb-fixture-jni"
 version = "0.0.0"
 

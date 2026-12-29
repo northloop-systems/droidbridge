@@ -2,6 +2,7 @@
 //! built runtime, and uses the files around it. It knows no particular app; what
 //! one needs beyond Android, its launcher says with options.
 mod audio;
+mod dialog;
 mod patch;
 mod prepare;
 mod pulse;

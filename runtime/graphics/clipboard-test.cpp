@@ -70,7 +70,7 @@ struct Viewer {
 
     Viewer(const char *program,const string &where):dir(where) {
         check(!system(("rm -rf '"+dir+"' && mkdir -p '"+dir+"'").c_str()),"no folder");
-        for(const char *name:{"/gl","/input","/clipboard","/clipboard-answer"})check(!mkfifo((dir+name).c_str(),0600),"no pipe");
+        for(const char *name:{"/gl","/gl-answer","/input","/clipboard","/clipboard-answer"})check(!mkfifo((dir+name).c_str(),0600),"no pipe");
         gl=open((dir+"/gl").c_str(),O_RDWR|O_CLOEXEC);
         questions=open((dir+"/clipboard").c_str(),O_RDWR|O_CLOEXEC);
         answers=open((dir+"/clipboard-answer").c_str(),O_RDWR|O_NONBLOCK|O_CLOEXEC);

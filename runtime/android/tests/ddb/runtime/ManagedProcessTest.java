@@ -22,6 +22,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -129,6 +130,17 @@ final class ManagedProcessTest {
             } catch (IOException failure) {
                 throw new AssertionError(failure);
             }
+            java.io.File data = activity.getDataDir();
+            Check.equal(data.toString(), activity.getApplicationInfo().dataDir);
+            Check.equal("/fixture/base.apk", activity.getPackageCodePath());
+            for (java.io.File folder : Arrays.asList(activity.getDir("d", 0), activity.getNoBackupFilesDir(), activity.getCodeCacheDir(), activity.getExternalFilesDir(null),
+                    activity.getExternalFilesDir("Music"), activity.getExternalCacheDir(), activity.getObbDir(), activity.getExternalMediaDirs()[0], activity.getDatabasePath("x").getParentFile()))
+                Check.that(folder.isDirectory() && folder.toPath().startsWith(data.toPath()), folder.toString());
+            Check.that(activity.getExternalCacheDir().toPath().startsWith(android.os.Environment.getExternalStorageDirectory().toPath()), "the shared storage is its own");
+            Check.equal("mounted", android.os.Environment.getExternalStorageState(activity.getObbDir()));
+            Check.equal("unknown", android.os.Environment.getExternalStorageState(data));
+            Check.equal(Arrays.asList("a"), Arrays.asList(activity.fileList()));
+            Check.that(activity.deleteFile("a") && !activity.deleteFile("a") && activity.fileList().length == 0, "deleted once");
             Check.that(activity.getSharedPreferences("p", Context.MODE_PRIVATE).getAll().isEmpty(), "its preferences");
         });
         Check.equal(List.of("new App", "attach App", "create Provider", "create App", "Factory for android.intent.action.MAIN", "new Main", "posted by App", "life"), EVENTS);
@@ -141,9 +153,10 @@ final class ManagedProcessTest {
         Check.that(assets.closed && !EVENTS.contains("life"), "it is cleaned up");
         return failure;
     }
-    static void aProviderMustStart() {
+    static void aProviderThatSaysNoStopsNothing() throws Exception {
         providerStarts = false;
-        fails(IllegalStateException.class, "provider did not start", application("Main"));
+        run(application("Main"), activity -> EVENTS.add("life"));
+        Check.that(EVENTS.contains("create Provider") && EVENTS.contains("life"), "the app still runs");
     }
     static void theFactoryKeepsTheClassLoader() {
         Factory.other = ClassLoader.getSystemClassLoader();

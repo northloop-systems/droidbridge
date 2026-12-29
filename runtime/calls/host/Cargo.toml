@@ -1,0 +1,18 @@
+# The release builds this with rustc directly; this is for the tests, which need
+# Java 21 or newer.
+[package]
+name = "ddb-calls"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[lib]
+name = "ddb_calls"
+path = "../src/host.rs"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dev-dependencies]
+tempfile = "3"

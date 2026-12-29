@@ -1,8 +1,8 @@
 //! Runs a prepared app: one sandbox for its Java code, one for its ARM64 code,
 //! one for the window, and the asset service that feeds them.
-use super::{audio, prepare::App, Result};
+use super::{audio, dialog::Dialogs, prepare::App, Result};
 use command_fds::{CommandFdExt, FdMapping};
-use rustix::{fs::{mknodat, FileType, Mode, CWD}, pipe::{pipe_with, PipeFlags}, process::{kill_process_group, Pid, Signal}};
+use rustix::{fs::{ftruncate, memfd_create, mknodat, FileType, MemfdFlags, Mode, CWD}, pipe::{pipe_with, PipeFlags}, process::{kill_process_group, Pid, Signal}};
 use signal_hook::{consts::{SIGHUP, SIGINT, SIGTERM}, flag};
 use std::{ffi::{OsStr, OsString}, fs, io::{BufRead, BufReader, IsTerminal, Read, Write}, net::ToSocketAddrs, os::{fd::OwnedFd, unix::{fs::{OpenOptionsExt, PermissionsExt}, process::CommandExt}},
     path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::{Duration, Instant}};
@@ -31,22 +31,24 @@ pub fn output(command: &mut Command) -> Result<Vec<u8>> {
 }
 
 /// Limits and heap for the two uses of Java.
-pub struct Java { limits: &'static [&'static str], heap: &'static str }
-pub const CONVERT: Java = Java { limits: &["--as=2147483648", "--cpu=900", "--fsize=134217728"], heap: "-Xmx512m" };
-const PLAY: Java = Java { limits: &["--as=1073741824"], heap: "-Xmx160m" };
+pub struct Java { limits: &'static [&'static str], options: &'static [&'static str] }
+pub const CONVERT: Java = Java { limits: &["--as=2147483648", "--cpu=900", "--fsize=134217728"], options: &["-Xmx512m", "-Xss256k", "-XX:ActiveProcessorCount=1", "-XX:CompressedClassSpaceSize=32m", "-XX:MaxMetaspaceSize=64m", "-XX:ReservedCodeCacheSize=24m"] };
+const PLAY: Java = Java { limits: &["--as=1073741824"], options: &["-Xmx160m", "-Xss256k", "-XX:ActiveProcessorCount=1", "-XX:CompressedClassSpaceSize=32m", "-XX:MaxMetaspaceSize=64m", "-XX:ReservedCodeCacheSize=24m"] };
+/// With the app's memory and more threads in it.
+const CALLS: Java = Java { limits: &["--as=34359738368"], options: &["-Xmx512m", "-Xss1m", "-XX:ActiveProcessorCount=4", "-Dddb.calls=true"] };
 
-pub fn jvm(jre: &Path, input: &Path, out: &Path, kind: Java) -> Command {
+/// With these folders too: how, from where and to where.
+pub fn jvm(jre: &Path, input: &Path, out: &Path, kind: Java, more: &[(&str, &Path, &str)]) -> Command {
     let mut command = Command::new("prlimit");
     command.args(kind.limits).args(["--nofile=128", "--core=0", "bwrap"]).args(SANDBOX).args(LIBRARIES).arg("--unshare-net")
-        .arg("--ro-bind").arg(jre).arg("/jdk").arg("--ro-bind").arg(input).arg("/input").arg("--bind").arg(out).arg("/out")
-        .args(["--dev", "/dev", "--size", "16777216", "--tmpfs", "/tmp", "--chdir", "/out", "/jdk/bin/java", "-XX:ActiveProcessorCount=1", kind.heap,
-            "-Xms32m", "-Xss256k", "-XX:+UseSerialGC", "-XX:-UsePerfData", "-XX:+DisableAttachMechanism", "-XX:CompressedClassSpaceSize=32m",
-            "-XX:MaxMetaspaceSize=64m", "-XX:ReservedCodeCacheSize=24m", "-Djava.awt.headless=true", "-Djava.io.tmpdir=/tmp", "-Duser.timezone=UTC"]);
+        .arg("--ro-bind").arg(jre).arg("/jdk").arg("--ro-bind").arg(input).arg("/input").arg("--bind").arg(out).arg("/out");
+    for (how, from, to) in more { command.arg(how).arg(from).arg(to); }
+    command.args(["--dev", "/dev", "--size", "16777216", "--tmpfs", "/tmp", "--chdir", "/out", "/jdk/bin/java", "-Xms32m", "-XX:+UseSerialGC", "-XX:-UsePerfData", "-XX:+DisableAttachMechanism", "-Djava.awt.headless=true", "-Djava.io.tmpdir=/tmp", "-Duser.timezone=UTC"]).args(kind.options);
     command
 }
 
 /// The app's ARM64 side. It only gets the internet when `hosts` is given.
-fn guest(runtime: &Path, app: &Path, live: &Path, save: &Path, hosts: Option<&Path>) -> Command {
+fn guest(runtime: &Path, app: &Path, live: &Path, save: &Path, hosts: Option<&Path>, program: &str) -> Command {
     const APEX: &str = "/apex/com.android.runtime";
     let mut command = Command::new("prlimit");
     // Android's allocator and Unity reserve far more address space than they use.
@@ -65,11 +67,12 @@ fn guest(runtime: &Path, app: &Path, live: &Path, save: &Path, hosts: Option<&Pa
     bind("--ro-bind", &app.join("guest"), "/fixture");
     bind("--ro-bind", &app.join("guest/base.apk"), "/base.apk");
     bind("--ro-bind", live, "/ddb-live");
-    bind("--bind", save, "/tmp");
+    if program == "calls_guest" { bind("--bind", save, "/data/user"); } else { bind("--bind", save, "/tmp"); }
     if hosts.is_none() { command.arg("--unshare-net"); }
     command.args(["--setenv", "ANDROID_ROOT", "/system", "--setenv", "ANDROID_DATA", "/data", "--setenv", "LD_LIBRARY_PATH"]).arg(format!("{APEX}/lib64/bionic:/fixture"))
-        .args(["--symlink", &format!("{APEX}/bin/linker64"), "/system/bin/linker64", "--dir", "/data", "--dev", "/dev", "--chdir", "/fixture",
-            "/qemu-aarch64", "-L", "/", "-s", "1048576", "/fixture/bionic_jni_harness"]);
+        .args(["--symlink", &format!("{APEX}/bin/linker64"), "/system/bin/linker64", "--dir", "/data", "--dir", "/tmp", "--dev", "/dev", "--chdir", "/fixture",
+            "/qemu-aarch64", "-L", "/", "-s", "1048576"]);
+    command.arg(Path::new("/fixture").join(program));
     command
 }
 
@@ -132,7 +135,7 @@ fn pass_on(from: &Path) -> Result<()> {
 
 /// A command that ends with this program, whatever ends that. The sandboxes do
 /// this by themselves.
-fn tied(program: impl AsRef<OsStr>) -> Command {
+pub fn tied(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new("setpriv");
     command.args(["--pdeathsig", "KILL"]).arg(program);
     command
@@ -162,10 +165,23 @@ impl Drop for Group {
     }
 }
 
-/// Give the command these pipes as descriptors 3 to 6.
-fn channels(command: &mut Command, ends: [OwnedFd; 4]) -> Result<()> {
+/// Give the command these as descriptors from 3 on.
+fn channels<const N: usize>(command: &mut Command, ends: [OwnedFd; N]) -> Result<()> {
     command.fd_mappings((3..).zip(ends).map(|(child_fd, parent_fd)| FdMapping { parent_fd, child_fd }).collect())?;
     Ok(())
+}
+
+/// Start both sides, which meet in a file in memory. It is as large as all addresses that the app
+/// can have, but only what is used takes memory.
+fn meet(mut java: Command, mut app: Command, dir: &Path, [java_request, java_response, app_request, app_response]: [OwnedFd; 4]) -> Result<[Group; 2]> {
+    const SIZE: u64 = (1 << 48) + (1 << 33);
+    let memory = memfd_create("droidbridge", MemfdFlags::CLOEXEC)?;
+    ftruncate(&memory, SIZE)?;
+    let log = || fs::File::options().create(true).append(true).open(dir.join("app.log"));
+    for command in [&mut java, &mut app] { command.current_dir(dir).stdin(Stdio::null()).stdout(log()?).stderr(log()?); }
+    channels(&mut java, [java_request, java_response, memory.try_clone()?])?;
+    channels(&mut app, [app_request, app_response, memory])?;
+    Ok([Group::start(java)?, Group::start(app)?])
 }
 
 /// The options of `droidbridge run`.
@@ -188,8 +204,9 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
     let temporary = tempfile::Builder::new().prefix("droidbridge.").tempdir()?;
     let dir = temporary.path();
     let live = dir.join("live");
-    for path in [&live, &dir.join("out")] { super::private_dir(path)?; }
-    for name in ["gl", "input", "audio", "output", "clipboard", "clipboard-answer"] {
+    let answers = dir.join("answers");
+    for path in [&live, &dir.join("out"), &answers] { super::private_dir(path)?; }
+    for name in ["gl", "gl-answer", "input", "audio", "output", "clipboard", "clipboard-answer"] {
         mknodat(CWD, live.join(name), FileType::Fifo, Mode::RUSR | Mode::WUSR, 0)?;
     }
     if let Some(patch) = &options.patch { fs::copy(patch, live.join("patch.so")).map_err(|e| format!("{}: {e}", patch.display()))?; }
@@ -232,20 +249,33 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
     BufReader::new(service.0.stdout.take().ok_or("no output")?).read_line(&mut ready)?;
 
     let status = if ready == "DDB signed asset service ready\n" {
-        let mut java = jvm(&runtime.join("jre"), &folder.join("boot"), &dir.join("out"), PLAY);
-        java.args(["-Xverify:all", "-Dddb.dataRoot=/out/data"]).arg(format!("-Dddb.display={}x{}", options.size.0, options.size.1));
+        // Which of the two bridges connects the app's Java and ARM64 sides
+        let calls = std::env::var_os("DDB_CALLS").is_some();
+        // What the app sees in the same place from both sides
+        let guest_files = folder.join("guest");
+        let shared = [("--bind", save.as_path(), "/data/user"), ("--ro-bind", &guest_files, "/fixture"), ("--ro-bind", &answers, "/answers")];
+        let mut java = jvm(&runtime.join("jre"), &folder.join("boot"), &dir.join("out"), if calls { CALLS } else { PLAY }, if calls { &shared } else { &[] });
+        java.args(["-Xverify:all", if calls { "-Dddb.dataRoot=/data/user/0" } else { "-Dddb.dataRoot=/out/data" }]).arg(format!("-Dddb.display={}x{}", options.size.0, options.size.1));
+        if std::env::var_os("DDB_LOG").is_some() { java.arg("-Dddb.log=true"); }
         if let Some(activity) = &options.activity { java.arg(format!("-Dddb.activity={activity}")); }
         if !options.skip.is_empty() { java.arg(format!("-Dddb.skipLibraries={}", options.skip.join(","))); }
         java.args(["-cp", "/input/compat.jar", "ddb.runtime.InstalledLauncher", &app.package, &app.entry]);
-        let guest = guest(runtime, folder, &live, &save, servers.as_deref());
-        let mut bridge = tied(runtime.join("runtime/supervisor"));
-        bridge.arg(java.get_program()).args(java.get_args())
-            .arg("--").arg(guest.get_program()).args(guest.get_args())
-            .current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log("app.log")?);
-        channels(&mut bridge, [java_request, java_response, native_request, native_response])?;
-        let mut bridge = Group::start(bridge)?;
+        let guest = guest(runtime, folder, &live, &save, servers.as_deref(), if calls { "calls_guest" } else { "bionic_jni_harness" });
+        let ends = [java_request, java_response, native_request, native_response];
+        let mut bridge: Vec<Group> = if calls { meet(java, guest, dir, ends)?.into() } else {
+            let mut bridge = tied(runtime.join("runtime/supervisor"));
+            bridge.arg(java.get_program()).args(java.get_args())
+                .arg("--").arg(guest.get_program()).args(guest.get_args())
+                .current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log("app.log")?);
+            channels(&mut bridge, ends)?;
+            vec![Group::start(bridge)?]
+        };
+        let mut dialogs = Dialogs::new(&dir.join("out"), &answers, title);
         let status = loop {
-            if let Some(status) = bridge.0.try_wait()? { break Some(status.success()); }
+            // Neither side is of use without the other. The first is the one that knows how it went.
+            let mut ended = None;
+            for side in &mut bridge { if let (None, Some(status)) = (ended, side.0.try_wait()?) { ended = Some(status.success()); } }
+            if ended.is_some() { break ended; }
             if let Some(status) = viewer.0.try_wait()? {
                 if !status.success() && !stopped() {
                     keep_logs(dir, options);
@@ -255,10 +285,11 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
             }
             if stopped() { break None; }
             if let Some(from) = &options.google { take(from, &live); }
+            if calls { if let Err(error) = dialogs.tend() { writeln!(log("app.log")?, "cannot show a dialog: {error}")?; } }
             std::thread::sleep(Duration::from_millis(50));
         };
         // The app notices that its window is gone, and finishes writing.
-        if status.is_none() { drop(viewer); bridge.wait(5); }
+        if status.is_none() { drop(viewer); bridge[0].wait(5); }
         // An app that ends by itself takes its window along, which may still have to
         // hand over what was copied.
         else { viewer.wait(2); }

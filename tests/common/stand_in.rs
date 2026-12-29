@@ -2,7 +2,7 @@
 //! window and the bridge. Which one it is depends on the name it is started by,
 //! and STAND_IN and STAND_IN_WINDOW say how the last two behave.
 #![allow(clippy::unwrap_used)]
-use std::{env, fs, io::{Read, Write}, path::{Path, PathBuf}, process::{exit, Command}, thread::sleep, time::Duration};
+use std::{env, fs, io::{Read, Write}, os::unix::fs::FileExt, path::{Path, PathBuf}, process::{exit, Command}, thread::sleep, time::Duration};
 
 fn member(apk: &Path, name: &str) -> Vec<u8> {
     let mut data = Vec::new();
@@ -30,12 +30,30 @@ fn java(args: &[String]) {
         let guest = Path::new(&args[at + 4]);
         for name in args.iter().filter_map(|a| a.strip_prefix("--dynamic-module=")).chain([args[at + 3].as_str()]) { fs::write(guest.join(name), name).unwrap(); }
         println!("DDB runtime dependency: {}", env::var("STAND_IN").unwrap_or("liblog.so".into()));
+    } else if at("ddb.runtime.InstalledLauncher").is_some() {
+        meet(args);
     } else if at("SignedAssetService").is_some() {
         if env::var("STAND_IN").is_ok_and(|m| m == "no-service") { eprintln!("Caused by: a bad signature"); exit(1); }
         pipes();
         println!("DDB signed asset service ready");
         let _ = std::io::stdin().read_to_end(&mut Vec::new());
     }
+}
+
+/// The app's Java, when it meets the other side in a file in memory.
+fn meet(args: &[String]) {
+    const AT: u64 = 1 << 48;
+    eprintln!("Java: {}", args.join(" "));
+    for fd in 3..5 { assert!(fs::read_link(format!("/proc/self/fd/{fd}")).unwrap().to_str().unwrap().starts_with("pipe:")); }
+    let memory = fs::File::options().read(true).write(true).open("/proc/self/fd/5").unwrap();
+    fs::write("/data/user/from-java", "").unwrap();
+    let how = fs::read_to_string("/input/how").unwrap_or_default();
+    if how == "app-fails" { memory.write_all_at(b"fail\0", AT + 8192).unwrap(); }
+    memory.write_all_at(b"java\0", AT).unwrap();
+    let mut word = [0; 4];
+    while &word != b"app\0" { memory.read_exact_at(&mut word, AT + 4096).unwrap(); sleep(Duration::from_millis(1)); }
+    eprintln!("Java heard from the app");
+    match how.as_str() { "crash" => exit(1), "app-fails" => sleep(Duration::from_secs(60)), _ => {} }
 }
 
 /// The four channels must be there, and nothing else.

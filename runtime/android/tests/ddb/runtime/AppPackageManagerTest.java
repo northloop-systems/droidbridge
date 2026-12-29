@@ -73,9 +73,7 @@ final class AppPackageManagerTest {
         Check.equal("test.app.Main", packages.getActivityInfo(MAIN, none).name);
         Check.equal("test.app.P", packages.getProviderInfo(PROVIDER, none).name);
         Check.equal("test.app.P", packages.resolveContentProvider("one", none).name);
-        Check.fails(UnsupportedOperationException.class, "package flags 100000080", () ->
-                packages.getPackageInfo("test.app", PackageManager.PackageInfoFlags.of(1L << 32 | METADATA)));
-        Check.fails(UnsupportedOperationException.class, "package flags 1", () -> packages.getPackageInfo("test.app", 1));
+        Check.equal("test.app", packages.getPackageInfo("test.app", PackageManager.PackageInfoFlags.of(1L << 32 | METADATA)).packageName);
     }
 
     static void knowsNoOtherApp() {
@@ -83,7 +81,7 @@ final class AppPackageManagerTest {
         Check.fails(NameNotFoundException.class, "other", () -> packages.getPackageInfo("other", 0));
         Check.fails(NameNotFoundException.class, "other", () -> packages.getApplicationInfo("other", 0));
         Check.fails(NameNotFoundException.class, "no component", () -> packages.getActivityInfo(null, 0));
-        Check.fails(NameNotFoundException.class, "unknown Activity", () -> packages.getActivityInfo(PROVIDER, 0));
+        Check.fails(NameNotFoundException.class, "unknown activity", () -> packages.getActivityInfo(PROVIDER, 0));
         Check.fails(NameNotFoundException.class, "unknown provider", () -> packages.getProviderInfo(MAIN, 0));
         Check.fails(NameNotFoundException.class, "other", () -> packages.getResourcesForApplication("other"));
         Check.equal(null, packages.getLaunchIntentForPackage("other"));

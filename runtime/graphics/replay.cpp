@@ -83,7 +83,7 @@ int main(int argc,char **argv) try {
     GLuint current=0;
     map<pair<GLuint,GLint>,GLint> uniform;
     auto location=[&](GLint guest){
-        if(guest==-1) return -1;
+        if(guest==-1||live) return guest; // A live guest knows the real ones.
         check(uniform.count({current,guest}),"unknown uniform location");
         return uniform.at({current,guest});
     };
@@ -183,7 +183,7 @@ int main(int argc,char **argv) try {
                 glLinkProgram(id);
                 glGetProgramiv(id,GL_LINK_STATUS,&ok);
                 glGetProgramInfoLog(id,sizeof(log),nullptr,log);
-                if(ok){
+                if(ok&&!live){
                     for(auto param:{GL_ACTIVE_ATTRIBUTES,GL_ACTIVE_UNIFORMS}){
                         GLint k;
                         glGetProgramiv(id,param,&k);
@@ -201,6 +201,55 @@ int main(int argc,char **argv) try {
                 }
             }
             check(ok,string(op)+" failed: "+log);
+        } else if(op=="ask"&&live){
+            const string what=a.at(0);
+            string answer;
+            if(what=="program"){
+                auto id=program.count(n(1))?program[n(1)]:0;
+                GLint ok=0;
+                if(id) glGetProgramiv(id,GL_LINK_STATUS,&ok);
+                answer=to_string(ok)+"\n";
+                for(auto param:{GL_ACTIVE_ATTRIBUTES,GL_ACTIVE_UNIFORMS}){
+                    GLint k=0;
+                    if(ok) glGetProgramiv(id,param,&k);
+                    for(int i=0;i<k;i++){
+                        char name[1024]={};
+                        GLint size=0;
+                        GLenum type=0;
+                        bool attr=param==GL_ACTIVE_ATTRIBUTES;
+                        if(attr) glGetActiveAttrib(id,i,sizeof name,nullptr,&size,&type,name);
+                        else glGetActiveUniform(id,i,sizeof name,nullptr,&size,&type,name);
+                        GLint where=attr?glGetAttribLocation(id,name):glGetUniformLocation(id,name);
+                        // Uniform blocks are not passed on.
+                        if(where<0&&!attr) continue;
+                        answer+=string(attr?"a ":"u ")+to_string(where)+' '+to_string(type)+' '+to_string(size)+' '+name+'\n';
+                    }
+                }
+                char log[4096]={};
+                if(id) glGetProgramInfoLog(id,sizeof(log),nullptr,log);
+                answer+=string("\n")+log;
+            } else if(what=="framebuffer") answer=to_string(glCheckFramebufferStatus(n(1)));
+            else if(what=="pixels"){
+                int width=bounded(n(3),4096),height=bounded(n(4),4096);
+                answer.resize(size_t(width)*height*16);
+                GLsizei written=0;
+                GLint alignment;
+                glGetIntegerv(GL_PACK_ALIGNMENT,&alignment);
+                glPixelStorei(GL_PACK_ALIGNMENT,1);
+                while(glGetError());
+                glReadPixels(n(1),n(2),width,height,n(5),n(6),answer.data());
+                glPixelStorei(GL_PACK_ALIGNMENT,alignment);
+                int channels=n(5)==GL_RGBA?4:n(5)==GL_RGB?3:n(5)==GL_RG?2:1;
+                int each=n(6)==GL_FLOAT?4*channels:n(6)==GL_HALF_FLOAT?2*channels:n(6)==GL_UNSIGNED_BYTE?channels:2;
+                if(!glGetError()) written=width*height*each;
+                answer.resize(written);
+            } else if(what=="integer"){
+                GLint values[4]={};
+                glGetIntegerv(n(1),values);
+                while(glGetError());
+                for(auto value:values) answer+=to_string(value)+' ';
+            }
+            live->answer(answer);
         } else if(op=="glBindAttribLocation"){
             auto b=blob(a.at(2)); b.push_back(0);
             glBindAttribLocation(ref(program,n(0)),n(1),reinterpret_cast<char*>(b.data()));
@@ -308,6 +357,14 @@ int main(int argc,char **argv) try {
             vector<float> values(16*count);
             if(count) memcpy(values.data(),b.data(),b.size());
             glUniformMatrix4fv(location(n(0)),count,n(2),values.data());
+        }
+        else if(op=="glUniformMatrix2fv"){
+            int count=bounded(n(1),4096);
+            auto b=blob(a.at(3));
+            check(b.size()==16u*count,"matrix size mismatch");
+            vector<float> values(4*count);
+            if(count) memcpy(values.data(),b.data(),b.size());
+            glUniformMatrix2fv(location(n(0)),count,n(2),values.data());
         }
         else if(op=="glUniformMatrix3fv"){
             int count=bounded(n(1),4096);

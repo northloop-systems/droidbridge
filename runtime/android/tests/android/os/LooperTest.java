@@ -205,7 +205,7 @@ final class LooperTest {
             thread.quit();
             join(thread);
         }
-        throwsType(UnsupportedOperationException.class, () -> new HandlerThread("priority", 10));
+        new HandlerThread("priority", 10);
     }
 
     static void immediateQuitAndFailure() {

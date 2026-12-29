@@ -14,8 +14,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -69,6 +72,25 @@ final class Manifest {
         }
     }
 
+    /** An Activity, service or receiver. */
+    static final class Component {
+        final String tag;
+        final String name;
+        final String process;
+        final boolean enabled;
+        final boolean exported;
+        final Bundle metadata;
+
+        Component(String tag, String name, String process, boolean enabled, boolean exported, Bundle metadata) {
+            this.tag = tag;
+            this.name = name;
+            this.process = process;
+            this.enabled = enabled;
+            this.exported = exported;
+            this.metadata = metadata;
+        }
+    }
+
     final String packageName;
     final long versionCode;
     /** Null if it is not known. */
@@ -87,6 +109,10 @@ final class Manifest {
     final Bundle activityMetadata;
     /** In the order in which they start. */
     final List<Provider> providers;
+    /** The others, by class name. Apps may ask about them, and libraries keep notes in their metadata. */
+    final Map<String, Component> components = new HashMap<>();
+    /** What the app asks Android to be allowed. */
+    final Set<String> permissions = new LinkedHashSet<>();
 
     static Manifest read(Path manifest, Path resources) throws IOException {
         return new Manifest(report(manifest, MAX_MANIFEST_BYTES), report(resources, MAX_RESOURCES_BYTES));
@@ -146,6 +172,23 @@ final class Manifest {
         activityName = System.getProperty(ACTIVITY_PROPERTY, className(activity.android("name"), null));
         activityMetadata = metadata(activity);
         providers = providers(application);
+        for (Element child : application.children) addComponent(child);
+        for (Element child : root.children)
+            if (child.tag.startsWith("uses-permission") && child.android("name") != null) permissions.add(text(child.android("name")));
+    }
+
+    /** The app can start without these, so what is wrong with them only matters to who asks. */
+    private void addComponent(Element element) {
+        if (!element.tag.equals("activity") && !element.tag.equals("service") && !element.tag.equals("receiver")) return;
+        try {
+            String name = className(element.android("name"), null);
+            String process = element.android("process") == null ? packageName : text(element.android("process"));
+            boolean shown = element.children.stream().anyMatch(child -> child.tag.equals("intent-filter"));
+            components.put(name, new Component(element.tag, name, process.startsWith(":") ? packageName + process : process,
+                    flag(element.android("enabled"), true), flag(element.android("exported"), shown), metadata(element)));
+        } catch (IllegalArgumentException unreadable) {
+            System.err.println("DDB cannot read a component of the app: " + unreadable.getMessage());
+        }
     }
 
     /** The APKs next to this one are checked elsewhere, but none may be code that the app cannot do without. */
@@ -257,6 +300,7 @@ final class Manifest {
         else if (value instanceof Integer) all.putInt(key, (Integer) value);
         else if (value instanceof Boolean) all.putBoolean(key, (Boolean) value);
         else if (value instanceof Float) all.putFloat(key, (Float) value);
+        else if (value instanceof Resources.PackedFile) all.putString(key, value.toString());
         else if (value instanceof String) {
             if (!(STARTUP.equals(value) && UNSUPPORTED_STARTUP.contains(key))) all.putString(key, (String) value);
         } else throw refuse("metadata " + key + " has an unknown value");

@@ -82,19 +82,13 @@ public class WebView extends AbsoluteLayout {
 
     private static final class Request implements WebResourceRequest {
         private final Uri url;
-        Request(String text) { url = new RequestUri(text); }
+        Request(String text) { url = Uri.parse(text); }
         public Uri getUrl() { return url; }
         public boolean isForMainFrame() { return true; }
         public boolean isRedirect() { return false; }
         public boolean hasGesture() { return false; }
         public String getMethod() { return "GET"; }
         public Map<String, String> getRequestHeaders() { return Collections.emptyMap(); }
-    }
-
-    private static final class RequestUri extends Uri {
-        private final String text;
-        RequestUri(String text) { this.text = text; }
-        @Override public String toString() { return text; }
     }
 
     private static final class Failure extends WebResourceError {

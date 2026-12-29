@@ -3,6 +3,7 @@ package android.app;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.os.Bundle;
+import android.os.Process;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -38,6 +39,9 @@ public class Application extends ContextWrapper {
 
     public Application() { super(null); }
     public void onCreate() { }
+
+    /** There is only one process, which has the name of the app. */
+    public static String getProcessName() { return Process.myProcessName(); }
 
     public void registerActivityLifecycleCallbacks(ActivityLifecycleCallbacks callback) {
         callbacks.add(Objects.requireNonNull(callback, "callback"));

@@ -1,5 +1,7 @@
 package android.os;
 
+import java.util.function.BooleanSupplier;
+
 /** One prepared local Looper per Java thread; main binding is process-once. */
 public final class Looper {
     private static final ThreadLocal<Looper> LOCAL = new ThreadLocal<>();
@@ -65,19 +67,26 @@ public final class Looper {
             throw new IllegalStateException("Looper may only start once on its owner");
         looper.loopStarted = true;
         try {
-            for (;;) {
-                Message message = looper.queue.next();
-                if (message == null) return;
-                try {
-                    message.getTarget().dispatchMessage(message);
-                } finally {
-                    message.release();
-                }
-            }
+            looper.work(() -> false);
         } finally {
             // Uncaught app callback exceptions propagate unchanged. The queue
             // becomes dead and never silently accepts work after a failed loop.
             looper.queue.terminate();
+        }
+    }
+
+    /** For something that runs in the loop and lasts until its end. */
+    public static void ddbLoopOn() { requirePrepared().work(() -> false); }
+    /** Or until this is so. */
+    public static void ddbLoopUntil(BooleanSupplier done) { requirePrepared().work(done); }
+
+    private void work(BooleanSupplier done) {
+        for (Message message; !done.getAsBoolean() && (message = queue.next()) != null;) {
+            try {
+                message.getTarget().dispatchMessage(message);
+            } finally {
+                message.release();
+            }
         }
     }
 

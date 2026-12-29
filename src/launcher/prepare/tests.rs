@@ -4,9 +4,10 @@ use common::{class, dex, Random, NATIVE, STATIC};
 #[test]
 fn relinks_only_system_loads() {
     let before = class("java/lang/System");
-    let after = relink(&before).unwrap().unwrap();
-    assert_eq!(after[8..10], [0, 11]);
-    assert!(after.ends_with(b"\x01\0\x16ddb/runtime/NativeLoad\x07\0\x09BODY"));
+    let (after, loads) = relink(&before).unwrap().unwrap();
+    assert!(loads);
+    assert_eq!(after[8..10], [0, 13]);
+    assert!(after.ends_with(b"\x01\0\x16ddb/runtime/NativeLoad\x07\0\x09\x01\0\x18ddb/runtime/SharedMemory\x07\0\x0bBODY"));
     assert!(after.windows(5).any(|w| w == [10, 0, 10, 0, 7]));
     assert!(relink(&class("com/example/Other")).unwrap().is_none());
     assert!(relink(&class("java/lang/Runtime")).is_err());

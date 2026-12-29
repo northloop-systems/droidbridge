@@ -105,18 +105,15 @@ final class SmallClassesTest {
     }
     static void providersAreTheAppsOwn() {
         Context context = TestApp.context();
-        ProviderInfo disabled = info(), exported = info(), granting = info(), other = info();
+        ProviderInfo disabled = info(), other = info();
         disabled.enabled = false;
-        exported.exported = true;
-        granting.grantUriPermissions = true;
         other.packageName = "other";
-        for (ProviderInfo wrong : new ProviderInfo[] {null, disabled, exported, granting, other})
+        for (ProviderInfo wrong : new ProviderInfo[] {null, disabled, other})
             Check.fails(IllegalStateException.class, "not one of this app's own", () -> new Provider().attachInfo(context, wrong));
         Provider provider = new Provider();
         Check.fails(IllegalStateException.class, "not one of this app's own", () -> provider.attachInfo(null, info()));
-        Check.that(!provider.ddbCreated(), "it did not start");
         provider.attachInfo(context, info());
-        Check.that(provider.ddbCreated() && provider.getContext() == context, "it started");
+        Check.that(provider.getContext() == context, "it started");
         Check.fails(IllegalStateException.class, "attached before", () -> provider.attachInfo(context, info()));
     }
 

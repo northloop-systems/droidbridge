@@ -1,6 +1,7 @@
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import jdk.internal.org.objectweb.asm.Opcodes;
 import jdk.internal.org.objectweb.asm.Type;
@@ -15,6 +16,8 @@ import jdk.internal.org.objectweb.asm.tree.MethodNode;
  */
 final class Completer {
     private static final int VISIBLE = Opcodes.ACC_PUBLIC | Opcodes.ACC_PROTECTED | Opcodes.ACC_PRIVATE;
+
+    private static final Pattern DRAWING = Pattern.compile("android/opengl/(GLES[123].*\\.gl|EGL(1[45]|Ext)\\.egl)[A-Z].*");
 
     private final Map<String, ClassNode> own;
     private final Map<String, ApiClass> listed;
@@ -141,8 +144,14 @@ final class Completer {
                 MethodNode promise = new MethodNode(wanted.access(), name, type, null, null);
                 node.methods.add(promise);
             } else if ((wanted.access() & Opcodes.ACC_STATIC) != 0 || !shapes.isDone(above(), name + type)) {
-                node.methods.add(Stubs.method(node, isInterface, wanted.access() & (VISIBLE | Opcodes.ACC_STATIC), name, type));
+                int access = wanted.access() & (VISIBLE | Opcodes.ACC_STATIC);
+                node.methods.add(isDrawing(wanted) ? Stubs.drawing(access, name, type) : Stubs.method(node, isInterface, access, name, type));
             }
+        }
+
+        /** Functions of OpenGL and EGL are the same in Java and in C, but for how they take things. */
+        private boolean isDrawing(ApiClass.Member method) {
+            return DRAWING.matcher(api.name() + "." + method.name()).matches() && (method.access() & Opcodes.ACC_STATIC) != 0 && !method.type().contains("[Ljava/lang/String;");
         }
 
         /** A class that is not abstract has every method that its interfaces ask for. */

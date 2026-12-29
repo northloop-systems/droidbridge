@@ -69,5 +69,7 @@
     ddb_surface_persistent_end;
     ddb_surface_persistent_finish;
     ddb_window_resize;
+    ddb_window_open_to_all;
+    ddb_assets_open_to_all;
   local: *;
 };

@@ -1,11 +1,16 @@
 package android.app;
 
+import android.content.ComponentCallbacks2;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.Looper;
+import android.util.AttributeSet;
 import android.view.ContextThemeWrapper;
+import android.view.KeyEvent;
+import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -13,7 +18,9 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+import android.os.Handler;
 import ddb.runtime.MainThread;
+import ddb.runtime.Screens;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -22,8 +29,17 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 /** The app's only screen. It is created once, stays in front, and ends with the app. */
-public class Activity extends ContextThemeWrapper {
-    private static final int SCREEN_ORIENTATION_USER_LANDSCAPE = 11;
+public class Activity extends ContextThemeWrapper implements Window.Callback, ComponentCallbacks2, LayoutInflater.Factory2 {
+    public static final int RESULT_CANCELED = 0;
+    public static final int RESULT_OK = -1;
+    private static final int SCREEN_ORIENTATION_UNSPECIFIED = -1;
+    private static final int TASK = 1;
+
+    /** How far its life is. */
+    public static final int DDB_NONE = 0;
+    public static final int DDB_CREATED = 1;
+    public static final int DDB_STARTED = 2;
+    public static final int DDB_SHOWN = 3;
 
     private final List<Application.ActivityLifecycleCallbacks> listeners = new CopyOnWriteArrayList<>();
     private final OnBackInvokedDispatcher back = new BackCallbacks();
@@ -31,8 +47,14 @@ public class Activity extends ContextThemeWrapper {
     private Intent intent;
     private Window window;
     private FragmentManager fragments;
-    private boolean launched;
-    private boolean running;
+    private int requestedOrientation = SCREEN_ORIENTATION_UNSPECIFIED;
+    private int state = DDB_NONE;
+    private boolean finishing;
+    private boolean wasStopped;
+    private Activity caller;
+    private int request = -1;
+    private int result = RESULT_CANCELED;
+    private Intent resultData;
 
     /** Kept for the app. DroidBridge never goes back. */
     private static final class BackCallbacks implements OnBackInvokedDispatcher {
@@ -58,14 +80,34 @@ public class Activity extends ContextThemeWrapper {
     @Override public Object getSystemService(String name) {
         return WINDOW_SERVICE.equals(name) ? getWindowManager() : super.getSystemService(name);
     }
-    public final boolean requestWindowFeature(int feature) { return feature == Window.FEATURE_NO_TITLE; }
+    public final boolean requestWindowFeature(int feature) { return window.requestFeature(feature); }
     public void setContentView(View view) { window.setContentView(view); }
+    public void setContentView(View view, ViewGroup.LayoutParams params) { window.setContentView(view, params); }
+    public <T extends View> T findViewById(int id) { return window.findViewById(id); }
+    public View getCurrentFocus() { return window.getCurrentFocus(); }
+    public LayoutInflater getLayoutInflater() { return window.getLayoutInflater(); }
+    public void setTitle(CharSequence value) { window.setTitle(value); }
+    public final CharSequence getTitle() { return window.ddbTitle(); }
+
+    public ComponentName getComponentName() { return intent.getComponent(); }
+    public String getLocalClassName() { return getComponentName().getClassName(); }
+    public int getTaskId() { return TASK; }
+    public boolean isTaskRoot() { return caller == null; }
+    public ComponentName getCallingActivity() { return caller == null || request < 0 ? null : caller.getComponentName(); }
+    public String getCallingPackage() { return getCallingActivity() == null ? null : getPackageName(); }
+    public final Activity getParent() { return null; }
+    public final boolean isChild() { return false; }
+    public boolean isChangingConfigurations() { return false; }
+    public int getChangingConfigurations() { return 0; }
     public void addContentView(View view, ViewGroup.LayoutParams params) { window.addContentView(view, params); }
 
-    public int getRequestedOrientation() { return SCREEN_ORIENTATION_USER_LANDSCAPE; }
+    /** The window stays as it is, whatever the app wants. */
+    public void setRequestedOrientation(int value) { requestedOrientation = value; }
+    public int getRequestedOrientation() { return requestedOrientation; }
     public boolean isInMultiWindowMode() { return false; }
     public boolean isInPictureInPictureMode() { return false; }
-    public boolean isFinishing() { return !running; }
+    public boolean isFinishing() { return finishing; }
+    public boolean isDestroyed() { return finishing && state == DDB_NONE; }
     public void reportFullyDrawn() { }
 
     protected void onCreate(Bundle state) { lifecycle(callback -> callback.onActivityCreated(this, state)); }
@@ -80,12 +122,21 @@ public class Activity extends ContextThemeWrapper {
         if (state == null) throw new NullPointerException("state");
         lifecycle(callback -> callback.onActivitySaveInstanceState(this, state));
     }
-    public void onConfigurationChanged(Configuration configuration) { }
+    @Override public void onConfigurationChanged(Configuration configuration) { }
+    @Override public void onLowMemory() { }
+    @Override public void onTrimMemory(int level) { }
+    @Override public View onCreateView(String name, Context context, AttributeSet attributes) { return null; }
+    @Override public View onCreateView(View parent, String name, Context context, AttributeSet attributes) { return onCreateView(name, context, attributes); }
     public void onWindowFocusChanged(boolean focused) { }
     public boolean onTouchEvent(MotionEvent event) { return false; }
-    public final boolean dispatchTouchEvent(MotionEvent event) {
-        return event != null && running && onTouchEvent(event);
-    }
+    public void onContentChanged() { }
+    public void onAttachedToWindow() { }
+    public void onDetachedFromWindow() { }
+    public void onWindowAttributesChanged(WindowManager.LayoutParams attributes) { }
+    protected void onPostCreate(Bundle state) { }
+    protected void onRestart() { }
+    protected void onUserLeaveHint() { }
+    public void onUserInteraction() { }
 
     public final void ddbAttach(Context context, Application owner, Intent initial) {
         requireMainThread();
@@ -94,45 +145,136 @@ public class Activity extends ContextThemeWrapper {
         intent = initial;
         attachBaseContext(context);
         window = new Window(this);
+        window.setCallback(this);
         fragments = new FragmentManager(this);
         if (getBaseContext() != context) throw new IllegalStateException("Activity did not attach its context");
     }
 
-    /** The Activity's whole life, on the main thread. */
+    /** Now, if this is the main thread. */
+    public final void runOnUiThread(Runnable work) {
+        if (Looper.getMainLooper().isCurrentThread()) work.run();
+        else new Handler(Looper.getMainLooper()).post(work);
+    }
+
+    /** The Activity's whole life, on the main thread, and that of the others that it starts. */
     public final void ddbRun() {
         requireMainThread();
-        if (application == null || launched) throw new IllegalStateException("Activity cannot be launched");
-        launched = true;
-        performCreate();
-        performStart();
-        running = true;
+        if (application == null || state != DDB_NONE || finishing) throw new IllegalStateException("Activity cannot be launched");
+        if (MainThread.hasLoop()) {
+            Screens.run(this);
+            return;
+        }
+        try {
+            ddbTo(DDB_SHOWN);
+            MainThread.lend();
+        } finally {
+            finishing = true;
+            ddbTo(DDB_NONE);
+        }
+    }
+
+    /** Moves the Activity's life to this point, one step after the other. */
+    public final void ddbTo(int wanted) {
+        requireMainThread();
+        while (state < wanted && !finishing) {
+            state++;
+            switch (state) {
+                case DDB_CREATED: performCreate(); break;
+                case DDB_STARTED: performStart(); break;
+                default: show();
+            }
+        }
+        // One that ends while it starts is not asked again before it is taken away.
+        while (state > wanted) {
+            state--;
+            switch (state) {
+                case DDB_STARTED: hide(); break;
+                case DDB_CREATED: performStop(); break;
+                default: performDestroy();
+            }
+        }
+    }
+    private void show() {
         performResume();
         // The app's own handler expects one of Android's behind it, and tells nobody else.
         Thread.setDefaultUncaughtExceptionHandler(null);
-        try {
-            window.ddbShow();
-            onWindowFocusChanged(true);
-            MainThread.lend();
-        } finally {
-            running = false;
-            try {
-                performPause();
-                performStop();
-            } finally {
-                window.ddbHide();
-            }
-            performDestroy();
-        }
+        window.ddbShow();
+        onAttachedToWindow();
+        window.ddbFocus(true);
+        onWindowFocusChanged(true);
     }
+    private void hide() {
+        try {
+            if (window.isActive() && MainThread.hasLoop()) {
+                window.ddbFocus(false);
+                onWindowFocusChanged(false);
+            }
+            performPause();
+        } finally {
+            window.ddbHide();
+        }
+        onDetachedFromWindow();
+    }
+
+    public void startActivity(Intent wanted, Bundle options) { startActivityForResult(wanted, -1, options); }
+    @Override public void startActivity(Intent wanted) { startActivity(wanted, null); }
+    public void startActivityForResult(Intent wanted, int code) { startActivityForResult(wanted, code, null); }
+    public void startActivityForResult(Intent wanted, int code, Bundle options) { Screens.open(wanted, this, code); }
+    protected void onActivityResult(int code, int outcome, Intent data) { }
+    public final void setResult(int outcome) { setResult(outcome, null); }
+    public final void setResult(int outcome, Intent data) {
+        result = outcome;
+        resultData = data;
+    }
+    public final void ddbSetCaller(Activity activity, int code) {
+        caller = activity;
+        request = code;
+    }
+    public final void ddbTellCaller() {
+        if (caller != null && request >= 0 && !caller.finishing) caller.onActivityResult(request, result, resultData);
+    }
+    protected void onNewIntent(Intent value) { }
+    public final void ddbNewIntent(Intent value) { onNewIntent(value); }
+
+    public void finish() {
+        if (finishing) return;
+        finishing = true;
+        Screens.close(this);
+    }
+    public void finishAndRemoveTask() { finish(); }
+    public void finishAffinity() { finish(); }
+    /** Out of sight is not possible for a window. */
+    public boolean moveTaskToBack(boolean always) { return false; }
+    public void onBackPressed() { finish(); }
+
+    // Keys and touches go to the views first.
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        return event != null && isRunning() && (window.getDecorView().dispatchTouchEvent(event) || onTouchEvent(event));
+    }
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        return event != null && isRunning() && (window.getDecorView().dispatchGenericMotionEvent(event) || onGenericMotionEvent(event));
+    }
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event == null || !isRunning()) return false;
+        if (window.getDecorView().dispatchKeyEvent(event)) return true;
+        return event.getAction() == KeyEvent.ACTION_DOWN ? onKeyDown(event.getKeyCode(), event) : onKeyUp(event.getKeyCode(), event);
+    }
+    public boolean onGenericMotionEvent(MotionEvent event) { return false; }
+    public boolean onKeyDown(int code, KeyEvent event) { return false; }
+    public boolean onKeyUp(int code, KeyEvent event) { return false; }
+    private boolean isRunning() { return state == DDB_SHOWN; }
 
     private void performCreate() {
         lifecycle(callback -> callback.onActivityPreCreated(this, null));
         fragments.advance(FragmentManager.CREATED);
         onCreate(null);
+        if (!finishing) onPostCreate(null);
         fragments.advance(FragmentManager.ACTIVITY_CREATED);
         lifecycle(callback -> callback.onActivityPostCreated(this, null));
     }
     private void performStart() {
+        if (wasStopped) onRestart();
+        wasStopped = false;
         lifecycle(callback -> callback.onActivityPreStarted(this));
         onStart();
         fragments.advance(FragmentManager.STARTED);
@@ -152,6 +294,7 @@ public class Activity extends ContextThemeWrapper {
         lifecycle(callback -> callback.onActivityPostPaused(this));
     }
     private void performStop() {
+        wasStopped = true;
         lifecycle(callback -> callback.onActivityPreStopped(this));
         fragments.advance(FragmentManager.ACTIVITY_CREATED);
         onStop();

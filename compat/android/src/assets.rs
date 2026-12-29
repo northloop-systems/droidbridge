@@ -48,6 +48,13 @@ pub extern "C" fn ddb_installed_asset_session_start() -> i32 {
     assets.broker = unsafe { Broker::start() };
     if assets.broker.is_some() { 0 } else { -1 }
 }
+/// As above, for a runtime in which any thread may use the app's files at any time.
+#[no_mangle]
+pub extern "C" fn ddb_assets_open_to_all() -> i32 {
+    if ddb_installed_asset_session_start() != 0 { return -1; }
+    let everyone = Call { env: ptr::null_mut(), manager: ptr::null_mut(), thread: 0 };
+    if ASSETS.lock().call.insert(everyone).is_some() { 0 } else { -1 }
+}
 /// Before a call that gives the app this `AssetManager` of Java.
 #[no_mangle]
 pub extern "C" fn ddb_installed_asset_scope_begin(env: Handle, manager: Handle) -> i32 {
@@ -77,7 +84,8 @@ pub extern "C" fn AAssetManager_fromJava(env: Handle, manager: Handle) -> Handle
     let mut assets = ASSETS.lock();
     if assets.broker.is_none() { return ptr::null_mut(); }
     let mut calls = assets.call.iter_mut();
-    calls.find(|(_, call)| (call.env, call.manager, call.thread) == (env, manager, thread())).map_or(ptr::null_mut(), |(handle, _)| handle)
+    if manager.is_null() { return ptr::null_mut(); }
+    calls.find(|(_, call)| call.env.is_null() || (call.env, call.manager, call.thread) == (env, manager, thread())).map_or(ptr::null_mut(), |(handle, _)| handle)
 }
 
 /// A path within the app, if it is one.

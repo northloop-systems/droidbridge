@@ -40,6 +40,7 @@ under [their own licenses](THIRD_PARTY.md). None of this covers the apps you run
 | --- | --- |
 | `src` | the `droidbridge` program; `src/launcher` prepares and runs apps |
 | `runtime/bridge` | connects the Java side with the ARM64 side (JNI) |
+| `runtime/calls` | the next version of that, which passes every call on to the real Java. Not used yet, unless `DDB_CALLS` is set |
 | `runtime/android` | Android's Java classes, as far as they are implemented |
 | `runtime/graphics` | OpenGL ES and the window |
 | `runtime/packages` | signature checks and access to the APKs |

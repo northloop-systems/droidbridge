@@ -1,6 +1,7 @@
 package android.view;
 
 import android.content.res.Resources;
+import ddb.runtime.Gl;
 
 /** One picture of a SurfaceView, from its creation until the view leaves the window. */
 public final class Surface {
@@ -45,6 +46,13 @@ public final class Surface {
 
     public boolean isValid() { return geometry != 0; }
     public int getGenerationId() { return generation; }
+
+    /** The window of the app's ARM64 side for this. ANativeWindow_fromSurface has the right shape for a method. */
+    public long ddbWindow() {
+        Gl.prepareWindows();
+        return window();
+    }
+    private native long window();
 
     /** For the bridge, which gives the ARM64 side the window that belongs to it. */
     public long ddbGeometrySnapshot() { return geometry; }

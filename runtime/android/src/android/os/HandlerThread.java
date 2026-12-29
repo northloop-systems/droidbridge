@@ -13,10 +13,8 @@ public class HandlerThread extends Thread {
     public HandlerThread(String name) { this(name, 0); }
 
     public HandlerThread(String name, int priority) {
+        // Linux shares out the processors, as for the other threads (see Process).
         super(name);
-        // Android process nice values do not map reliably to Java priorities.
-        // Do not lie about a scheduling policy the managed runtime cannot set.
-        if (priority != 0) throw new UnsupportedOperationException("nondefault Android thread priority");
     }
 
     protected void onLooperPrepared() { }

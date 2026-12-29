@@ -56,7 +56,7 @@ final class ResourcesTest {
     }
 
     static void themesHaveNothing() {
-        TypedArray attributes = new Resources.Theme().obtainStyledAttributes(new int[] {1});
+        TypedArray attributes = new Resources("a", Map.of()).newTheme().obtainStyledAttributes(new int[] {1});
         Check.that(attributes.getBoolean(0, true) && !attributes.getBoolean(0, false), "always what the app wants without one");
         attributes.recycle();
     }

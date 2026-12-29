@@ -28,7 +28,7 @@ final class ViewTest {
         hasSize(full, 1280, 720);
         hasSize(small, 10, 20);
         Check.that(small.isAttachedToWindow() && small.getParent() == group && group.getParent() == window.getDecorView(), "all are in the window");
-        group.setLayoutParams(new ViewGroup.LayoutParams(100, 50));
+        group.setLayoutParams(new FrameLayout.LayoutParams(100, 50));
         hasSize(full, 100, 50);
         View late = new View(context);
         group.addView(late, FULL);
@@ -41,18 +41,13 @@ final class ViewTest {
         Check.fails(IllegalStateException.class, "already attached", window::ddbShow);
     }
 
-    static void layoutParamsAreCopies() {
+    static void keepsTheLayoutParamsItIsGiven() {
         View view = new View(TestApp.start());
         Check.equal(null, view.getLayoutParams());
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(1, 2, 3);
         view.setLayoutParams(params);
-        params.width = 99;
-        view.getLayoutParams().height = 99;
-        FrameLayout.LayoutParams found = (FrameLayout.LayoutParams) view.getLayoutParams();
-        Check.equal(List.of(1, 2, 3), List.of(found.width, found.height, found.gravity));
+        Check.that(view.getLayoutParams() == params && params.gravity == 3, "the same ones");
         Check.equal(FrameLayout.LayoutParams.UNSPECIFIED_GRAVITY, new FrameLayout.LayoutParams(1, 2).gravity);
-        for (int wrong : new int[] {-3, 2049})
-            Check.fails(IllegalArgumentException.class, "view size " + wrong, () -> view.setLayoutParams(new ViewGroup.LayoutParams(wrong, 1)));
         Check.fails(NullPointerException.class, "params", () -> view.setLayoutParams(null));
         Check.equal(1, view.getLayoutParams().width);
     }
@@ -65,8 +60,7 @@ final class ViewTest {
         group.addView(second);
         group.addView(inner);
         Check.fails(IllegalStateException.class, "already has a parent", () -> inner.addView(first));
-        Check.fails(IllegalArgumentException.class, "another context", () -> group.addView(new View(TestApp.context())));
-        Check.fails(IllegalArgumentException.class, "another context", () -> group.addView(null, FULL));
+        Check.fails(IllegalArgumentException.class, "null child view", () -> group.addView(null, FULL));
         Check.fails(NullPointerException.class, "params", () -> group.addView(new View(context), null));
         Check.fails(IllegalArgumentException.class, "inside itself", () -> inner.addView(group));
         Check.fails(IllegalArgumentException.class, "inside itself", () -> { FrameLayout alone = new FrameLayout(context); alone.addView(alone, FULL); });
@@ -127,8 +121,7 @@ final class ViewTest {
 
     static void onlyTheMainThreadChangesViews() {
         Context context = TestApp.context();
-        View view = new View(context);
-        Check.fails(IllegalStateException.class, "main thread", () -> view.setLayoutParams(FULL));
+        new View(context).setLayoutParams(FULL);
         Check.fails(IllegalStateException.class, "main thread", () -> new Window(context).ddbShow());
     }
 
@@ -141,7 +134,7 @@ final class ViewTest {
         window.setContentView(first);
         window.addContentView(over, FULL);
         Check.equal(2, decor.getChildCount());
-        Check.fails(IllegalArgumentException.class, "another context", () -> window.setContentView(null));
+        Check.fails(IllegalArgumentException.class, "null child view", () -> window.setContentView(null));
         Check.equal(2, decor.getChildCount());
         window.setContentView(second);
         Check.that(decor.getChildCount() == 1 && first.getParent() == null && over.getParent() == null, "only the new one is there");
@@ -181,11 +174,8 @@ final class ViewTest {
             Check.fails(IllegalArgumentException.class, "invalid key event", () -> new KeyEvent(wrong[0], wrong[1]));
     }
 
-    static void thereIsNoXmlAndNoSensor() {
+    static void thereIsNoSensor() {
         Context context = TestApp.start();
-        LayoutInflater inflater = LayoutInflater.from(context);
-        Check.equal(context, inflater.getContext());
-        Check.fails(UnsupportedOperationException.class, "XML", () -> inflater.inflate(1, null));
         OrientationEventListener listener = new OrientationEventListener(context) {
             @Override public void onOrientationChanged(int orientation) { throw new AssertionError(); }
         };

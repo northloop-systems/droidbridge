@@ -55,7 +55,12 @@ final class AppStorage implements AutoCloseable {
 
     AppStorage(String packageName) {
         this.packageName = plainName(packageName);
-        root = Paths.get(System.getProperty(ROOT_PROPERTY, System.getProperty("user.home") + "/.droidbridge")).toAbsolutePath().normalize();
+        root = root();
+    }
+
+    /** The folder that has one for each app. */
+    static Path root() {
+        return Paths.get(System.getProperty(ROOT_PROPERTY, System.getProperty("user.home") + "/.droidbridge")).toAbsolutePath().normalize();
     }
 
     private static FileAttribute<Set<PosixFilePermission>> only(String permissions) {

@@ -163,7 +163,9 @@ fn main() {
     let tool = |path: &str| { let mut c = Command::new("bash"); c.arg(repo.join(path)); c };
     run(tool("runtime/bridge/build.sh").args([&rustc, &lld, &bionic, &work.join("native")]));
     for name in ["supervisor", "libddb_live_jni.so", "bionic_jni_harness"] { copy(work.join("native").join(name), p.join("runtime").join(name)); }
-    run(Command::new("strip").args([p.join("runtime/supervisor"), p.join("runtime/libddb_live_jni.so")]));
+    run(tool("runtime/calls/build.sh").args([&rustc, &lld, &bionic, &work.join("calls")]));
+    for name in ["libddb_calls.so", "calls_guest"] { copy(work.join("calls").join(name), p.join("runtime").join(name)); }
+    run(Command::new("strip").args(["supervisor", "libddb_live_jni.so", "libddb_calls.so"].map(|name| p.join("runtime").join(name))));
     run(tool("compat/build.sh").args([&rustc, &lld, &qemu, &bionic, &p.join("ndk")]));
     run(Command::new("cp").arg("-r").arg(&bionic).arg(p.join("bionic")));
 
