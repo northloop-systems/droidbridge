@@ -1,9 +1,7 @@
 package ddb.runtime;
 
-import android.app.Activity;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
-import java.util.HashSet;
 import java.util.Set;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,53 +13,10 @@ import java.io.IOException;
 import java.util.regex.Pattern;
 import java.util.regex.Matcher;
 
-/** Reflects bounded native declarations on the admitted Activity. */
+/** Binds the native methods that the app declares. */
 final class NativeBootstrap {
-    // Each field identifies a validated declaration or is empty. Caller's
-    // actual receiver supplies the class and loader, never a guest pointer.
-    private static native boolean bind(Activity receiver, String className, String declarations);
-
-    private static native boolean bindInstalledClass(Class<?> admitted, String className, String declarations);
     private static native boolean bindGeneral(Class<?>[] owners, String declarationPlan);
     private static native boolean completeInstalled();
-
-    // Called only by the trusted host JNI bridge with the actual admitted
-    // native owner Class. Never resolve inheritance, platform classes,
-    // constructors, static methods, native recursion, or dynamic descriptors.
-    private static boolean ddbIsDeclaredCallback(Class<?> owner, String name, String descriptor) {
-        if (owner == null || name == null || descriptor == null
-                || !name.matches("[A-Za-z_$][A-Za-z0-9_$]{0,47}")) return false;
-        final Class<?> result;
-        final Class<?>[] args;
-        switch (descriptor) {
-            case "()V": result = void.class; args = new Class<?>[0]; break;
-            case "()I": result = int.class; args = new Class<?>[0]; break;
-            case "(I)V": result = void.class; args = new Class<?>[] {int.class}; break;
-            case "(I)I": result = int.class; args = new Class<?>[] {int.class}; break;
-            default: return false;
-        }
-        try {
-            Method method = owner.getDeclaredMethod(name, args);
-            int flags = method.getModifiers();
-            return method.getDeclaringClass() == owner && method.getReturnType() == result
-                    && Modifier.isPublic(flags) && !Modifier.isStatic(flags) && !Modifier.isNative(flags)
-                    && !Modifier.isAbstract(flags) && !method.isSynthetic() && !method.isBridge();
-        } catch (NoSuchMethodException | SecurityException denied) {
-            return false;
-        }
-    }
-
-    static void prepare(Activity receiver) { prepare(receiver, false); }
-
-    static void prepareInstalled(Activity receiver) { prepare(receiver, true); }
-
-    static void prepareInstalledClass(Class<?> admitted) {
-        if (!Activity.class.isAssignableFrom(admitted))
-            throw new IllegalArgumentException("admitted native owner must be Activity");
-        String declarations = declarations(admitted, true);
-        if (!bindInstalledClass(admitted, admitted.getName().replace('.', '/'), declarations))
-            throw new IllegalStateException("admitted native class registration failed");
-    }
 
     /** Verify exact signed DEX declaration inventory against actual classes,
      *  not a synthetic Activity owner or class names guessed by the worker. */
@@ -181,36 +136,6 @@ final class NativeBootstrap {
 
     static void finishInstalled() {
         if (!completeInstalled()) throw new IllegalStateException("installed native session did not finish");
-    }
-
-    private static void prepare(Activity receiver, boolean installed) {
-        Class<?> admitted = receiver.getClass();
-        if (!bind(receiver, admitted.getName().replace('.', '/'), declarations(admitted, installed)))
-            throw new IllegalStateException("admitted native registration failed");
-    }
-
-    private static String declarations(Class<?> admitted, boolean installed) {
-        String[] names = new String[4];
-        Set<String> unique = new HashSet<>();
-        for (Method method : admitted.getDeclaredMethods()) {
-            if (!Modifier.isNative(method.getModifiers())) continue;
-            Class<?>[] args = method.getParameterTypes();
-            Class<?> result = method.getReturnType();
-            int slot = -1;
-            if (result == int.class && args.length == 2 && args[0] == int.class && args[1] == String.class) slot = 0;
-            if (result == int.class && args.length == 0) slot = 1;
-            if (result == int.class && args.length == 1 && args[0] == int.class) slot = 2;
-            if (result == void.class && args.length == 0) slot = 3;
-            if (!Modifier.isStatic(method.getModifiers()) || slot < 0 || (installed && slot == 0) || names[slot] != null
-                    || !unique.add(method.getName())) {
-                throw new IllegalArgumentException("unsupported or ambiguous JNI declaration");
-            }
-            names[slot] = method.getName();
-        }
-        if (!installed && names[0] == null) throw new IllegalArgumentException("missing authored frame entry declaration");
-        if (installed && unique.isEmpty()) throw new IllegalArgumentException("missing installed native declaration");
-        for (int i = 0; i < names.length; i++) if (names[i] == null) names[i] = "-";
-        return String.join(",", names);
     }
 
     private NativeBootstrap() { }

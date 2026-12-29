@@ -46,10 +46,11 @@ under [their own licenses](THIRD_PARTY.md). None of this covers the apps you run
 | `compat` | Android's native libraries |
 | `tools` | building, releasing and testing |
 
-`tools/bootstrap/run.sh` fetches the pinned toolchain into `target/bootstrap` and
-runs an authored test app ([requirements](tools/bootstrap/)). After that,
+`tools/bootstrap/run.sh` fetches the pinned tools into `target/bootstrap`
+([requirements](tools/bootstrap/)). After that,
 `tools/runtime-release` builds the archive; its `src/main.rs` names what it needs.
 
-    cargo test --locked
+    cargo test --workspace --locked
+    runtime/test-java.sh
 
 No app, game file or account data belongs in this repository.

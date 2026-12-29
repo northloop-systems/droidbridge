@@ -251,13 +251,12 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
         java.args(["-Xverify:all", "-Dddb.dataRoot=/out/data"]).arg(format!("-Dddb.display={}x{}", options.size.0, options.size.1));
         if let Some(activity) = &options.activity { java.arg(format!("-Dddb.activity={activity}")); }
         if !options.skip.is_empty() { java.arg(format!("-Dddb.skipLibraries={}", options.skip.join(","))); }
-        java.args(["-Dddb.live=true", "-cp", "/input/compat.jar", "ddb.runtime.InstalledLauncher", &app.package, "--installed-general-surface", &app.entry]);
+        java.args(["-Dddb.live=true", "-cp", "/input/compat.jar", "ddb.runtime.InstalledLauncher", &app.package, &app.entry]);
         let guest = guest(runtime, folder, &live, &save, servers.as_deref());
         let mut bridge = tied(runtime.join("runtime/supervisor"));
-        bridge.args(["--asset-pipes", "--installed-general-combined-persistent"]).arg(java.get_program()).args(java.get_args())
+        bridge.arg(java.get_program()).args(java.get_args())
             .arg("--").arg(guest.get_program()).args(guest.get_args())
-            .arg("--installed-graphics").arg(host).arg(runtime.join("ndk/host-egl")).arg(dir.join("frame"))
-            .arg("--installed-audio").arg(dir.join("sound.wav"))
+            .arg("--").arg(host).arg(runtime.join("ndk/host-egl")).arg(dir.join("frame")).arg(dir.join("sound.wav"))
             .env("DDB_LIVE", &live).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log("app.log")?);
         channels(&mut bridge, [java_request, java_response, native_request, native_response])?;
         let mut bridge = Group::start(bridge)?;

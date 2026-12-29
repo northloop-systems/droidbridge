@@ -6,11 +6,11 @@ const PLAN: &str = "2 4\norg/example/Game\ncom/unity3d/player/UnityPlayer\n0 S c
 
 #[test]
 fn a_bad_start_ends_the_game() {
-    for (lines, code) in [("99\n", 9), ("x\n", 9), ("11\n0 0\n", 20), ("11\n1 1\nNoSlash\n0 S check ()V\n", 20), ("4\n1 1\norg/example/Game\n0 I draw (Landroid/view/Surface;)I\n", 20)] {
+    for lines in ["x\n", "1\n", "0 0\n", "1 1\nNoSlash\n0 S check ()V\n", "2 1\norg/example/Game\norg/example/Unused\n0 S check ()V\n"] {
         let mut game = Setup::new().raw(lines);
-        assert_eq!(game.status().code(), Some(code), "{lines:?}: {}", game.errors());
+        assert_eq!(game.status().code(), Some(20), "{lines:?}: {}", game.errors());
     }
-    let mut game = Setup::new().raw(&format!("11\n{PLAN}"));
+    let mut game = Setup::new().raw(&format!("{PLAN}"));
     game.expect("GENERAL_READY");
     game.write("STOP\n");
     game.fails(24, "");
@@ -19,15 +19,15 @@ fn a_bad_start_ends_the_game() {
 #[test]
 fn a_game_must_have_what_it_declared() {
     // The pretend game registers no such method.
-    Setup::new().raw("11\n1 1\norg/example/Game\n0 S other (Ljava/lang/String;)V\n").fails(0, "failure 223");
+    Setup::new().raw("1 1\norg/example/Game\n0 S other (Ljava/lang/String;)V\n").fails(0, "failure 223");
 }
 
 #[test]
 fn missing_libraries_are_noticed() {
-    for (name, code) in [("libandroid.so", 26), ("libOpenSLES.so", 28), ("libddb_admitted_module.so", 21)] {
+    for (name, code) in [("app", 29), ("libandroid.so", 26), ("libOpenSLES.so", 28), ("libddb_admitted_module.so", 21)] {
         let setup = Setup::new();
         fs::remove_file(setup.at("fixture").join(name)).unwrap();
-        setup.raw(&format!("11\n{PLAN}")).fails(code, "");
+        setup.raw(&format!("{PLAN}")).fails(code, "");
     }
 }
 

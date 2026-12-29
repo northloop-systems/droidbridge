@@ -15,3 +15,8 @@ jobs:
           rustup toolchain install 1.85.0 --profile minimal
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo +1.85.0 test --workspace --locked --no-fail-fast
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: runtime/test-java.sh

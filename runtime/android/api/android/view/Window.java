@@ -48,16 +48,6 @@ public final class Window {
         decor.attach(display.getWidth(), display.getHeight());
     }
 
-    public void ddbResize(int width, int height) {
-        checkMutation();
-        int max = android.content.res.Resources.DDB_MAX_DIMENSION;
-        if (width < 1 || height < 1 || width > max || height > max)
-            throw new IllegalArgumentException("display bounds");
-        decor.preflight(width, height);
-        decor.getContext().getResources().ddbResize(width, height);
-        if (decor.isAttachedToWindow()) decor.resize(width, height);
-    }
-
     public void ddbHide() {
         checkMutation();
         decor.detach();

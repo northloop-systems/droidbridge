@@ -1,4 +1,4 @@
-//! Typed, bounded audio demultiplexer for the same native session pipe as EGL/JNI.
+//! Receives the sound that the app plays through OpenSL ES.
 use std::io::{self, Read, Write};
 use ddb_opensles::{
     capture::AudioCapture,
@@ -7,14 +7,13 @@ use ddb_opensles::{
 
 pub(super) struct AudioStream {
     capture: AudioCapture,
-    reject_for_control: bool,
 }
 
 impl AudioStream {
-    pub(super) fn capture(reject_for_control: bool) -> io::Result<Self> {
+    pub(super) fn new() -> io::Result<Self> {
         let capture = AudioCapture::new(512 * MAX_PACKET_BYTES)
             .map_err(|_| io::Error::other("invalid private audio capture capacity"))?;
-        Ok(Self { capture, reject_for_control })
+        Ok(Self { capture })
     }
 
     fn receive(&mut self, input: &mut impl Read, replies: &mut impl Write) -> io::Result<()> {
@@ -28,7 +27,7 @@ impl AudioStream {
         let mut buffer = [0u8; MAX_PACKET_BYTES];
         let payload = &mut buffer[..header.payload_size as usize];
         input.read_exact(payload)?;
-        if self.reject_for_control || self.capture.accept_packet(header, payload).is_err() {
+        if self.capture.accept_packet(header, payload).is_err() {
             replies.write_all(&NACK.to_le_bytes())?;
             return Err(io::Error::new(io::ErrorKind::InvalidData, "native audio packet not accepted"));
         }
@@ -43,32 +42,12 @@ impl AudioStream {
     }
 }
 
-/// Read the first four bytes of the next non-audio record. Recognized audio
-/// frames are consumed in-band and ACKed only after being accepted by the same
-/// active session. Unknown non-audio records are left for the typed caller.
-pub(super) fn next_record(
-    input: &mut impl Read, replies: &mut impl Write, audio: Option<&mut AudioStream>, running: bool,
-) -> io::Result<[u8;4]> {
-    let mut audio = audio;
-    for _ in 0..=512 {
-        let mut word = [0; 4];
-        input.read_exact(&mut word)?;
-        if word != AUDIO_MAGIC.to_le_bytes() { return Ok(word); }
-        if !running || audio.is_none() {
-            replies.write_all(&NACK.to_le_bytes())?;
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "native audio is not available for this lifecycle phase"));
-        }
-        audio.as_deref_mut().expect("checked audio sink").receive(input, replies)?;
-    }
-    Err(io::Error::new(io::ErrorKind::InvalidData, "too many audio packets before a session record"))
-}
-
 /// Dedicated installed audio pipe: no JNI or graphics record can be consumed
 /// accidentally. Runs concurrently with managed execution; only the final
 /// complete stream with explicit END and EOF is eligible for publication.
 pub(super) fn capture_installed(mut input: impl Read, mut replies: impl Write) -> io::Result<AudioStream> {
     use ddb_opensles::wire::{AUDIO_START, AUDIO_END};
-    let mut capture = AudioStream::capture(false)?;
+    let mut capture = AudioStream::new()?;
     let mut word = [0; 4];
     input.read_exact(&mut word)?;
     if word != AUDIO_START.to_le_bytes() {

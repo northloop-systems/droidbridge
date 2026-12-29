@@ -1,7 +1,7 @@
 //! Local tokens are unique per call. Only numeric slot IDs reach the host.
-use super::{emit, equals, g, owner_state, read_name, Env, Handle, State, MAX_CALLS};
+use super::{emit, g, owner_state, read_name, Env, Handle, State, MAX_CALLS};
 use super::super::complain;
-use core::{ffi::{c_char, c_void}, ptr};
+use core::{ffi::c_void, ptr};
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 const SLOTS: usize = g::REFLECTION_SLOTS;
@@ -98,20 +98,6 @@ pub(super) unsafe extern "system" fn element(env: *mut Env, array: Handle, index
     checked(state, ptr::null_mut(), |s| {
         if slot(s, array)? != 4 || index < 0 || index as i64 >= s.packet.args[2] { return None; }
         reference(s, b'E', 4, index as usize)
-    })
-}
-
-pub(super) unsafe extern "system" fn method_id(
-    env: *mut Env, class: Handle, name: *const c_char, descriptor: *const c_char,
-) -> Handle {
-    let Some(state) = owner_state(env) else { return ptr::null_mut(); };
-    checked(state, ptr::null_mut(), |s| {
-        let id = slot(s, class)?;
-        if !s.reflection.method_classes[id] { return None; }
-        let getter = g::METHOD_GETTERS.iter().position(|&(n, d)| equals(name, n) && equals(descriptor, d))
-            .or_else(|| { complain(b"DDB JNI reflection refused: unsupported Method getter\n"); None })?;
-        s.reflection.resolved[getter] = true;
-        Some(ptr::addr_of_mut!(s.reflection.methods[s.call][getter]).cast())
     })
 }
 

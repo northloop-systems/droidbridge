@@ -126,8 +126,6 @@ pub fn input_valid(signature: usize, value: i64) -> bool {
         _ => false,
     }
 }
-pub fn surface_signature(signature: usize) -> bool { matches!(signature, 22 | 36..=38) }
-pub fn asset_signature(signature: usize) -> bool { matches!(signature, 29 | 35) }
 pub fn surface_int_signature(signature: usize) -> bool { matches!(signature, 37 | 38) }
 
 pub fn result_valid(signature: usize, value: i64) -> bool {
@@ -274,43 +272,6 @@ impl SecondString {
                 && self.utf8 >= self.utf16 && self.utf8 <= self.utf16 * 3
                 && (!self.alias || first.kind == REF_STRING && first.utf16 == self.utf16 && first.utf8 == self.utf8),
             _ => false,
-        }
-    }
-}
-
-pub const MAX_CALLBACK_METHODS: usize = 8;
-pub const MAX_CALLBACK_CONTROLS: usize = 32;
-pub const MAX_CALLBACK_NAME: usize = 48;
-pub const CALLBACK_SIGNATURES: [&[u8]; 4] = [b"()V\0", b"()I\0", b"(I)V\0", b"(I)I\0"];
-
-pub fn primitive_signature(signature: usize) -> bool { signature < 16 || matches!(signature, 18..=20) }
-pub fn callback_value_valid(kind: usize, value: i64, result: bool) -> bool {
-    if kind >= CALLBACK_SIGNATURES.len() { return false; }
-    let has_int = if result { kind % 2 == 1 } else { kind >= 2 };
-    if has_int { i32::try_from(value).is_ok() } else { value == 0 }
-}
-
-pub enum CallbackRequest<'a> {
-    Lookup { slot: usize, kind: usize, name: &'a [u8] },
-    Invoke { slot: usize, kind: usize, value: i32 },
-}
-impl<'a> CallbackRequest<'a> {
-    pub fn parse(line: &'a [u8]) -> Option<Self> {
-        let mut fields = line.split(|&b| b == b' ');
-        let command = fields.next()?;
-        let slot = index(fields.next()?)?;
-        let kind = index(fields.next()?)?;
-        if slot >= MAX_CALLBACK_METHODS || kind >= CALLBACK_SIGNATURES.len() { return None; }
-        let argument = fields.next()?;
-        if fields.next().is_some() { return None; }
-        match command {
-            b"CALLBACK_LOOKUP" if argument.len() <= MAX_CALLBACK_NAME && super::valid_identifier(argument) =>
-                Some(Self::Lookup { slot, kind, name: argument }),
-            b"CALLBACK_INVOKE" => {
-                let value = integer(argument)?;
-                callback_value_valid(kind, value, false).then_some(Self::Invoke { slot, kind, value: value as i32 })
-            }
-            _ => None,
         }
     }
 }

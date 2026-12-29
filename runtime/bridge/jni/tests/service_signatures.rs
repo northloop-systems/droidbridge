@@ -54,11 +54,7 @@ fn four_scalar_arguments_are_width_and_descriptor_checked() {
 }
 
 #[test]
-fn exact_service_capabilities_and_result_types() {
-    for signature in 0..g::SIGNATURES.len() {
-        assert_eq!(g::surface_signature(signature), matches!(signature, 22 | 36..=38));
-        assert_eq!(g::asset_signature(signature), matches!(signature, 29 | 35));
-    }
+fn exact_service_result_types() {
     for signature in 35..=37 {
         assert!(g::result_valid(signature, 0));
         assert!(!g::result_valid(signature, 1));

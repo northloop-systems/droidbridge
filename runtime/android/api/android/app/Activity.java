@@ -86,12 +86,7 @@ public class Activity extends ContextThemeWrapper {
 
     public final String ddbBootOnce() {
         requireMainThread();
-        return drive(false);
-    }
-
-    public final String ddbDriveInteraction() {
-        requireMainThread();
-        return drive(true);
+        return drive();
     }
 
     public void onWindowFocusChanged(boolean focused) {}
@@ -102,7 +97,7 @@ public class Activity extends ContextThemeWrapper {
         fullyDrawnReported = true;
         System.err.println("Probe: Activity.reportFullyDrawn requested");
     }
-    private String drive(boolean interactive) {
+    private String drive() {
         launch();
         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
             System.err.println("Diagnostic thread " + thread.getName());
@@ -113,7 +108,6 @@ public class Activity extends ContextThemeWrapper {
             System.err.println("Probe: window shown");
             onWindowFocusChanged(true);
             android.os.Handler.probeSurface();
-            if (interactive) interact();
             return finishCanvas();
         } catch (RuntimeException | Error failure) {
             failure.printStackTrace(System.err);
@@ -131,24 +125,6 @@ public class Activity extends ContextThemeWrapper {
             }
             performDestroy();
         }
-    }
-
-    private void interact() {
-        if (!dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 8, 12))
-            || !dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 24, 9))
-            || !dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 24, 9))) {
-            throw new IllegalStateException("fixture touch did not reach the Activity");
-        }
-        running = false;
-        performPause();
-        if (dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 2, 2))) {
-            throw new IllegalStateException("paused touch escaped Activity gate");
-        }
-        System.err.println("DDB Activity refused input while paused");
-        running = true;
-        performResume();
-        window.ddbResize(40, 30);
-        onConfigurationChanged(getResources().getConfiguration());
     }
 
     private static void requireMainThread() {

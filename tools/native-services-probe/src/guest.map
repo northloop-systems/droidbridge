@@ -1,4 +1,0 @@
-{
-    global: ddb_guest_render;
-    local: *;
-};

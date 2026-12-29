@@ -4,7 +4,6 @@ pub mod install_metadata;
 mod seekable_deflate;
 pub mod nested_apk;
 pub mod packaged_assets;
-pub mod runtime_session;
 
 use std::{
     collections::{BTreeMap, BTreeSet},

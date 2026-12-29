@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Downloads the pinned tools that a release is built with into target/bootstrap/install.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
@@ -11,17 +12,14 @@ export JAVA_HOME=${DDB_JDK:-/usr/lib/jvm/java-21-openjdk-amd64}
 [[ $JAVA_HOME == /* ]] || die "DDB_JDK must be an absolute JDK directory"
 export PATH="$JAVA_HOME/bin:$PATH:/usr/sbin"
 unset JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
-for tool in curl flock tar xz dpkg-deb unzip gzip debugfs readelf python3 cc bwrap unshare prlimit sha256sum stat; do
+for tool in curl flock tar xz dpkg-deb unzip gzip debugfs unshare sha256sum stat; do
     command -v "$tool" >/dev/null || die "Missing host tool: $tool"
 done
-for tool in java javac jar keytool; do
+for tool in javac jar; do
     [[ -x $JAVA_HOME/bin/$tool ]] || die "Missing $JAVA_HOME/bin/$tool (set DDB_JDK to OpenJDK 21)"
 done
 [[ $("$JAVA_HOME/bin/javac" -version) == 'javac 21.'* ]] || die "Requires OpenJDK 21 (set DDB_JDK)"
-python3 -c 'import ctypes; ctypes.CDLL("libEGL.so.1"); ctypes.CDLL("libGLESv2.so.2")' ||
-    die "Requires EGL and GLES with Mesa software rendering"
-unshare -Urn -- bwrap --unshare-user --ro-bind / / true ||
-    die "Requires working user and network namespaces with bubblewrap"
+unshare -Urn -- true || die "Requires unprivileged user and network namespaces"
 
 source tools/bootstrap/cache-safety.sh
 prepare_bootstrap_cache "$root"
@@ -32,7 +30,7 @@ while read -r hash url; do
 done < tools/bootstrap/sha256.lock
 stage=$(mktemp -d "$cache/build.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-source tools/translation-probe/fixture-support.sh
+source tools/bionic/support.sh
 
 fetch() {
     local hash=$1 url=$2 file
@@ -76,7 +74,7 @@ done
 for archive in "$inputs"/*.zip; do
     unzip -q "$archive" -d "$prefix"
 done
-bash tools/bionic-probe/prepare-fixture-root.sh "$inputs/com.android.runtime-arm64.apex" \
+bash tools/bionic/prepare.sh "$inputs/com.android.runtime-arm64.apex" \
     "$inputs/crtbegin_dynamic.o" "$inputs/crtend_android.o" "$(command -v debugfs)" "$prefix/bionic"
 
 mkdir "$stage/source" "$stage/classes"
@@ -98,21 +96,4 @@ if [[ -e $cache/install || -L $cache/install ]]; then
     mv -T -- "$cache/install" "$stage/old"
 fi
 mv -T -- "$prefix" "$cache/install"
-prefix=$cache/install
-export PATH="$prefix/rust/bin:$PATH" RUSTC="$prefix/rust/bin/rustc"
-export CARGO_HOME="$cache/cargo" CARGO_TARGET_DIR="$cache/target"
-cargo build --locked --manifest-path runtime/managed-fixture/Cargo.toml
-cargo build --locked --bin ddb-nested-apk-reader
-export DDB_SIGNED_ASSET_READER="$CARGO_TARGET_DIR/debug/ddb-nested-apk-reader"
-lib=$prefix/usr/lib/x86_64-linux-gnu
-export LD_LIBRARY_PATH="$lib"
-python3 -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' "$lib/libLLVM.so.19.1" ||
-    die "Cannot load pinned LLVM 19. Check the shared libraries reported above."
-
-out=$cache/result-${stage##*.}
-bash tools/integrated-boot/run-fixture.sh "$CARGO_TARGET_DIR/debug/ddb-managed-fixture" \
-    "$prefix/android-15" "$prefix/android-35/android.jar" "$prefix/dex2jvm.jar" "$out" \
-    "$prefix/usr/bin/qemu-aarch64" "$prefix/usr/aarch64-linux-gnu" "$lib/libLLVM.so.19.1" \
-    "$prefix/rust/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld" "$RUSTC" \
-    "$prefix/bionic" --gles --interaction --audio || die "Signed fixture failed. Check the runner diagnostics above."
-echo "Verified signed fixture: $out"
+echo "Installed the tools in $cache/install"

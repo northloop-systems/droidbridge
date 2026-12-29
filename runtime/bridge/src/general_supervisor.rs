@@ -1,6 +1,6 @@
 //! Direct multi-class native session. The app controls its call order; no
 //! fixture class names, ticket sequence or fixed expected scalar result.
-use super::{asset_pipes::Endpoints, read, spawn, installed_graphics::render_surface};
+use super::{asset_pipes::Endpoints, command, read, Peer};
 use ddb_fixture_jni::general::{self as g, Plan, MAX_CALLS};
 use std::{ffi::OsString, fs, io::{self, BufRead, BufReader, Read, Write}, path::Path};
 
@@ -12,8 +12,8 @@ fn line_into(reader: &mut impl BufRead, buf: &mut [u8]) -> Option<usize> {
     Some(bytes.len())
 }
 
-fn send_plan(plan: &Plan, writer: &mut impl Write, surface_mode: bool, asset_mode: bool, audio_mode: bool, thread_mode: bool, persistent: bool, callback_mode: bool) -> io::Result<()> {
-    writeln!(writer, "{}\n{} {}", if callback_mode && persistent && audio_mode && asset_mode && surface_mode { 13 } else if callback_mode { 12 } else if persistent && audio_mode && asset_mode && surface_mode { 11 } else if persistent { 10 } else if thread_mode { 8 } else if audio_mode && asset_mode && surface_mode { 9 } else if audio_mode { 7 } else if asset_mode { 6 } else if surface_mode { 5 } else { 4 }, plan.class_count, plan.method_count)?;
+fn send_plan(plan: &Plan, writer: &mut impl Write) -> io::Result<()> {
+    writeln!(writer, "{} {}", plan.class_count, plan.method_count)?;
     for class in &plan.classes[..plan.class_count] {
         writer.write_all(class.bytes())?;
         writer.write_all(b"\n")?;
@@ -59,11 +59,6 @@ fn string_payload(reader: &mut impl BufRead, writer: &mut impl Write, utf16: usi
     Ok(())
 }
 
-struct WorkerProgress {
-    last: u32,
-    completed: u32,
-}
-
 fn reflection_result(
     gr: &mut impl BufRead, gw: &mut impl Write, jr: &mut impl BufRead, jw: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -86,94 +81,6 @@ fn reflection_result(
     Err("JNI reflection operation budget exceeded".into())
 }
 
-/// Only explicit primitive thread mode may interleave these bounded
-/// guest worker controls; all actual JVM attach/detach acknowledgements
-/// originate from the owner native frame's real HotSpot thread lease.
-fn scalar_result(
-    gr: &mut impl BufRead, gw: &mut impl Write, jr: &mut impl BufRead, jw: &mut impl Write,
-    mode: bool, callback_mode: bool, is_static: bool, signature: usize, progress: &mut WorkerProgress,
-) -> Result<i64, Box<dyn std::error::Error>> {
-    let mut worker = None;
-    let mut callbacks = [None; g::MAX_CALLBACK_METHODS];
-    let mut methods = 0;
-    let mut controls = 0;
-    for _ in 0..=128 {
-        let mut buf = [0u8; 160];
-        let len = line_into(gr, &mut buf).ok_or("invalid general JNI result line")?;
-        let line = &buf[..len];
-        if let Some(result) = line.strip_prefix(b"GENERAL_RESULT ") {
-            if worker.is_some() { return Err("JNI worker still attached before native result".into()); }
-            return g::integer(result).filter(|&v| g::result_valid(signature, v)).ok_or_else(|| "invalid general JNI result".into());
-        }
-        if line.starts_with(b"CALLBACK_") {
-            if !callback_mode || is_static || !g::primitive_signature(signature) || controls == g::MAX_CALLBACK_CONTROLS {
-                return Err("unexpected control outside admitted app JNI callback scope".into());
-            }
-            controls += 1;
-            let request = g::CallbackRequest::parse(line).ok_or("invalid app JNI callback request")?;
-            let (slot, kind, lookup) = match request {
-                g::CallbackRequest::Lookup { slot, kind, .. } if slot == methods => (slot, kind, true),
-                g::CallbackRequest::Invoke { slot, kind, .. } if callbacks[slot] == Some(kind) => (slot, kind, false),
-                _ => return Err("invalid app JNI callback method token".into()),
-            };
-            jw.write_all(line)?;
-            jw.write_all(b"\n")?;
-            jw.flush()?;
-            let len = line_into(jr, &mut buf).ok_or("missing actual JVM callback reply")?;
-            let mut fields = buf[..len].split(|&b| b == b' ');
-            let command = fields.next();
-            if fields.next().and_then(g::index) != Some(slot) { return Err("invalid actual JVM callback token".into()); }
-            if lookup {
-                if command != Some(b"CALLBACK_METHOD") || fields.next().is_some() {
-                    return Err("invalid actual JVM callback method acknowledgement".into());
-                }
-                callbacks[slot] = Some(kind);
-                methods += 1;
-            } else if command != Some(b"CALLBACK_VALUE") || !fields.next().and_then(g::integer)
-                .is_some_and(|value| g::callback_value_valid(kind, value, true)) || fields.next().is_some() {
-                return Err("invalid actual JVM callback result".into());
-            }
-            gw.write_all(&buf[..len])?;
-            gw.write_all(b"\n")?;
-            gw.flush()?;
-            continue;
-        }
-        if !mode || !(signature < 16 || matches!(signature, 18..=20)) {
-            return Err("unexpected worker control outside admitted JNI thread profile".into());
-        }
-        let mut parts = line.split(|&b| b == b' ');
-        let kind = parts.next().ok_or("invalid worker message")?;
-        let ticket = parts.next().and_then(g::index).and_then(|n| u32::try_from(n).ok())
-            .filter(|n| (1..=64).contains(n)).ok_or("invalid worker ticket")?;
-        if parts.next().is_some() { return Err("invalid worker control".into()); }
-        match kind {
-            b"THREAD_ATTACH" if worker.is_none() && ticket > progress.last => {
-                writeln!(jw, "JVM_THREAD_ATTACH {ticket}")?;
-                let len = line_into(jr, &mut buf).ok_or("missing actual HotSpot worker attachment")?;
-                let mut parts = buf[..len].split(|&b| b == b' ');
-                if parts.next() != Some(b"JVM_THREAD_ATTACHED") || parts.next().and_then(g::index) != Some(ticket as usize) {
-                    return Err("invalid HotSpot attachment reply".into());
-                }
-                let version = parts.next().and_then(g::integer).and_then(|v| i32::try_from(v).ok())
-                    .filter(|&v| v >= ddb_fixture_jni::VERSION).ok_or("invalid actual HotSpot worker JNI version")?;
-                if parts.next().is_some() { return Err("invalid HotSpot attachment reply".into()); }
-                worker = Some(ticket);
-                progress.last = ticket;
-                writeln!(gw, "THREAD_ATTACHED {ticket} {version}")?;
-            },
-            b"THREAD_DETACH" if worker == Some(ticket) => {
-                writeln!(jw, "JVM_THREAD_DETACH {ticket}")?;
-                read(jr, &format!("JVM_THREAD_DETACHED {ticket}\n"))?;
-                worker = None;
-                progress.completed += 1;
-                writeln!(gw, "THREAD_DETACHED {ticket}")?;
-            },
-            _ => return Err("unmatched JNI worker attachment/detachment".into()),
-        }
-    }
-    Err("JNI worker control budget exceeded".into())
-}
-
 // Declared before guest Peer so failure drops/terminates guest first. The
 // capture thread then observes its private pipe EOF and is reaped, never
 // publishing a partial stream.
@@ -184,82 +91,33 @@ impl Drop for AudioWorker {
     }
 }
 
-pub(super) struct SurfaceGraphics<'a> {
-    pub command: &'a [OsString],
-    pub output: &'a Path,
-    pub persistent: bool,
-}
-
+/// The rest of the app's life, until its window closes.
 pub(super) fn run(
-    java_args: &[OsString], guest_args: &[OsString], endpoints: (Option<Endpoints>, Option<Endpoints>),
-    graphics: Option<SurfaceGraphics<'_>>, native_asset_mode: bool, audio_output: Option<&Path>, thread_mode: bool, callback_mode: bool,
+    java: &[OsString], guest: &[OsString], (jvm_assets, native_assets): (Endpoints, Endpoints),
+    renderer: &[OsString; 2], frames: &Path, sound: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (jvm_assets, native_assets) = endpoints;
-    if jvm_assets.is_none() { return Err("multi-class installed launch requires admitted Java asset service".into()); }
-    let mut jvm = spawn(java_args, jvm_assets)?;
+    if frames.try_exists()? || sound.try_exists()? { return Err("the output already exists".into()); }
+    let mut java = command(java)?;
+    jvm_assets.install(&mut java);
+    let mut jvm = Peer::start(java)?;
     let mut jr = BufReader::new(jvm.0.stdout.take().ok_or("JVM output")?);
     let mut jw = jvm.0.stdin.take().ok_or("JVM input")?;
     read(&mut jr, "JVM_GENERAL\n")?;
     let plan = Plan::read(|buf| line_into(&mut jr, buf)).ok_or("invalid general JNI declaration plan")?;
-    if plan.methods[..plan.method_count].iter().any(|method| g::surface_signature(method.signature)) && graphics.is_none() {
-        return Err("managed Surface declaration requires explicit installed graphics mode".into());
-    }
-    if plan.methods[..plan.method_count].iter().any(|method| g::asset_signature(method.signature)) && !native_asset_mode {
-        return Err("AssetManager declaration requires explicit installed native asset mode".into());
-    }
-    if thread_mode && (graphics.is_some() || native_asset_mode || audio_output.is_some()
-        || plan.methods[..plan.method_count].iter().any(|method| !(method.signature < 16 || matches!(method.signature, 18..=20)))) {
-        return Err("JNI thread profile admits only bounded primitive callbacks".into());
-    }
-    if callback_mode && (thread_mode || (!(native_asset_mode && audio_output.is_some() && graphics.as_ref().is_some_and(|config| config.persistent))
-        && (graphics.is_some() || native_asset_mode || audio_output.is_some() || plan.methods[..plan.method_count].iter().any(|method| !g::primitive_signature(method.signature))))) {
-        return Err("JNI callback profile admits only bounded primitive app callbacks".into());
-    }
-    if let Some(config) = graphics.as_ref() {
-        if config.output.exists() || config.output.is_symlink() { return Err("installed graphics output already exists".into()); }
-    }
-    // Only the explicit native asset profile can inherit the authenticated
-    // native peer, after validating the actual reflected declaration plan.
-    // Combined mode assigns a separate pair to every service; JNI retains stdio.
-    if audio_output.is_some_and(|path| path.exists() || path.is_symlink()) {
-        return Err("installed audio output already exists".into());
-    }
-    let persistent = graphics.as_ref().is_some_and(|config| config.persistent);
-    let combined = native_asset_mode && graphics.is_some() && audio_output.is_some();
-    if persistent && (thread_mode || (!combined && (native_asset_mode || audio_output.is_some()))) {
-        return Err("persistent Surface requires standalone or complete combined graphics profile".into());
-    }
-    if native_asset_mode && (graphics.is_some() || audio_output.is_some()) && !combined { return Err("invalid partial combined profile".into()); }
-    let mut audio_worker = AudioWorker(None);
-    let mut audio_peer = None;
-    let mut graphics_peer = None;
-    let mut graphics_io = None;
-    if combined {
-        let (peer, request, reply) = super::asset_pipes::create_service()?;
-        audio_worker.0 = Some(std::thread::Builder::new().name("installed-audio".into()).spawn(
-            move || super::audio_transport::capture_installed(request, reply)
-        )?);
-        audio_peer = Some(peer);
-        let (peer, request, reply) = super::asset_pipes::create_service()?;
-        graphics_peer = Some(peer);
-        graphics_io = Some((BufReader::new(request), reply));
-    }
-    let guest_assets = if native_asset_mode {
-        Some(native_assets.ok_or("missing admitted native asset peer")?)
-    } else {
-        drop(native_assets);
-        if audio_output.is_some() {
-            let (peer, request, reply) = super::asset_pipes::create_service()?;
-            audio_worker.0 = Some(std::thread::Builder::new().name("installed-audio".into()).spawn(
-                move || super::audio_transport::capture_installed(request, reply)
-            )?);
-            Some(peer)
-        } else { None }
-    };
-    let mut guest = super::spawn_services(guest_args, guest_assets, audio_peer, graphics_peer)?;
+    let (audio, request, reply) = super::asset_pipes::create_service()?;
+    let mut audio_worker = AudioWorker(Some(std::thread::Builder::new().name("installed-audio".into()).spawn(
+        move || super::audio_transport::capture_installed(request, reply)
+    )?));
+    let (graphics, request, mut graphics_out) = super::asset_pipes::create_service()?;
+    let mut graphics_in = BufReader::new(request);
+    let mut guest = command(guest)?;
+    native_assets.install(&mut guest);
+    audio.install_at(&mut guest, 5, 6);
+    graphics.install_at(&mut guest, 7, 8);
+    let mut guest = Peer::start(guest)?;
     let mut gr = BufReader::new(guest.0.stdout.take().ok_or("guest output")?);
     let mut gw = guest.0.stdin.take().ok_or("guest input")?;
-    send_plan(&plan, &mut gw, graphics.is_some(), native_asset_mode, audio_output.is_some(), thread_mode, persistent, callback_mode)?;
+    send_plan(&plan, &mut gw)?;
     read(&mut gr, "GENERAL_READY\n").map_err(|_| io::Error::new(
         io::ErrorKind::InvalidData, "multi-class guest JNI_OnLoad registration not accepted",
     ))?;
@@ -272,7 +130,6 @@ pub(super) fn run(
     const MAX_PRESENTS: usize = 8;
     let mut presented: Vec<([u32; 3], Vec<u8>)> = Vec::new();
     let mut native_asset_calls = 0;
-    let mut worker_progress = WorkerProgress { last: 0, completed: 0 };
     // A live session lasts until its viewer window closes.
     let max_calls = if std::env::var_os("DDB_LIVE").is_some() { usize::MAX } else { MAX_CALLS };
     for count in 0..=max_calls {
@@ -281,29 +138,21 @@ pub(super) fn run(
         let line = &buf[..length];
         if line == b"JVM_DONE" {
             if count == 0 { return Err("no multi-class native call executed".into()); }
-            if thread_mode && worker_progress.completed == 0 { return Err("no actual JNI worker attach/detach completed".into()); }
-            if persistent && !persistent_graphics.is_retired() { return Err("persistent Surface retained at session termination".into()); }
-            if graphics.is_some() && presented.is_empty() { return Err("no native Surface frame completed".into()); }
-            if native_asset_mode && native_asset_calls == 0 { return Err("no admitted native asset scope completed".into()); }
+            if !persistent_graphics.is_retired() { return Err("persistent Surface retained at session termination".into()); }
+            if presented.is_empty() { return Err("no native Surface frame completed".into()); }
+            if native_asset_calls == 0 { return Err("no admitted native asset scope completed".into()); }
             gw.write_all(b"END\n")?;
-            if native_asset_mode {
-                read(&mut gr, "ASSET_END_ACK\n")?;
-                eprintln!("DDB installed native asset scopes: {native_asset_calls} calls, authenticated broker END acknowledged");
-            }
-            if audio_output.is_some() { read(&mut gr, "AUDIO_END_ACK\n")?; }
+            read(&mut gr, "ASSET_END_ACK\n")?;
+            eprintln!("DDB installed native asset scopes: {native_asset_calls} calls, authenticated broker END acknowledged");
+            read(&mut gr, "AUDIO_END_ACK\n")?;
             read(&mut gr, "GENERAL_END\n")?;
             drop(gw);
             let mut extra = [0u8; 1];
             if gr.read(&mut extra)? != 0 || !guest.0.wait()?.success() {
                 return Err("multi-class ARM64 process did not finish cleanly".into());
             }
-            if let Some((mut reader, _)) = graphics_io.take() {
-                if reader.read(&mut extra)? != 0 { return Err("unexpected graphics bytes outside authorized scope".into()); }
-            }
-            let captured_audio = match audio_worker.0.take() {
-                Some(worker) => Some(worker.join().map_err(|_| "installed audio worker panicked")??),
-                None => None,
-            };
+            if graphics_in.read(&mut extra)? != 0 { return Err("unexpected graphics bytes outside authorized scope".into()); }
+            let audio = audio_worker.0.take().ok_or("installed audio worker missing")?.join().map_err(|_| "installed audio worker panicked")??;
             jw.write_all(b"INSTALLED_ACK\n")?;
             drop(jw);
             let mut frame = Vec::new();
@@ -314,29 +163,23 @@ pub(super) fn run(
             // A successful renderer/post receipt alone is insufficient:
             // the guest scope must end, host rechecks Surface validity,
             // JNI result returns to app, and managed lifecycle ends cleanly.
-            if let Some(config) = graphics.as_ref() {
-                fs::create_dir(config.output)?;
-                let open = |name: &str| fs::OpenOptions::new().create_new(true).write(true).open(config.output.join(name));
-                let mut manifest = open("frames.txt")?;
-                for (i, ([generation, width, height], pixels)) in presented.iter().enumerate() {
-                    if pixels.len() != (*width * *height * 4) as usize {
-                        return Err("installed Surface frame byte count".into());
-                    }
-                    let index = i + 1;
-                    open(&format!("frame-{index}.rgba"))?.write_all(pixels)?;
-                    writeln!(manifest, "{index} {generation} {width} {height}")?;
+            fs::create_dir(frames)?;
+            let open = |name: &str| fs::File::create_new(frames.join(name));
+            let mut manifest = open("frames.txt")?;
+            for (i, ([generation, width, height], pixels)) in presented.iter().enumerate() {
+                if pixels.len() != (*width * *height * 4) as usize {
+                    return Err("installed Surface frame byte count".into());
                 }
-                let ([generation, width, height], pixels) = presented.last().ok_or("no native frame completed")?;
-                open("frame.rgba")?.write_all(pixels)?;
-                writeln!(open("surface.txt")?, "{generation} {width} {height}")?;
-                eprintln!("DDB {} actual installed native Surface frames retained after clean managed and ARM64 completion", presented.len());
+                let index = i + 1;
+                open(&format!("frame-{index}.rgba"))?.write_all(pixels)?;
+                writeln!(manifest, "{index} {generation} {width} {height}")?;
             }
-            if let (Some(path), Some(audio)) = (audio_output, captured_audio) {
-                let mut output = fs::OpenOptions::new().create_new(true).write(true).open(path)?;
-                audio.write_wav(&mut output)?;
-                eprintln!("DDB installed OpenSL audio: {} captured PCM frames, worker teardown and END acknowledged", audio.frames());
-            }
-            if thread_mode { eprintln!("DDB installed JNI worker leases: {} actual HotSpot attach/detach cycles", worker_progress.completed); }
+            let ([generation, width, height], pixels) = presented.last().ok_or("no native frame completed")?;
+            open("frame.rgba")?.write_all(pixels)?;
+            writeln!(open("surface.txt")?, "{generation} {width} {height}")?;
+            eprintln!("DDB {} actual installed native Surface frames retained after clean managed and ARM64 completion", presented.len());
+            audio.write_wav(&mut fs::File::create_new(sound)?)?;
+            eprintln!("DDB installed OpenSL audio: {} captured PCM frames, worker teardown and END acknowledged", audio.frames());
             eprintln!("DDB installed multi-class native session: {count} completed ARM64 calls; managed Canvas output");
             io::stdout().write_all(&frame)?;
             return Ok(());
@@ -407,27 +250,14 @@ pub(super) fn run(
             continue;
         }
         if packet.kind == g::REF_SURFACE {
-            let config = graphics.as_ref().ok_or("Surface call outside installed graphics profile")?;
-            if !persistent && presented.len() == MAX_PRESENTS { return Err("installed graphics frame budget exceeded".into()); }
             let geometry = packet.args.map(|value| value as u32);
-            let [generation, width, height] = geometry;
-            let frames = if persistent {
-                if let Some((reader, writer)) = graphics_io.as_mut() {
-                    persistent_graphics.call(reader, writer, config.command, geometry, MAX_PRESENTS - presented.len())?
-                } else {
-                    persistent_graphics.call(&mut gr, &mut gw, config.command, geometry, MAX_PRESENTS - presented.len())?
-                }
-            } else if let Some((reader, writer)) = graphics_io.as_mut() {
-                render_surface(reader, writer, config.command, generation, width, height, MAX_PRESENTS - presented.len())?
-            } else { render_surface(&mut gr, &mut gw, config.command, generation, width, height, MAX_PRESENTS - presented.len())? };
+            let frames = persistent_graphics.call(&mut graphics_in, &mut graphics_out, renderer, geometry, MAX_PRESENTS - presented.len())?;
             presented.extend(frames.into_iter().map(|pixels| (geometry, pixels)));
         }
-        let value = scalar_result(&mut gr, &mut gw, &mut jr, &mut jw,
-            thread_mode, callback_mode, method.is_static, method.signature, &mut worker_progress)?;
-        if packet.kind == g::REF_ASSET {
-            if !native_asset_mode { return Err("native AssetManager argument outside admitted asset profile".into()); }
-            native_asset_calls += 1;
-        }
+        let length = line_into(&mut gr, &mut buf).ok_or("invalid general JNI result line")?;
+        let value = buf[..length].strip_prefix(b"GENERAL_RESULT ").and_then(g::integer)
+            .filter(|&value| g::result_valid(method.signature, value)).ok_or("invalid general JNI result")?;
+        if packet.kind == g::REF_ASSET { native_asset_calls += 1; }
         writeln!(jw, "GENERAL_RETURN {value}")?;
     }
     unreachable!()

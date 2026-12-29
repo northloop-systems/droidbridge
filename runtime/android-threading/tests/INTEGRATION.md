@@ -60,8 +60,7 @@ through absent definitions or explicit exceptions. No fabricated Android service
 Run the owned tests from the repository:
 
 ```sh
-bash runtime/android-threading/tests/run-threading-contract.sh
-DDB_THREADING_REPEAT=20 bash runtime/android-threading/tests/run-threading-contract.sh
+bash runtime/test-java.sh
 ```
 
 These execute real Java-thread dispatch, not a fake Android process, user APK,

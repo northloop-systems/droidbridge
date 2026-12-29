@@ -1,7 +1,7 @@
 # Native installed ALooper
 
-Both installed NDK profiles expose the native ALooper entry points from the
-trusted `libandroid.so`. The guest's pthread thread-local state owns one
+Apps get the native ALooper functions from
+`libandroid.so`. The guest's pthread thread-local state owns one
 Looper; bounded registrations use actual Bionic/Linux poll and an eventfd
 for wakeups. Ready callback registrations execute on the polling thread;
 zero return unregisters the matching registration, not a replacement.
@@ -18,9 +18,3 @@ does not implement Android's unrelated Binder, message-queue or Java/NDK Looper
 identity integration. Poll uses level-triggered Linux semantics; it is not a
 claim of complete AOSP epoll behavioral equivalence. ALooper_pollAll is a
 legacy finite-time callback loop; prefer pollOnce for explicit wakes.
-
-The existing `runtime/android/tests/external-native/run.sh --ndk` authored
-signed test resolves the real libandroid registry, exercises fd/ident/data,
-callback removal, no-event timeout, explicit wake, a real second pthread
-waking the owner and stale thread Looper refusal, then produces the existing
-signed Activity frame. No third-party APK or fabricated Android result.

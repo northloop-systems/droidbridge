@@ -1,18 +1,15 @@
 //! Real HotSpot JNI binding of the admitted multi-class primitive plan.
-use super::{abi, Env, Handle, NativeMethod, LocalRef, BOOT_OWNER, INSTALLED_MODE, FINISHED, enter, jni_name, no_exception, read_line, request};
+use super::{abi, Env, Handle, NativeMethod, LocalRef, BOOT_OWNER, FINISHED, enter, jni_name, no_exception, read_line, request};
 use abi::general::{self as g, Plan, MAX_CLASSES, MAX_PLAN_BYTES};
 use std::{cell::RefCell, io::{self, Write}, ptr, sync::atomic::Ordering, thread};
 
 mod arrays;
 mod strings;
-mod threads;
-mod callbacks;
 mod reflection;
 enum Outcome { Scalar(i64), Reference(Handle) }
 
 struct Session {
     plan: Plan,
-    vm: *mut abi::Vm,
     classes: [Handle; MAX_CLASSES],
     registered: [bool; MAX_CLASSES],
 }
@@ -41,10 +38,9 @@ unsafe fn cleanup(env: *mut Env, session: &mut Session) -> Option<()> {
     (success && no_exception(table, env)).then_some(())
 }
 
-pub(super) unsafe fn release_if_present(env: *mut Env) -> Option<()> {
-    SESSION.with(|slot| {
-        if let Some(mut session) = slot.borrow_mut().take() { cleanup(env, &mut session) } else { Some(()) }
-    })
+/// Fails if no app library was ever bound.
+pub(super) unsafe fn release(env: *mut Env) -> Option<()> {
+    SESSION.with(|slot| cleanup(env, &mut slot.borrow_mut().take()?))
 }
 
 /// Copy actual JNI-managed representations into a bounded owned transport
@@ -289,7 +285,7 @@ unsafe fn invoke_any(env: *mut Env, receiver: Handle, id: usize, mut packet: g::
         if g::array_signature(method.signature).is_some() {
             return arrays::finish(env, method.signature, packet, reference, &mut reader);
         }
-        let response = threads::scalar_reply(session.vm, method.signature, (!method.is_static).then_some((env, class, receiver)), &mut reader, &mut writer)?;
+        let response = read_line(&mut reader).ok()?;
         let result = response.strip_prefix("GENERAL_RETURN ")?.parse::<i64>().ok()?;
         // A concurrent release/geometry change during the scoped native
         // call invalidates any staged frame, even if the guest completed.
@@ -529,8 +525,7 @@ unsafe fn bind(
     table.delete_global_ref?;
     table.unregister_natives?;
     let register = table.register_natives?;
-    let vm = threads::owner_vm(env)?;
-    let mut session = Session { plan, vm, classes: [ptr::null_mut(); MAX_CLASSES], registered: [false; MAX_CLASSES] };
+    let mut session = Session { plan, classes: [ptr::null_mut(); MAX_CLASSES], registered: [false; MAX_CLASSES] };
     let outcome = (|| {
         for owner in 0..session.plan.class_count {
             let local = get(env, owners, owner as i32);
@@ -579,7 +574,6 @@ unsafe fn bind(
         let _ = cleanup(env, &mut session);
         return None;
     }
-    INSTALLED_MODE.set(true).ok()?;
     SESSION.with(|slot| *slot.borrow_mut() = Some(session));
     Some(())
 }

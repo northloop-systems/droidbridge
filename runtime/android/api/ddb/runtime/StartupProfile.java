@@ -86,14 +86,10 @@ final class StartupProfile {
         }
     }
 
-    static StartupProfile read(Path manifest, Path resources) throws IOException {
-        return parse(report(manifest, MAX_MANIFEST_BYTES), report(resources, MAX_RESOURCES_BYTES));
-    }
-
     // InstalledLauncher runs only after the signed asset broker has verified
     // ABI, split types and version/signing identity for the complete set.
-    static StartupProfile readInstalled(Path manifest, Path resources) throws IOException {
-        return parse(report(manifest, MAX_MANIFEST_BYTES), report(resources, MAX_RESOURCES_BYTES), true);
+    static StartupProfile read(Path manifest, Path resources) throws IOException {
+        return parse(report(manifest, MAX_MANIFEST_BYTES), report(resources, MAX_RESOURCES_BYTES));
     }
 
     private static String report(Path path, int limit) throws IOException {
@@ -104,18 +100,13 @@ final class StartupProfile {
         }
     }
 
-    static StartupProfile parse(String manifest, String resourceReport) {
-        return parse(manifest, resourceReport, false);
-    }
-
-    private static StartupProfile parse(String manifest, String resourceReport, boolean installed) {
+    private static StartupProfile parse(String manifest, String resourceReport) {
         Node root = xmlTree(manifest);
         if (!"manifest".equals(root.tag) || root.attributes.containsKey("split")
                 || root.optional("sharedUserId") != null) {
             throw reject("expected a standalone base manifest without shared-user process");
         }
         if (root.children.stream().anyMatch(node -> "uses-split".equals(node.tag))
-                || (!installed && meaningfulString(root.optional("requiredSplitTypes")))
                 || meaningfulString(root.optional("splitTypes")))
             throw reject("standalone base cannot require external splits");
         String packageName = requiredQuoted(root.attributes.get("package"));
@@ -161,18 +152,6 @@ final class StartupProfile {
             if (!flag(child.optional("enabled"), true, values)) continue;
             if (providers.size() == MAX_PROVIDERS) throw reject("provider count budget");
             localProcess(child, packageName);
-            // No other app runs here, so what an installed app offers to others
-            // stays local. The authored fixtures keep the strict contract.
-            if (!installed && (flag(child.optional("exported"), targetSdk < 17, values)
-                    || flag(child.optional("multiprocess"), false, values)
-                    || flag(child.optional("singleUser"), false, values)
-                    || flag(child.optional("grantUriPermissions"), false, values)
-                    || child.optional("permission") != null || app.optional("permission") != null
-                    || child.optional("readPermission") != null || child.optional("writePermission") != null)) {
-                throw reject("exported, remote, permissioned or URI-granting provider");
-            }
-            for (Node entry : child.children) if (!installed && !"meta-data".equals(entry.tag))
-                throw reject("unsupported provider declaration");
             String name = component(packageName, child.optional("name"), null);
             if (!components.add(name)) throw reject("duplicate provider component");
             String authority = requiredQuoted(child.optional("authorities"));

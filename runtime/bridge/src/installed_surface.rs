@@ -39,11 +39,9 @@ struct Scope {
     width: i32,
     height: i32,
     window: usize,
-    posted: bool,
-    persistent: bool,
 }
 impl Scope {
-    const EMPTY: Self = Self { env: 0, surface: 0, generation: 0, width: 0, height: 0, window: 0, posted: false, persistent: false };
+    const EMPTY: Self = Self { env: 0, surface: 0, generation: 0, width: 0, height: 0, window: 0 };
 }
 
 struct Shared(UnsafeCell<Scope>);
@@ -57,41 +55,6 @@ fn scoped<T>(f: impl FnOnce(&mut Scope) -> T) -> T {
     while LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() { spin_loop(); }
     let _unlock = Unlock;
     f(unsafe { &mut *SCOPE.0.get() })
-}
-
-/// Trusted worker entry after the host has validated the exact live managed
-/// Surface reference. No host pointer crosses the transport.
-#[no_mangle]
-pub extern "C" fn ddb_surface_scope_begin(
-    env: Handle, surface: Handle, generation: u32, width: i32, height: i32,
-) -> i32 {
-    if env.is_null() || surface.is_null() || generation == 0
-        || !(1..=128).contains(&width) || !(1..=128).contains(&height) {
-        return -1;
-    }
-    scoped(|s| {
-        if s.window != 0 { return -1; }
-        let window = unsafe { ddb_window_create(width, height) };
-        if window.is_null() { return -1; }
-        *s = Scope { env: env.addr(), surface: surface.addr(), generation, width, height, window: window.addr(), posted: false, persistent: false };
-        0
-    })
-}
-
-/// Trusted worker exit. A live app or EGL reference (or locked buffer)
-/// prevents reuse and aborts the whole guest session. A scope with no
-/// completed EGL post is retired but returns -2: the trusted worker must
-/// exit before sending a scalar result, releasing the blocked renderer pipe.
-#[no_mangle]
-pub extern "C" fn ddb_surface_scope_end(env: Handle, surface: Handle) -> i32 {
-    scoped(|s| {
-        if s.persistent || s.window == 0 || env.addr() != s.env || surface.addr() != s.surface { return -1; }
-        let window = ptr::without_provenance_mut(s.window);
-        if unsafe { ddb_window_release_owner(window) } != 0 { return -1; }
-        let posted = s.posted;
-        *s = Scope::EMPTY;
-        if posted { 0 } else { -2 }
-    })
 }
 
 #[no_mangle]
@@ -167,13 +130,12 @@ pub unsafe extern "C" fn ddb_surface_egl_post(window: Handle, pixels: *mut u8, l
         }
         if ANativeWindow_unlockAndPost(window) != 0 { return -1; }
         if ddb_window_copy_posted(window, pixels, length) != length as i32 { return -1; }
-        s.posted = true;
         0
     })
 }
 
-/// The only persistent admission route: same live host-managed generation
-/// and geometry, actual guest owner thread, fresh call-local JNI reference.
+/// Called before the app gets a Surface: a new one, or the one that it still has.
+/// The reference is only valid during the call, the generation and size say which it is.
 #[no_mangle]
 pub extern "C" fn ddb_surface_persistent_begin(
     env: Handle, surface: Handle, generation: u32, width: i32, height: i32,
@@ -182,7 +144,7 @@ pub extern "C" fn ddb_surface_persistent_begin(
         || !(1..=2048).contains(&width) || !(1..=2048).contains(&height) { return -1; }
     scoped(|s| {
         if s.window != 0 {
-            if !s.persistent || s.env != 0 || s.generation != generation
+            if s.env != 0 || s.generation != generation
                 || s.width != width || s.height != height
                 || unsafe { ddb_window_resume(ptr::without_provenance_mut(s.window)) } != 0 {
                 return -1;
@@ -198,7 +160,7 @@ pub extern "C" fn ddb_surface_persistent_begin(
             return -1;
         }
         *s = Scope { env: env.addr(), surface: surface.addr(), generation, width, height,
-            window: window.addr(), posted: false, persistent: true };
+            window: window.addr() };
         0
     })
 }
@@ -209,7 +171,7 @@ pub extern "C" fn ddb_surface_persistent_begin(
 #[no_mangle]
 pub extern "C" fn ddb_surface_persistent_end(env: Handle, surface: Handle) -> i32 {
     scoped(|s| {
-        if !s.persistent || s.window == 0 || s.env == 0
+        if s.window == 0 || s.env == 0
             || s.env != env.addr() || s.surface != surface.addr() { return -1; }
         let window = ptr::without_provenance_mut(s.window);
         if unsafe { ddb_window_release_owner(window) } == 0 {

@@ -54,7 +54,7 @@ impl Setup {
     }
     /// A running game, whose frames have begun.
     pub fn start(self) -> Session {
-        let mut session = self.raw("11\n2 4\norg/example/Game\ncom/unity3d/player/UnityPlayer\n\
+        let mut session = self.raw("2 4\norg/example/Game\ncom/unity3d/player/UnityPlayer\n\
             0 S check (Ljava/lang/String;)V\n1 I nativeRender ()Z\n1 I initJni (Landroid/content/Context;)V\n1 I nativeRecreateGfxState (ILandroid/view/Surface;)V\n");
         session.expect("GENERAL_READY");
         session.write("START\n");

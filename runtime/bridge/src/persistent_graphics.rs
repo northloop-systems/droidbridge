@@ -1,6 +1,6 @@
 //! Explicit persistent installed Surface mode. A trusted boundary record
 //! ends each scoped JNI call without killing a genuinely live Mesa context.
-use super::{installed_graphics::{request, words}, graphics_transport::next_persistent_present, Peer};
+use super::{command, graphics_transport::{next, request, words}, Peer};
 use std::{ffi::OsString, io::{BufReader, Read, Write}, process::{ChildStdin, ChildStdout}};
 
 type Error = Box<dyn std::error::Error>;
@@ -21,9 +21,9 @@ impl PersistentGraphics {
     pub(super) fn is_retired(&self) -> bool { self.live.is_none() }
 
     pub(super) fn call(&mut self, guest: &mut impl Read, replies: &mut impl Write,
-        command: &[OsString], geometry: [u32; 3], remaining: usize) -> Result<Vec<Vec<u8>>, Error> {
+        renderer: &[OsString; 2], geometry: [u32; 3], remaining: usize) -> Result<Vec<Vec<u8>>, Error> {
         let [generation, width, height] = geometry;
-        if command.len() != 2 || generation == 0 || generation > i32::MAX as u32
+        if generation == 0 || generation > i32::MAX as u32
             || !(1..=2048).contains(&width) || !(1..=2048).contains(&height) {
             return Err("persistent Surface receipt out of bounds".into());
         }
@@ -41,9 +41,9 @@ impl PersistentGraphics {
                 return Ok(Vec::new());
             }
             let guest = &mut (&first[..]).chain(&mut *guest);
-            let mut args = command.to_vec();
-            args.extend(geometry.map(|n| n.to_string().into()));
-            let mut peer = super::spawn(&args, None)?;
+            let mut renderer = command(renderer)?;
+            renderer.args(geometry.map(|n| n.to_string()));
+            let mut peer = Peer::start(renderer)?;
             let mut writer = peer.0.stdin.take().ok_or("persistent renderer input")?;
             let mut reader = BufReader::new(peer.0.stdout.take().ok_or("persistent renderer output")?);
             for op in [1, 2, 3, 4, 5, 6] {
@@ -57,7 +57,7 @@ impl PersistentGraphics {
             let live = self.live.as_mut().ok_or("persistent renderer missing")?;
             let mut header = [0u8; 24];
             guest.read_exact(&mut header)?;
-            let header = next_persistent_present(header, live.presents != 0,
+            let header = next(header, 10, live.presents != 0,
                 guest, replies, &mut live.writer, &mut live.reader)?;
             let op = words(&header)[0];
             if op == 15 {

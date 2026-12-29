@@ -1,12 +1,6 @@
 #![no_std]
-#[cfg(installed_combined)]
 const OUT_FD: i32 = 7;
-#[cfg(installed_combined)]
 const IN_FD: i32 = 8;
-#[cfg(not(installed_combined))]
-const OUT_FD: i32 = 1;
-#[cfg(not(installed_combined))]
-const IN_FD: i32 = 0;
 mod wire;
 use core::{
     ptr,

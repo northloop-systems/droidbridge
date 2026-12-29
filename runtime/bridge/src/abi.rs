@@ -1,14 +1,10 @@
 #![no_std]
 
-//! Typed subset of the public C JNI ABI for the authored DroidBridge runner.
+//! The part of the public C JNI ABI that both sides of the bridge use.
 use core::ffi::{c_char, c_void};
 
 pub const VERSION: i32 = 0x0001_0006;
-pub const BRIDGE_SIG: &[u8] = b"(ILjava/lang/String;)I\0";
-pub const LENGTH_NAME: &[u8] = b"length\0";
-pub const LENGTH_SIG: &[u8] = b"()I\0";
 pub type Handle = *mut c_void;
-pub type BridgeFn = unsafe extern "system" fn(*mut Env, Handle, i32, Handle) -> i32;
 pub type OnLoadFn = unsafe extern "system" fn(*mut Vm, Handle) -> i32;
 type Find = unsafe extern "system" fn(*mut Env, *const c_char) -> Handle;
 type Method = unsafe extern "system" fn(*mut Env, Handle, *const c_char, *const c_char) -> Handle;
@@ -223,21 +219,6 @@ pub unsafe fn table<'a>(env: *mut Env) -> Option<&'a Native> {
     env.as_ref()?.slots.as_ref()
 }
 
-/// Same-process C ABI table passed to the admitted guest module. These are
-/// ARM64 function pointers; the host never sees or supplies these addresses.
-#[repr(C)]
-pub struct AssetCalls {
-    pub from_java: extern "C" fn(Handle, Handle) -> Handle,
-    pub open: unsafe extern "C" fn(Handle, *const c_char, i32) -> Handle,
-    pub read: unsafe extern "C" fn(Handle, Handle, usize) -> i32,
-    pub close: unsafe extern "C" fn(Handle),
-    pub open_dir: unsafe extern "C" fn(Handle, *const c_char) -> Handle,
-    pub next: unsafe extern "C" fn(Handle) -> *const c_char,
-    pub rewind: extern "C" fn(Handle),
-    pub close_dir: unsafe extern "C" fn(Handle),
-}
-pub type AssetProbeFn = unsafe extern "C" fn(*mut Env, Handle, *const AssetCalls) -> i32;
-
 pub fn valid_identifier(name: &[u8]) -> bool {
     !name.is_empty() && name.len() <= 64
         && (name[0].is_ascii_alphabetic() || matches!(name[0], b'_' | b'$'))
@@ -248,13 +229,5 @@ pub fn valid_class(name: &[u8]) -> bool {
     !name.is_empty() && name.len() <= 240 && name.contains(&b'/')
         && name.split(|&c| c == b'/').all(valid_identifier)
 }
-
-/// Fixed, audited signatures with distinct typed trampolines. A declaration
-/// table may contain at most one method for each signature (no overloads).
-pub const DESCRIPTORS: [&[u8]; 4] = [BRIDGE_SIG, b"()I\0", b"(I)I\0", b"()V\0"];
-pub type NoArgIntFn = unsafe extern "system" fn(*mut Env, Handle) -> i32;
-pub type IntFn = unsafe extern "system" fn(*mut Env, Handle, i32) -> i32;
-pub type NoArgVoidFn = unsafe extern "system" fn(*mut Env, Handle);
-pub const MAX_RECORDS: usize = DESCRIPTORS.len();
 
 pub mod general;

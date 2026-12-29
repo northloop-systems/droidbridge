@@ -71,5 +71,5 @@ payload), exact path and list cases, 128 KiB bound, positive partial range
 reads, resource fault/tear-down and two real Java threads:
 
 ```sh
-bash runtime/android-package-assets/tests/run-asset-contract.sh
+bash runtime/test-java.sh
 ```

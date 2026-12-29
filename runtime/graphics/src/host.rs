@@ -11,9 +11,6 @@ type Int = i32;
 const NONE: Int = 0x3038;
 const PBUFFER_BIT: Int = 1;
 const ES3_BIT: Int = 0x40;
-const WIDTH: usize = 32;
-const HEIGHT: usize = 24;
-const RESIZED: (usize, usize) = (40, 30);
 
 #[link(name = "libEGL.so.1", kind = "dylib", modifiers = "+verbatim")]
 extern "C" {
@@ -77,11 +74,11 @@ struct Graphics {
     context: Egl,
     pipeline: pipeline::Pipeline,
     size: (usize, usize),
-    managed_generation: Option<u32>,
+    generation: u32,
 }
 
 impl Graphics {
-    fn new(size: (usize, usize), managed_generation: Option<u32>) -> Self {
+    fn new(size: (usize, usize), generation: u32) -> Self {
         Self {
             display: ptr::null_mut(),
             config: ptr::null_mut(),
@@ -89,7 +86,7 @@ impl Graphics {
             context: ptr::null_mut(),
             pipeline: Default::default(),
             size,
-            managed_generation,
+            generation,
         }
     }
 
@@ -163,7 +160,7 @@ impl Graphics {
             }
             4 => {
                 if args[0] != self.size.0 as u32 || args[1] != self.size.1 as u32
-                    || args[2] != self.managed_generation.unwrap_or(0) {
+                    || args[2] != self.generation {
                     return Err("invalid managed Surface generation or size".into());
                 }
                 let attrs = [0x3057, args[0] as Int, 0x3056, args[1] as Int, NONE];
@@ -177,27 +174,6 @@ impl Graphics {
                 require(!self.context.is_null(), "eglCreateContext")?;
             }
             6 => self.make_current()?,
-            13 => {
-                if (args[0] as usize, args[1] as usize) != RESIZED || self.size == RESIZED {
-                    return Err("invalid authored resize".into());
-                }
-                let attrs = [0x3057, args[0] as Int, 0x3056, args[1] as Int, NONE];
-                let next = eglCreatePbufferSurface(self.display, self.config, attrs.as_ptr());
-                require(!next.is_null(), "create replacement pbuffer")?;
-                if eglMakeCurrent(self.display, next, next, self.context) == 0 {
-                    eglDestroySurface(self.display, next);
-                    return Err("could not bind replacement pbuffer to existing context".into());
-                }
-                let retired = std::mem::replace(&mut self.surface, next);
-                require(
-                    eglDestroySurface(self.display, retired) != 0,
-                    "destroy retired pbuffer",
-                )?;
-                self.size = RESIZED;
-                glViewport(0, 0, self.size.0 as i32, self.size.1 as i32);
-                require(glGetError() == 0, "resize viewport")?;
-                eprintln!("Replaced 32x24 pbuffer with 40x30 surface on the same EGL context");
-            }
             _ => return Err("unsupported graphics operation".into()),
         }
         Ok(1)
@@ -255,32 +231,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = io::stdout().lock();
     let mut request = [0u8; 24];
     let mode: Vec<_> = std::env::args().skip(1).collect();
-    let (size, managed_generation) = match mode.as_slice() {
-        [mode, generation, width, height] if mode == "--installed-window" => {
-            let generation = generation.parse::<u32>()?;
-            let width = width.parse::<usize>()?;
-            let height = height.parse::<usize>()?;
-            if generation == 0 || !(1..=128).contains(&width) || !(1..=128).contains(&height) {
-                return Err("invalid trusted installed Surface parameters".into());
-            }
-            ((width, height), Some(generation))
-        }
-        _ => ((WIDTH, HEIGHT), None),
-    };
-    let mut gl = Graphics::new(size, managed_generation);
-    let protocol: &[u32] = match mode.as_slice() {
-        [] => &[1, 2, 3, 4, 5, 6, 10, 11],
-        [mode, _, _, _] if mode == "--installed-window" => &[1, 2, 3, 4, 5, 6, 10, 11],
-        [arg] if arg == "--interaction" => &[
-            1, 2, 3, 4, 5, 6,  // Create one context and initial surface.
-            10, // Resume and first present.
-            10, // Touch down.
-            10, // Touch move.
-            13, 10, // Resize, preserve context and report new pixel count.
-            11,
-        ],
-        _ => return Err("unknown graphics fixture mode".into()),
-    };
+    let [mode, generation, width, height] = mode.as_slice() else { return Err("Usage: host-egl --installed-window GENERATION WIDTH HEIGHT".into()); };
+    let (generation, size) = (generation.parse::<u32>()?, (width.parse::<usize>()?, height.parse::<usize>()?));
+    if mode != "--installed-window" || generation == 0 || !(1..=128).contains(&size.0) || !(1..=128).contains(&size.1) {
+        return Err("invalid trusted installed Surface parameters".into());
+    }
+    let mut gl = Graphics::new(size, generation);
+    let protocol = [1, 2, 3, 4, 5, 6, 10, 11];
     let mut commands = 0;
     let mut position = 0;
     let mut installed_frames = 0;
@@ -302,26 +259,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 gl.pipeline.request(words, &mut in_stream, &mut out)?;
             }
         };
-        // In the installed path only, a single real EGL context and pbuffer
-        // can be presented repeatedly before terminal cleanup.
-        let expected = if managed_generation.is_some() && expected == 10 && words[0] == 11
-            && installed_frames > 0 { 11 } else { expected };
+        // The same window can be shown again before it is closed.
+        let expected = if expected == 10 && words[0] == 11 && installed_frames > 0 { 11 } else { expected };
         if words[0] != expected {
             return Err("out-of-sequence graphics request".into());
         }
         let nargs = match expected {
-            4 if managed_generation.is_some() => 3,
-            4 | 13 => 2,
+            4 => 3,
             _ => 0,
         };
         if words[1 + nargs..].iter().any(|n| *n != 0) {
             return Err("unexpected extra operands".into());
         }
         if expected == 10 {
-            if managed_generation.is_some() {
-                installed_frames += 1;
-                if installed_frames > 3 { return Err("installed frame limit exceeded".into()); }
-            }
+            installed_frames += 1;
+            if installed_frames > 3 { return Err("installed frame limit exceeded".into()); }
             let frame = unsafe { gl.present()? };
             out.write_all(&1u32.to_le_bytes())?;
             out.write_all(&frame)?;
@@ -334,10 +286,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             out.write_all(&res.to_le_bytes())?;
         }
         out.flush()?;
-        if managed_generation.is_some() {
-            if expected == 11 { break; }
-            if expected == 10 { continue; }
-        }
+        if expected == 11 { break; }
+        if expected == 10 { continue; }
         position += 1;
     }
     let mut extra = [0u8; 1];

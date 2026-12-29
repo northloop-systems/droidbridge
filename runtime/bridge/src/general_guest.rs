@@ -1,14 +1,13 @@
 //! Installed developer-native worker: one real module, many admitted classes
 //! and typed primitive methods. No app pointer is sent over the transport.
 use super::{abi, Env, Handle, Native, NativeMethod, Vm, Invoke, OnLoadFn, complain, emit, read_name, equals};
-use ddb_system::{exists, exit, Library, Mutex, GRAPHICS, OUTPUT};
+use ddb_system::{exists, exit, Library, Mutex, GRAPHICS};
 use abi::general::{self as g, Plan, MAX_CLASSES, MAX_METHODS, MAX_CALLS};
 use core::{ffi::{c_char, c_void, CStr}, ptr::{self, null_mut}, sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU32, AtomicU8, AtomicUsize, Ordering}};
 
 mod arrays;
 mod threads;
 mod strings;
-mod callbacks;
 mod reflection;
 mod workers;
 mod input;
@@ -59,7 +58,6 @@ struct State {
     arrays: arrays::Arrays,
     strings: strings::Strings,
     second: strings::SecondInput,
-    callbacks: callbacks::Callbacks,
     reflection: reflection::Scope,
     ready: bool,
     failed: bool,
@@ -418,7 +416,7 @@ unsafe extern "system" fn send_probe(env:*mut Env,_:Handle,m:Handle,args:Handle)
     refresh::start(env);
 }
 unsafe extern "system" fn split_field(_: *mut Env, obj: Handle, field: Handle) -> Handle {
-    if obj == tag(11) && field == tag(12) && threads::probe_enabled() { tag(13) } else { null_mut() }
+    if obj == tag(11) && field == tag(12) { tag(13) } else { null_mut() }
 }
 unsafe extern "system" fn probe_length(env: *mut Env, array: Handle) -> i32 {
     if array == tag(13) { return app::splits().len() as i32; }
@@ -478,42 +476,40 @@ unsafe extern "system" fn offline_result(_: *mut Env, _: Handle, method: Handle,
 }
 unsafe extern "system" fn offline_void(_: *mut Env, _: Handle, _: Handle) {}
 unsafe extern "system" fn diag_method(_: *mut Env, class: Handle, name: *const c_char, sig: *const c_char) -> Handle {
-    if threads::probe_enabled() {
-        if let Some(method) = input::method(class, name, sig).or_else(|| trust::method(name, sig))
-            .or_else(|| softinput::method(name, sig)).or_else(|| clipboard::method(name, sig)).or_else(|| audio::method(class, name, sig)).or_else(|| play::method(class, name)) { return method; }
-        // Keep guest writes in the per-run tmpfs, away from /fixture.
-        if (equals(name,b"getCacheDir\0") || equals(name,b"getFilesDir\0"))
-            && equals(sig,b"()Ljava/io/File;\0") { return tag(18); }
-        if (equals(name,b"getAbsolutePath\0") || equals(name,b"getPath\0") || equals(name,b"getCanonicalPath\0"))
-            && equals(sig,b"()Ljava/lang/String;\0") { return tag(19); }
-        if diag_class(class) && [b"com/epicgames/mobile/eossdk/EOSOverlayWebviewDisplaySettings\0".as_slice(),
-            b"android/graphics/Rect\0", b"java/util/List\0", b"java/util/ArrayList\0"].iter().any(|n| equals(class.cast(),n)) {
-            let members: &[(&[u8], &[u8])] = &[
-                (b"<init>\0",b"()V\0"), (b"size\0",b"()I\0"), (b"get\0",b"(I)Ljava/lang/Object;\0"),
-                (b"addAdditionalHitBoxes\0",b"(IIII)V\0"), (b"setHitBox\0",b"(IIII)V\0"),
-                (b"HitBox\0",b"Landroid/graphics/Rect;\0"), (b"AdditionalHitBoxes\0",b"Ljava/util/List;\0"),
-                (b"ZIndex\0",b"I\0"), (b"left\0",b"I\0"), (b"right\0",b"I\0"), (b"top\0",b"I\0"), (b"bottom\0",b"I\0"),
-                (b"bEnableExclusiveInputMode\0",b"Z\0"), (b"bHasCloseButton\0",b"Z\0"),
-                (b"bHasDarkenedBackground\0",b"Z\0"), (b"bHitBox\0",b"Z\0"),
-                (b"bIsVisible\0",b"Z\0"), (b"bUseSafeArea\0",b"Z\0"),
-            ];
-            for &(n,s) in members {
-                if equals(name,n) && equals(sig,s) { return n.as_ptr() as Handle; }
-            }
-        }
-        if equals(name,b"<init>\0") && equals(sig,b"([BLjava/lang/String;)V\0") {
-            return ptr::addr_of!(NEW_STRING) as Handle;
-        }
-        if equals(name,b"getBytes\0") && equals(sig,b"(Ljava/lang/String;)[B\0") {
-            return ptr::addr_of!(GET_BYTES) as Handle;
-        }
-        if equals(name,b"getAssetPackState\0")
-            && equals(sig,b"(Ljava/lang/String;Lcom/unity3d/player/IAssetPackManagerStatusQueryCallback;)V\0") {
-            return ptr::addr_of!(PACK_STATE) as Handle;
-        }
-        for &(n,s) in EOS_METHODS.iter().chain(EOS_FIELDS) {
+    if let Some(method) = input::method(class, name, sig).or_else(|| trust::method(name, sig))
+        .or_else(|| softinput::method(name, sig)).or_else(|| clipboard::method(name, sig)).or_else(|| audio::method(class, name, sig)).or_else(|| play::method(class, name)) { return method; }
+    // Keep guest writes in the per-run tmpfs, away from /fixture.
+    if (equals(name,b"getCacheDir\0") || equals(name,b"getFilesDir\0"))
+        && equals(sig,b"()Ljava/io/File;\0") { return tag(18); }
+    if (equals(name,b"getAbsolutePath\0") || equals(name,b"getPath\0") || equals(name,b"getCanonicalPath\0"))
+        && equals(sig,b"()Ljava/lang/String;\0") { return tag(19); }
+    if diag_class(class) && [b"com/epicgames/mobile/eossdk/EOSOverlayWebviewDisplaySettings\0".as_slice(),
+        b"android/graphics/Rect\0", b"java/util/List\0", b"java/util/ArrayList\0"].iter().any(|n| equals(class.cast(),n)) {
+        let members: &[(&[u8], &[u8])] = &[
+            (b"<init>\0",b"()V\0"), (b"size\0",b"()I\0"), (b"get\0",b"(I)Ljava/lang/Object;\0"),
+            (b"addAdditionalHitBoxes\0",b"(IIII)V\0"), (b"setHitBox\0",b"(IIII)V\0"),
+            (b"HitBox\0",b"Landroid/graphics/Rect;\0"), (b"AdditionalHitBoxes\0",b"Ljava/util/List;\0"),
+            (b"ZIndex\0",b"I\0"), (b"left\0",b"I\0"), (b"right\0",b"I\0"), (b"top\0",b"I\0"), (b"bottom\0",b"I\0"),
+            (b"bEnableExclusiveInputMode\0",b"Z\0"), (b"bHasCloseButton\0",b"Z\0"),
+            (b"bHasDarkenedBackground\0",b"Z\0"), (b"bHitBox\0",b"Z\0"),
+            (b"bIsVisible\0",b"Z\0"), (b"bUseSafeArea\0",b"Z\0"),
+        ];
+        for &(n,s) in members {
             if equals(name,n) && equals(sig,s) { return n.as_ptr() as Handle; }
         }
+    }
+    if equals(name,b"<init>\0") && equals(sig,b"([BLjava/lang/String;)V\0") {
+        return ptr::addr_of!(NEW_STRING) as Handle;
+    }
+    if equals(name,b"getBytes\0") && equals(sig,b"(Ljava/lang/String;)[B\0") {
+        return ptr::addr_of!(GET_BYTES) as Handle;
+    }
+    if equals(name,b"getAssetPackState\0")
+        && equals(sig,b"(Ljava/lang/String;Lcom/unity3d/player/IAssetPackManagerStatusQueryCallback;)V\0") {
+        return ptr::addr_of!(PACK_STATE) as Handle;
+    }
+    for &(n,s) in EOS_METHODS.iter().chain(EOS_FIELDS) {
+        if equals(name,n) && equals(sig,s) { return n.as_ptr() as Handle; }
     }
     if equals(name,b"getApplicationInfo\0") && equals(sig,b"()Landroid/content/pm/ApplicationInfo;\0") { return tag(11); }
     if equals(name,b"splitPublicSourceDirs\0") && equals(sig,b"[Ljava/lang/String;\0") { return tag(12); }
@@ -546,7 +542,6 @@ unsafe extern "system" fn diag_method(_: *mut Env, class: Handle, name: *const c
 }
 /// C# code calls through jvalue arrays; only the Play Games bridge needs them.
 unsafe extern "system" fn call_object_values(env: *mut Env, object: Handle, method: Handle, args: *const core::ffi::c_void) -> Handle {
-    if !threads::probe_enabled() { return reflection::call_object(env, object, method, args); }
     if let Some(value) = trust::call(object, method).or_else(|| play::call(object, method, play::Args::Values(args))) { return value; }
     if owner_state(env).is_some_and(|s| reflection::active(s)) { return reflection::call_object(env, object, method, args); }
     // The remaining answers ignore arguments, whose layout differs here.
@@ -1106,15 +1101,15 @@ unsafe fn call(function: Handle, env: *mut Env, receiver: Handle, signature: usi
 struct SurfaceScope {
     begin: unsafe extern "C" fn(Handle, Handle, u32, i32, i32) -> i32,
     end: unsafe extern "C" fn(Handle, Handle) -> i32,
-    finish: Option<unsafe extern "C" fn() -> i32>,
+    finish: unsafe extern "C" fn() -> i32,
 }
 
-unsafe fn surface_scope(persistent: bool) -> Option<SurfaceScope> {
+unsafe fn surface_scope() -> Option<SurfaceScope> {
     let module = Library::open(c"/fixture/libandroid.so")?;
-    let begin = module.symbol(if persistent { c"ddb_surface_persistent_begin" } else { c"ddb_surface_scope_begin" })?;
-    let end = module.symbol(if persistent { c"ddb_surface_persistent_end" } else { c"ddb_surface_scope_end" })?;
-    let finish = if persistent { Some(core::mem::transmute(module.symbol(c"ddb_surface_persistent_finish")?)) } else { None };
-    Some(SurfaceScope { begin: core::mem::transmute(begin), end: core::mem::transmute(end), finish })
+    let begin = module.symbol(c"ddb_surface_persistent_begin")?;
+    let end = module.symbol(c"ddb_surface_persistent_end")?;
+    let finish = module.symbol(c"ddb_surface_persistent_finish")?;
+    Some(SurfaceScope { begin: core::mem::transmute(begin), end: core::mem::transmute(end), finish: core::mem::transmute(finish) })
 }
 
 struct AssetScope {
@@ -1146,7 +1141,7 @@ unsafe fn audio_session() -> Option<AudioFinish> {
     Some(core::mem::transmute(finish))
 }
 
-fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope>, audio: Option<AudioFinish>, thread_mode: bool) -> Option<()> {
+fn calls(env: *mut Env, scope: &SurfaceScope, assets: &AssetScope, finish_audio: AudioFinish) -> Option<()> {
     let mut call_index = 0;
     let mut asset_calls = 0;
     loop {
@@ -1154,18 +1149,10 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
         let len = read_name(&mut buf)?;
         let line = &buf[..len];
         if line == b"END" {
-            if let Some(finish) = scope.and_then(|s| s.finish) {
-                if unsafe { finish() } != 0 { return None; }
-            }
-            if threads::failed() || (thread_mode && threads::completed() == 0) { return None; }
-            if let Some(assets) = assets {
-                // A whole game may read all its assets by itself.
-                if (asset_calls == 0 && !live()) || unsafe { (assets.finish)() } != 0 { return None; }
-                if !emit(b"ASSET_END_ACK\n") { return None; }
-            }
-            if let Some(finish) = audio {
-                if unsafe { finish() } != 0 || !emit(b"AUDIO_END_ACK\n") { return None; }
-            }
+            if unsafe { (scope.finish)() } != 0 || threads::failed() { return None; }
+            // A whole game may read all its assets by itself.
+            if (asset_calls == 0 && !live()) || unsafe { (assets.finish)() } != 0 || !emit(b"ASSET_END_ACK\n") { return None; }
+            if unsafe { finish_audio() } != 0 || !emit(b"AUDIO_END_ACK\n") { return None; }
             return (call_index > 0 && emit(b"GENERAL_END\n")).then_some(());
         }
         if call_index >= MAX_CALLS && !live() { return None; }
@@ -1208,10 +1195,10 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
                 else { null_mut() };
             (state.native[id], receiver, method.signature, reference, second)
         };
-        if !threads::begin_call(signature) { return None; }
+        if threads::failed() { return None; }
         if signature == g::REFLECTION {
             let result = unsafe { reflection::invoke(env, function, receiver)? };
-            if !threads::finish_call() { return None; }
+            if threads::failed() { return None; }
             unsafe { reflection::finish(env, result)?; }
             call_index += 1;
             continue;
@@ -1224,7 +1211,7 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
                     _ => return None,
                 }
             };
-            if !threads::finish_call() { return None; }
+            if threads::failed() { return None; }
             unsafe { strings::receipt(&mut *env.cast::<State>(), result, signature)?; }
             let state = unsafe { &mut *env.cast::<State>() };
             state.active_method = None; state.receiver_live = false; state.argument_live = false;
@@ -1246,7 +1233,7 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
                 }
             };
             // Receipt validates the actual returned local token before expiry.
-            if !threads::finish_call() { return None; }
+            if threads::failed() { return None; }
             unsafe { arrays::receipt(&mut *env.cast::<State>(), result, signature)?; }
             let state = unsafe { &mut *env.cast::<State>() };
             state.active_method = None; state.receiver_live = false; state.argument_live = false;
@@ -1268,7 +1255,6 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             }
         }
         let result = if packet.kind == g::REF_SURFACE {
-            let scope = scope?;
             let [generation, width, height] = packet.args;
             if unsafe { (scope.begin)(env.cast(), reference, generation as u32, width as i32, height as i32) } != 0 {
                 return None;
@@ -1276,21 +1262,11 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             let result = unsafe { call(function, env, receiver, signature, packet, reference, second) };
             // End is mandatory even if the typed call reports a failure.
             let disposition = unsafe { (scope.end)(env.cast(), reference) };
-            if scope.finish.is_some() {
-                if !matches!(disposition, 0 | 1) { return None; }
-                let words = [15u32, disposition as u32, generation as u32, width as u32, height as u32, 0];
-                let boundary: [u8; 24] = core::array::from_fn(|i| words[i / 4].to_le_bytes()[i % 4]);
-                // Combined services already dedicate FD7/8 to graphics.
-                // The trusted lifetime boundary follows the same isolated
-                // channel; JNI stdout remains exclusively typed control.
-                let to = if assets.is_some() && audio.is_some() { &GRAPHICS } else { &OUTPUT };
-                if !to.write_all(&boundary) { return None; }
-            } else {
-                if disposition == -2 {
-                    complain(b"DDB installed Surface call refused: no completed native post\n");
-                }
-                if disposition != 0 { return None; }
-            }
+            if !matches!(disposition, 0 | 1) { return None; }
+            // The graphics have their own channel. The other one only has typed control.
+            let words = [15u32, disposition as u32, generation as u32, width as u32, height as u32, 0];
+            let boundary: [u8; 24] = core::array::from_fn(|i| words[i / 4].to_le_bytes()[i % 4]);
+            if !GRAPHICS.write_all(&boundary) { return None; }
             result?
         } else if signature == 35 {
             unsafe { diag_text(b"calling initJni\0".as_ptr().cast()); }
@@ -1298,7 +1274,6 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             unsafe { diag_text(b"returned initJni\0".as_ptr().cast()); }
             result
         } else if packet.kind == g::REF_ASSET {
-            let assets = assets?;
             if unsafe { (assets.begin)(env.cast(), reference) } != 0 { return None; }
             let result = unsafe { call(function, env, receiver, signature, packet, reference, second) };
             if unsafe { (assets.end)(env.cast(), reference) } != 0 { return None; }
@@ -1307,7 +1282,7 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
         } else {
             unsafe { call(function, env, receiver, signature, packet, reference, second)? }
         };
-        if !threads::finish_call() { return None; }
+        if threads::failed() { return None; }
         unsafe {
             let state = &mut *env.cast::<State>();
             state.active_method = None;
@@ -1323,32 +1298,18 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
                 return None;
             }
             state.second.reset();
-            state.callbacks.reset();
         }
         if !write_result(result) { return None; }
         call_index += 1;
     }
 }
 
-pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread_mode: bool, persistent: bool, callback_mode: bool) -> i32 {
+pub(super) fn run() -> i32 {
     let Some(plan) = Plan::read(read_name) else { return 20; };
-    if (plan.methods[..plan.method_count].iter().any(|method| g::surface_signature(method.signature)) && !surface_mode)
-        || (plan.methods[..plan.method_count].iter().any(|method| g::asset_signature(method.signature)) && !asset_mode)
-        || (surface_mode && asset_mode && !audio_mode) || thread_mode && (surface_mode || asset_mode || audio_mode) { return 20; }
-    if callback_mode && (thread_mode || (!(surface_mode && asset_mode && audio_mode && persistent)
-        && (surface_mode || asset_mode || audio_mode || plan.methods[..plan.method_count].iter().any(|method| !g::primitive_signature(method.signature))))) { return 20; }
-    let scope = if surface_mode {
-        let Some(scope) = (unsafe { surface_scope(persistent) }) else { return 26; };
-        Some(scope)
-    } else { None };
-    let assets = if asset_mode {
-        let Some(assets) = (unsafe { asset_scope() }) else { return 27; };
-        Some(assets)
-    } else { None };
-    let audio = if audio_mode {
-        let Some(finish) = (unsafe { audio_session() }) else { return 28; };
-        Some(finish)
-    } else { None };
+    let Some(scope) = (unsafe { surface_scope() }) else { return 26; };
+    let Some(assets) = (unsafe { asset_scope() }) else { return 27; };
+    let Some(finish_audio) = (unsafe { audio_session() }) else { return 28; };
+    if !app::load() { return 29; }
     let mut functions = Native {
         reserved: [null_mut(); 4], get_version: Some(get_version), slot5: null_mut(),
         find_class: Some(find_class), slots7_20: {
@@ -1366,8 +1327,8 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread
         }, new_global_ref: Some(diag_global),
         delete_global_ref: Some(diag_drop), delete_local_ref: Some(delete_local), is_same_object: Some(same_object),
         slots25_30: [null_mut(), null_mut(), null_mut(), null_mut(), diag_call as Handle, new_object_values as Handle], get_object_class: Some(object_class), is_instance_of: Some(probe_instance),
-        get_method_id: if callback_mode { Some(callbacks::get_method_id) } else if asset_mode { Some(diag_method) } else { Some(reflection::method_id) }, slots34_35: [null_mut(), diag_call as Handle], call_object_method_a: Some(call_object_values),
-        slots37_50: {let mut t=[null_mut();14];t[39-37]=call_int_values as Handle;t[50-37]=input::call_int as Handle;t}, call_int_method_a: if callback_mode { Some(callbacks::call_int_method_a) } else { Some(call_int_values) }, slots52_53: [null_mut(), frame_long as Handle], call_long_method_a: None, slots55_62: {let mut t=[null_mut();8];t[56-55]=input::call_float as Handle;t[62-55]=send_probe as Handle;t}, call_void_method_a: if callback_mode { Some(callbacks::call_void_method_a) } else { Some(call_void_values) }, slots64_112: {
+        get_method_id: Some(diag_method), slots34_35: [null_mut(), diag_call as Handle], call_object_method_a: Some(call_object_values),
+        slots37_50: {let mut t=[null_mut();14];t[39-37]=call_int_values as Handle;t[50-37]=input::call_int as Handle;t}, call_int_method_a: Some(call_int_values), slots52_53: [null_mut(), frame_long as Handle], call_long_method_a: None, slots55_62: {let mut t=[null_mut();8];t[56-55]=input::call_float as Handle;t[62-55]=send_probe as Handle;t}, call_void_method_a: Some(call_void_values), slots64_112: {
             let mut slots = [null_mut(); 49];
             slots[94-64] = diag_method as Handle;
             slots[95-64] = split_field as Handle;
@@ -1396,44 +1357,37 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread
         register_natives: Some(register), unregister_natives: Some(probe_unregister), slots217_218: [null_mut(); 2], get_java_vm: Some(threads::owner_vm), slots220_227: [null_mut(); 8],
         exception_check: Some(diag_check),
     };
-    let probe = persistent && asset_mode && !thread_mode
-        && app::load();
-    if probe { workers::fill(&mut functions); }
+    workers::fill(&mut functions);
     let mut state = State { prefix: Env { slots: &functions }, plan, native: [null_mut(); MAX_METHODS],
         class_tokens: [0; MAX_CLASSES], startup_live: [false; MAX_CLASSES], receiver_tokens: [0; MAX_CALLS],
         argument_tokens: [0; MAX_CALLS], argument_class_tokens: [0; MAX_CALLS],
         local_class_tokens: [0; MAX_CALLS], active_method: None, call: 0, class_live: false,
         argument_class_live: false, receiver_live: false, argument_live: false, packet: g::Call::primitives([0; 3]),
-        utf16: [0; g::MAX_UTF16], utf8: [0; g::MAX_UTF8 + 1], chars_borrowed: false, utf_borrowed: false, arrays: arrays::Arrays::new(), strings: strings::Strings::new(), second: strings::SecondInput::new(), callbacks: callbacks::Callbacks::new(callback_mode),
+        utf16: [0; g::MAX_UTF16], utf8: [0; g::MAX_UTF8 + 1], chars_borrowed: false, utf_borrowed: false, arrays: arrays::Arrays::new(), strings: strings::Strings::new(), second: strings::SecondInput::new(),
         reflection: reflection::Scope::new(), ready: false, failed: false };
     let env = ptr::addr_of_mut!(state.prefix);
     let invoke = Invoke { reserved: [null_mut(); 3], destroy_vm: None, attach_current_thread: Some(threads::attach),
         detach_current_thread: Some(threads::detach), get_env: Some(threads::get_env), attach_current_thread_as_daemon: None };
     let mut vm = GeneralVm { prefix: Vm { slots: &invoke }, env };
-    let mut worker_functions = Native { get_version: Some(threads::worker_version),
-        get_java_vm: Some(threads::worker_vm), ..Native::empty() };
-    if probe {
-        threads::enable_probe();
-        LIVE.store(exists(c"/ddb-live/gl"), Ordering::Relaxed);
-        // Unity's network thread asks java.net.ProxySelector for a proxy unless
-        // this is set. Workers have no Java objects here, and an unchecked null
-        // byte[] crashes them. An empty value selects a direct connection.
-        // SAFETY: The app has not started, so there are no other threads.
-        if !unsafe { ddb_system::default_variable(c"UNITY_PROXYSERVER", c"") } { return 20; }
-        worker_functions.exception_check = Some(threads::no_exception);
-        workers::install(&mut worker_functions);
-    }
-    let mut refresh_functions; // Declared here so that it outlives the thread using it.
-    if probe {
-        refresh_functions = Native { get_version: Some(threads::worker_version), get_java_vm: Some(threads::worker_vm),
+    LIVE.store(exists(c"/ddb-live/gl"), Ordering::Relaxed);
+    // Unity's network thread asks java.net.ProxySelector for a proxy unless
+    // this is set. Workers have no Java objects here, and an unchecked null
+    // byte[] crashes them. An empty value selects a direct connection.
+    // SAFETY: The app has not started, so there are no other threads.
+    if !unsafe { ddb_system::default_variable(c"UNITY_PROXYSERVER", c"") } { return 20; }
+    let worker = || {
+        let mut functions = Native { get_version: Some(threads::worker_version), get_java_vm: Some(threads::worker_vm),
             exception_check: Some(threads::no_exception), ..Native::empty() };
-        workers::install(&mut refresh_functions);
-        unsafe { refresh::install(&mut refresh_functions); }
-    }
+        workers::install(&mut functions);
+        functions
+    };
+    let worker_functions = worker();
+    let mut refresh_functions = worker();
+    unsafe { refresh::install(&mut refresh_functions); }
     // Each attachment receives a distinct guest Env address; no reused
     // stale worker Env aliases a later attachment.
     let mut worker_envs: [Env; threads::MAX_ATTACH] = core::array::from_fn(|_| Env { slots: &worker_functions });
-    threads::initialize(ptr::addr_of_mut!(vm.prefix), env, worker_envs.as_mut_ptr(), thread_mode);
+    threads::initialize(ptr::addr_of_mut!(vm.prefix), env, worker_envs.as_mut_ptr());
     // This same fixed path is staged by the existing signed exact graph gate.
     complain(b"Probe: opening entry\n");
     let Some(library) = (unsafe { Library::open(c"/fixture/libddb_admitted_module.so") }) else { return 21; };
@@ -1451,16 +1405,14 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread
     }
     state.ready = true;
     complain(b"Probe: registration accepted\n");
-    if threads::probe_enabled() {
-        unsafe {
-            if let Some(init) = Library::open(CStr::from_ptr(tag(17).cast())).and_then(|sdk| sdk.symbol(c"JNI_OnLoad")) {
-                let load: OnLoadFn = core::mem::transmute(init);
-                if load(ptr::addr_of_mut!(vm.prefix), null_mut()) > 0 { complain(b"Probe: EOS JNI_OnLoad returned successfully\n"); }
-            }
+    unsafe {
+        if let Some(init) = Library::open(CStr::from_ptr(tag(17).cast())).and_then(|sdk| sdk.symbol(c"JNI_OnLoad")) {
+            let load: OnLoadFn = core::mem::transmute(init);
+            if load(ptr::addr_of_mut!(vm.prefix), null_mut()) > 0 { complain(b"Probe: EOS JNI_OnLoad returned successfully\n"); }
         }
     }
     state.startup_live.fill(false);
     let mut ack = [0u8; 16];
     if !emit(b"GENERAL_READY\n") || read_name(&mut ack) != Some(5) || &ack[..5] != b"START" { return 24; }
-    if calls(env, scope.as_ref(), assets.as_ref(), audio, thread_mode).is_some() { 0 } else { 25 }
+    if calls(env, &scope, &assets, finish_audio).is_some() { 0 } else { 25 }
 }

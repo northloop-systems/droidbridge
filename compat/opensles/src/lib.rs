@@ -33,14 +33,14 @@ struct State {
     objects: [u32; 3], play: u32, capacity: usize, head: usize, count: usize, index: u32,
     consumed_frames: u32, sequence:u32, packets: [Packet; MAX_BUFFERS],
     callback: Option<BufferCallback>, context: *mut c_void,
-    #[cfg(installed_audio)] admitted: bool,
+    admitted: bool,
     worker: usize, epoch: u64, busy: bool, failed: bool, waiters: usize, joining: bool,
 }
 impl State {
     const fn new()->Self {
         Self { objects: [ABSENT; 3], play: STOPPED, capacity: 0, head:0, count:0, index:0,
             consumed_frames:0, sequence:0, packets:[Packet::EMPTY; MAX_BUFFERS], callback:None,
-            context:ptr::null_mut(), #[cfg(installed_audio)] admitted:false, worker:0, epoch:0, busy:false, failed:false, waiters:0, joining:false }
+            context:ptr::null_mut(), admitted:false, worker:0, epoch:0, busy:false, failed:false, waiters:0, joining:false }
     }
     fn clear(&mut self) {
         self.epoch=self.epoch.wrapping_add(1);
@@ -94,7 +94,6 @@ pub unsafe extern "C" fn slCreateEngine(out:*mut Object, options:u32, _opts:*con
     out.write(ptr::null());
     if options!=0 || interfaces!=0 {return UNSUPPORTED;}
     with_state(|s|{
-        #[cfg(installed_audio)]
         if !s.admitted { return PRECONDITIONS; }
         if s.worker!=0 || s.objects[ENGINE_OBJECT]!=ABSENT {return PRECONDITIONS;}
         s.objects[ENGINE_OBJECT]=UNREALIZED;
@@ -242,20 +241,9 @@ fn ready(fd:i32,events:i16)->bool {
     let mut p=PollFd{fd,events,revents:0};
     unsafe { poll(&mut p,1,1000)==1 && p.revents & events!=0 }
 }
-#[cfg(all(installed_audio, not(installed_combined)))]
-const OUT_FD: i32 = 3;
-#[cfg(all(installed_audio, not(installed_combined)))]
-const IN_FD: i32 = 4;
-#[cfg(all(installed_audio, installed_combined))]
 const OUT_FD: i32 = 5;
-#[cfg(all(installed_audio, installed_combined))]
 const IN_FD: i32 = 6;
-#[cfg(not(installed_audio))]
-const OUT_FD: i32 = 1;
-#[cfg(not(installed_audio))]
-const IN_FD: i32 = 0;
 
-#[cfg(installed_audio)]
 #[no_mangle]
 pub extern "C" fn ddb_installed_audio_start() -> i32 {
     if with_state(|s| {
@@ -268,7 +256,6 @@ pub extern "C" fn ddb_installed_audio_start() -> i32 {
     -1
 }
 
-#[cfg(installed_audio)]
 #[no_mangle]
 pub extern "C" fn ddb_installed_audio_finish() -> i32 {
     if with_state(|s| {

@@ -1,0 +1,15 @@
+# The release builds this with rustc directly; this is for the tests.
+[package]
+name = "ddb-installed-surface"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "ddb_installed_surface"
+path = "../src/installed_surface.rs"
+test = false
+doctest = false
+
+[dev-dependencies]
+ddb-native-window = { path = "../../../compat/native-window" }

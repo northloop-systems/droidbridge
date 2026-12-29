@@ -144,7 +144,7 @@ unsafe fn allocate(env: *mut Env, length: i32, kind: usize) -> Handle {
     let temporary = kind == g::REF_BYTE_ARRAY && state.active_method.is_some_and(|id| state.plan.methods[id].signature == 3);
     if temporary {
         // An app's arrays also become strings, which needs their address.
-        if super::threads::probe_enabled() || state.arrays.allocated || length < 0 || length as usize > state.arrays.output.len() {
+        if true {
             return self::temporary(length, super::DEPTH.load(Ordering::Relaxed) as i32);
         }
     }

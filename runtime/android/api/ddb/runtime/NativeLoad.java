@@ -17,15 +17,13 @@ public final class NativeLoad {
 
     private static final class Session {
         final ClassLoader loader;
-        final String activityName;
         final String libraryName;
         final Path declarations;
         final Thread owner = Thread.currentThread();
         State state = State.READY;
 
-        Session(ClassLoader loader, String activityName, String libraryName, Path declarations) {
+        Session(ClassLoader loader, String libraryName, Path declarations) {
             this.loader = loader;
-            this.activityName = activityName;
             this.libraryName = libraryName;
             this.declarations = declarations;
         }
@@ -33,22 +31,13 @@ public final class NativeLoad {
 
     private NativeLoad() { }
 
-    // Called by InstalledLauncher after signature/manifest/ABI admission and
-    // before constructing or initializing any app class.
-    static synchronized void configure(ClassLoader appLoader, String activityName, String admittedBasename) {
-        if (session != null || appLoader == null || activityName == null
-                || admittedBasename == null || !admittedBasename.matches("lib[A-Za-z0-9_]+\\.so")) {
-            throw new IllegalArgumentException("invalid or repeated installed native load configuration");
-        }
-        session = new Session(appLoader, activityName, admittedBasename.substring(3, admittedBasename.length() - 3), null);
-    }
-
-    static synchronized void configureGeneral(ClassLoader appLoader, String admittedBasename, Path inventory) {
+    // Called by InstalledLauncher before constructing or initializing any app class.
+    static synchronized void configure(ClassLoader appLoader, String admittedBasename, Path inventory) {
         if (session != null || appLoader == null || inventory == null
                 || admittedBasename == null || !admittedBasename.matches("lib[A-Za-z0-9_]+\\.so")) {
-            throw new IllegalArgumentException("invalid or repeated multi-class native load configuration");
+            throw new IllegalArgumentException("invalid or repeated native load configuration");
         }
-        session = new Session(appLoader, null, admittedBasename.substring(3, admittedBasename.length() - 3), inventory);
+        session = new Session(appLoader, admittedBasename.substring(3, admittedBasename.length() - 3), inventory);
     }
 
     /** Signature intentionally matches exactly the Android app's original call. */
@@ -85,14 +74,7 @@ public final class NativeLoad {
         try {
             // Resolving the Activity class for JNI_OnLoad must not execute
             // its initializer ahead of the Android Application lifecycle.
-            if (current.declarations != null) {
-                NativeBootstrap.prepareGeneral(current.loader, current.declarations);
-            } else {
-                Class<?> admitted = Class.forName(current.activityName, false, current.loader);
-                if (admitted.getClassLoader() != current.loader)
-                    throw new IllegalArgumentException("native declaration owner escaped app loader");
-                NativeBootstrap.prepareInstalledClass(admitted);
-            }
+            NativeBootstrap.prepareGeneral(current.loader, current.declarations);
             current.state = State.LOADED;
         } catch (IOException | ReflectiveOperationException | RuntimeException | LinkageError failure) {
             failure.printStackTrace(System.err);

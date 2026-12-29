@@ -1,7 +1,7 @@
 //! Builds DroidBridge as one archive, with everything it needs to run an app: runtime-release OUT.tar.zst
 //! Needs five folders or files that are not in the repository:
 //!   DDB_BOOTSTRAP  target/bootstrap/install, from tools/bootstrap/run.sh
-//!   DDB_BIONIC     the Android runtime folder with libm, from tools/bionic-probe
+//!   DDB_BIONIC     Android's own libraries, from tools/bionic/prepare.sh
 //!   DDB_JDK        the Temurin JDK archive pinned below; its Java runs anywhere
 //!   DDB_AAPT2      aapt2-8.7.3-12006047-linux.jar and
 //!   DDB_APKSIG     apksig-8.7.3.jar, both of com.android.tools.build in Google's
@@ -156,25 +156,10 @@ fn main() {
     let lld = b.join("rust/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld");
     let (rustc, qemu) = (b.join("rust/bin/rustc"), b.join("usr/bin/qemu-aarch64"));
     let tool = |path: &str| { let mut c = Command::new("bash"); c.arg(repo.join(path)); c };
-    run(tool("runtime/bridge/build-installed-native.sh").arg(b.join("usr/aarch64-linux-gnu")).arg(b.join("usr/lib/x86_64-linux-gnu/libLLVM.so.19.1"))
-        .args([&lld, &rustc, &work.join("native"), &bionic]));
+    run(tool("runtime/bridge/build.sh").args([&rustc, &lld, &bionic, &work.join("native")]));
     for name in ["supervisor", "libddb_live_jni.so", "bionic_jni_harness"] { copy(work.join("native").join(name), p.join("runtime").join(name)); }
     run(Command::new("strip").args([p.join("runtime/supervisor"), p.join("runtime/libddb_live_jni.so")]));
-    let surface = work.join("surface");
-    run(tool("runtime/bridge/build-installed-surface.sh").args([&rustc, &lld, &bionic, &surface]).arg("--combined"));
-    run(tool("compat/android-zlib/build.sh").args([&rustc, &lld, &qemu, &bionic, &surface]));
-    let ndk = p.join("ndk");
-    run(tool("runtime/graphics/build-capture.sh").args([&surface, &ndk, &lld, &bionic]));
-    // The live window's libEGL: its own frame calls first, then the common ones.
-    let clang = |source: &str, object: &Path| run(Command::new("clang").args(["--target=aarch64-linux-android", "-fPIC", "-ffreestanding", "-c"]).arg(repo.join(source)).arg("-o").arg(object));
-    clang("runtime/graphics/live-egl.c", &work.join("live-egl.o"));
-    run(Command::new(&rustc).args(hide_paths()).args(["--edition=2021", "--target=aarch64-linux-android", "--crate-type", "lib", "--emit=obj", "-D", "warnings", "-C", "panic=abort",
-        "-C", "relocation-model=pic", "-C", "opt-level=2", "--cfg", "installed_surface", "--cfg", "installed_combined", "--crate-name", "ddb_egl_guest"])
-        .arg(repo.join("runtime/graphics/src/egl_guest.rs")).arg("-o").arg(work.join("egl.o")));
-    fs::remove_file(ndk.join("libEGL.so")).unwrap();
-    run(Command::new(&lld).args(["-flavor", "gnu", "-shared", "--allow-multiple-definition", "-z", "defs", "--soname", "libEGL.so", "-o"]).arg(ndk.join("libEGL.so"))
-        .args([work.join("live-egl.o"), work.join("egl.o"), ndk.join("libandroid.so"), bionic.join("lib64/bionic/libc.so"), bionic.join("lib64/bionic/libdl.so")]));
-    for list in ["ndk-combined-v1.sha256", "inflate.sha256"] { fs::remove_file(ndk.join(list)).unwrap(); }
+    run(tool("compat/build.sh").args([&rustc, &lld, &qemu, &bionic, &p.join("ndk")]));
     run(Command::new("cp").arg("-r").arg(&bionic).arg(p.join("bionic")));
 
     // Programs for this computer

@@ -56,7 +56,7 @@ fn pipes_never_block() {
     assert!(uptime() - start < 5_000_000_000);
     assert!(!pipe.write_all(&buffer), "more than fits");
     drop(File::create(&folder.path("file")).unwrap());
-    assert_eq!(ddb_system::GRAPHICS.waiting(), None);
+    assert_eq!(File::open(c"/dev/null").unwrap().waiting(), None, "not a pipe");
 }
 
 #[test]

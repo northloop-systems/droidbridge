@@ -195,7 +195,7 @@ fn running_ends_as_the_app_or_the_window_does() {
     };
     let (code, _, _, log) = run("", "", &["--title", "A game", "--size", "800x600", "--skip-library", "one", "--skip-library", "two", "--activity", "a.b.C"]);
     assert_eq!(code, 0);
-    for part in ["window: A game 800 600", "-Dddb.display=800x600", "-Dddb.activity=a.b.C", "-Dddb.skipLibraries=one,two", "org.example.app --installed-general-surface libmain.so", "--unshare-net --setenv ANDROID_ROOT", "no sound: hidden"] { assert!(log.contains(part), "{part}: {log}"); }
+    for part in ["window: A game 800 600", "-Dddb.display=800x600", "-Dddb.activity=a.b.C", "-Dddb.skipLibraries=one,two", "org.example.app libmain.so", "--unshare-net --setenv ANDROID_ROOT", "no sound: hidden"] { assert!(log.contains(part), "{part}: {log}"); }
     assert!(place.at("save").is_dir());
     assert_eq!(fs::metadata(place.at("log")).unwrap().permissions().mode() & 0o777, 0o600);
     // The window closes, and the app fails because of that.

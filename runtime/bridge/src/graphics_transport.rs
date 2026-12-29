@@ -1,54 +1,23 @@
-// Relay only bounded GLES records between EGL lifecycle markers. JNI and
-// audio remain on their existing protocols.
+//! Carries graphics commands from the app to the renderer. runtime/graphics/src/wire.rs has all commands.
 use std::io::{self, Read, Write};
-#[allow(dead_code)]
-#[path = "../../graphics/src/wire.rs"]
-mod wire;
-use wire::*;
 
-pub fn next_egl(
-    header: [u8; 24],
-    expected: u32,
-    guest: &mut impl Read,
-    replies: &mut impl Write,
-    renderer: &mut impl Write,
-    results: &mut impl Read,
-    bad_draw: bool,
-) -> io::Result<[u8; 24]> {
-    next_egl_inner(header, expected, false, false, guest, replies, renderer, results, bad_draw)
-}
+const LIMIT: usize = 16384;
+const CREATE_SHADER: u32 = 20;
+const SOURCE: u32 = 21;
+const SHADER_LOG: u32 = 24;
+const PROGRAM_LOG: u32 = 30;
+const DATA: u32 = 35;
+const ARRAYS: u32 = 42;
 
-/// A scoped installed context can choose to post again or terminate after
-/// a completed post. It cannot send arbitrary extra EGL lifecycle opcodes.
-pub(super) fn next_installed_present(
-    header: [u8; 24],
-    close_allowed: bool,
-    guest: &mut impl Read,
-    replies: &mut impl Write,
-    renderer: &mut impl Write,
-    results: &mut impl Read,
-) -> io::Result<[u8; 24]> {
-    next_egl_inner(header, 10, close_allowed, false, guest, replies, renderer, results, false)
-}
-
-pub(super) fn next_persistent_present(
-    header: [u8; 24], close_allowed: bool,
+/// Relays drawing commands until the next command about the window.
+pub(super) fn next(
+    mut header: [u8; 24], expected: u32, close_allowed: bool,
     guest: &mut impl Read, replies: &mut impl Write,
     renderer: &mut impl Write, results: &mut impl Read,
 ) -> io::Result<[u8; 24]> {
-    next_egl_inner(header, 10, close_allowed, true, guest, replies, renderer, results, false)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn next_egl_inner(
-    mut header: [u8; 24], expected: u32, close_allowed: bool, boundary_allowed: bool,
-    guest: &mut impl Read, replies: &mut impl Write,
-    renderer: &mut impl Write, results: &mut impl Read, bad_draw: bool,
-) -> io::Result<[u8; 24]> {
     for _ in 0..=1024 {
         let op = u32::from_le_bytes(header[..4].try_into().unwrap());
-        if op == expected || (close_allowed && expected == 10 && op == 11)
-            || (boundary_allowed && expected == 10 && op == 15) {
+        if op == expected || (expected == 10 && (op == 15 || close_allowed && op == 11)) {
             return Ok(header);
         }
         if !matches!(expected, 10 | 11) || !(CREATE_SHADER..=ARRAYS).contains(&op) {
@@ -60,23 +29,10 @@ fn next_egl_inner(
         }
         let mut bytes = vec![0; n];
         guest.read_exact(&mut bytes)?;
-        // Corrupt the real indexed draw, leaving the app's negative tests intact.
-        let corrupt = bad_draw && op == DRAW && header[8..12] == 6u32.to_le_bytes();
-        if corrupt {
-            header[8..12].copy_from_slice(&u32::MAX.to_le_bytes())
-        }
         renderer.write_all(&header)?;
         renderer.write_all(&bytes)?;
         let mut reply = [0; 12];
         results.read_exact(&mut reply)?;
-        if corrupt {
-            if reply[..4] == VALUE.to_le_bytes() {
-                return Err(io::Error::other("unsupported draw arguments"));
-            }
-            return Err(io::Error::other(
-                "negative count did not return GL_INVALID_VALUE",
-            ));
-        }
         let len = u32::from_le_bytes(reply[8..].try_into().unwrap()) as usize;
         if len > LIMIT || (len != 0 && !matches!(op, SHADER_LOG | PROGRAM_LOG)) {
             return Err(io::Error::other("invalid graphics reply"));
@@ -88,4 +44,40 @@ fn next_egl_inner(
         guest.read_exact(&mut header)?;
     }
     Err(io::Error::other("too many GLES requests"))
+}
+
+pub(super) fn words(header: &[u8; 24]) -> [u32; 6] {
+    std::array::from_fn(|i| u32::from_le_bytes(header[i * 4..i * 4 + 4].try_into().unwrap()))
+}
+
+pub(super) fn request(
+    guest: &mut impl Read,
+    replies: &mut impl Write,
+    renderer: &mut impl Write,
+    results: &mut impl Read,
+    expected: u32,
+    geometry: [u32; 3],
+) -> io::Result<()> {
+    let mut header = [0u8; 24];
+    guest.read_exact(&mut header)?;
+    let header = next(
+        header, expected, false, guest, replies, renderer, results,
+    )?;
+    let [generation, width, height] = geometry;
+    let correct = if expected == 4 {
+        [4, width, height, generation, 0, 0]
+    } else {
+        [expected, 0, 0, 0, 0, 0]
+    };
+    if words(&header) != correct {
+        return Err(io::Error::other("installed EGL operation disagrees with managed Surface receipt"));
+    }
+    renderer.write_all(&header)?;
+    let mut ack = [0u8; 4];
+    results.read_exact(&mut ack)?;
+    let expected_ack = if expected == 2 { 0x0105u32 } else { 1 };
+    if ack != expected_ack.to_le_bytes() {
+        return Err(io::Error::other("installed Surface renderer refused EGL operation"));
+    }
+    replies.write_all(&ack)
 }

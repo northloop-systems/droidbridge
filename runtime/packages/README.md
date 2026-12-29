@@ -39,31 +39,6 @@ authenticated view admitted a 478-file asset catalog. These are
 read-only integrity and asset-index observations, not boot, asset
 consumption in the game or offline-practice claims.
 
-## Authored checks
-
-The trusted reader is built from this checkout without installing
-anything. Select pinned Build-Tools 35.0.0 and Android platform 35
-from the [integrated fixture tooling](../../tools/integrated-boot/README.md).
-
-```sh
-cargo test --locked --offline \\
-  --test nested_apk --test packaged_assets
-cargo build --locked --offline \\
-  --bin ddb-nested-apk-reader
-bash runtime/packages/run-authored.sh target/debug/ddb-nested-apk-reader \\
-  "$sdk/build-tools/35.0.0" "$sdk/platforms/android-35/android.jar"
-```
-
-The full authored run creates temporary signed base and compressed
-split packages, proves sequential and real signed random access,
-streams the deterministic asset and independently compares its digest.
-It rejects altered signed bytes and separately valid but mismatched
-certificates. Only the generated APKs, signing keys and fixture source
-are used in this run; none are retained. Keep the Linux cloud disk
-reserve at least 2 GiB. Java/signature parsing and the Rust reader run
-headless in a separate no-egress namespace with resource limits and a
-single immutable local input mount.
-
 ## Signed install asset service
 
 `SignedAssetService` keeps every APK view open across official v2/v3 signature
@@ -130,6 +105,8 @@ compressed size plus the remaining outer replay envelope before CRC decoding.
 Read reserves requested size, maximum inner replay, and the remaining outer
 replay envelope, then settles against measured work *before* returning any
 payload. The existing raw Deflate per-view caps remain unchanged.
+
+The Rust side is tested with `cargo test --test nested_apk --test packaged_assets`.
 
 Compile host-only helper classes using the pinned `apksigner.jar`:
 
