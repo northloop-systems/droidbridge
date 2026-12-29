@@ -22,6 +22,22 @@ public abstract class ViewGroup extends View implements ViewParent {
         }
     }
 
+    /** Nothing leaves this space around a view free yet. */
+    public static class MarginLayoutParams extends LayoutParams {
+        public int leftMargin;
+        public int topMargin;
+        public int rightMargin;
+        public int bottomMargin;
+
+        public MarginLayoutParams(int width, int height) { super(width, height); }
+        public void setMargins(int left, int top, int right, int bottom) {
+            leftMargin = left;
+            topMargin = top;
+            rightMargin = right;
+            bottomMargin = bottom;
+        }
+    }
+
     public ViewGroup(Context context) { super(context); }
 
     public int getChildCount() { return children.size(); }

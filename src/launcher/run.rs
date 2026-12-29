@@ -25,7 +25,8 @@ pub fn output(command: &mut Command) -> Result<Vec<u8>> {
     let done = command.stdin(Stdio::null()).output().map_err(|e| format!("{:?}: {e}", command.get_program()))?;
     if done.status.success() { return Ok(done.stdout); }
     let complaint = String::from_utf8_lossy(&done.stderr);
-    let lines: Vec<_> = complaint.lines().collect();
+    // Where in Java it happened would leave no room for what happened.
+    let lines: Vec<_> = complaint.lines().filter(|line| !line.trim_start().starts_with("at ")).collect();
     Err(format!("a preparation step failed ({}): {}", done.status, lines[lines.len().saturating_sub(12)..].join("\n")).into())
 }
 

@@ -51,6 +51,16 @@ final class StageInstalledNativeTest {
         Check.fails(IOException.class, "must be empty", () -> put(stage, Set.of(), base().file(ARM + "libgame.so", game)));
     }
 
+    static void thoseForOtherProcessorsAreLeftOut() throws Exception {
+        Path stage = stage();
+        byte[] game = library(), other = library();
+        other[18] = 62; // The number of x86-64.
+        put(stage, Set.of(), base().file("lib/x86_64/libgame.so", other).file(ARM + "libgame.so", game).file("lib/x86_64/libmore.so", other));
+        Check.equal(List.of("libgame.so"), names(stage));
+        Check.equal(game, Files.readAllBytes(stage.resolve("libgame.so")));
+        refuses("not for arm64-v8a", base().file("lib/x86_64/libgame.so", other));
+    }
+
     static void someAreOpenedByName() throws Exception {
         Path stage = stage();
         put(stage, Set.of("libplugin.so"), base().file(ARM + "libgame.so", library()).file(ARM + "libplugin.so", library("libgame.so")));
@@ -58,7 +68,9 @@ final class StageInstalledNativeTest {
     }
 
     static void eachMustBeNeededAndThere() throws Exception {
-        refuses("libraries that nothing needs: [libother.so]", base().file(ARM + "libgame.so", library()).file(ARM + "libother.so", library()));
+        Path stage = stage();
+        put(stage, Set.of(), base().file(ARM + "libgame.so", library()).file(ARM + "libother.so", library("libunknown.so")));
+        Check.equal(List.of("libgame.so", "libother.so"), names(stage));
         refuses("the app has no library libgame.so", base().file(ARM + "libother.so", library()));
         refuses("missing library libother.so, which libgame.so needs", base().file(ARM + "libgame.so", library("libother.so")));
         refuses("unsupported or missing library libvulkan.so", base().file(ARM + "libgame.so", library("libvulkan.so")));
@@ -71,7 +83,7 @@ final class StageInstalledNativeTest {
         refuses("invalid library name libc.so", base().file(ARM + "libc.so", library()));
         refuses("invalid library name libddb_admitted_module.so", base().file(ARM + "libddb_admitted_module.so", library()));
         refuses("invalid library name notes.txt", base().file(ARM + "libgame.so", library()).file(ARM + "notes.txt", "text"));
-        refuses("another architecture", base().file("lib/other.txt", "text"));
+        refuses("unknown architecture", base().file("lib/other.txt", "text"));
         refuses("repeated, too many", base().file(ARM + "libgame.so", library()), TestFiles.split("a").file(ARM + "libgame.so", library()));
         TestFiles.Apk many = base();
         for (int i = 0; i < 33; i++) many.file(ARM + "liba" + i + ".so", library());

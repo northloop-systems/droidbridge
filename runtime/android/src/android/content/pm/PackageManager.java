@@ -65,7 +65,7 @@ public abstract class PackageManager {
         public long getValue() { return value; }
     }
 
-    public static class NameNotFoundException extends Exception {
+    public static class NameNotFoundException extends android.util.AndroidException {
         private static final long serialVersionUID = 1L;
         public NameNotFoundException() { super(); }
         public NameNotFoundException(String message) { super(message); }

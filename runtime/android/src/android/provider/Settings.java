@@ -6,7 +6,10 @@ import android.net.Uri;
 public final class Settings {
     private Settings() { }
 
-    public static final class System {
+    /** A table of the phone's settings. */
+    public static class NameValueTable { }
+
+    public static final class System extends NameValueTable {
         public static final String ACCELEROMETER_ROTATION = "accelerometer_rotation";
         public static final Uri CONTENT_URI = new Uri() {
             @Override public String toString() { return "content://settings/system"; }

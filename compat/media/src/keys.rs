@@ -1,0 +1,65 @@
+//! The names of the usual values.
+use core::ffi::{c_char, CStr};
+
+#[repr(transparent)]
+pub struct Key(*const c_char);
+// SAFETY: It points to a constant.
+unsafe impl Sync for Key {}
+impl Key { const fn new(name: &'static CStr) -> Self { Self(name.as_ptr()) } }
+
+macro_rules! keys { ($($key:ident $name:literal)*) => { $(#[no_mangle] pub static $key: Key = Key::new($name);)* }; }
+keys! {
+    AMEDIAFORMAT_KEY_AAC_PROFILE c"aac-profile"
+    AMEDIAFORMAT_KEY_BIT_RATE c"bitrate"
+    AMEDIAFORMAT_KEY_CHANNEL_COUNT c"channel-count"
+    AMEDIAFORMAT_KEY_CHANNEL_MASK c"channel-mask"
+    AMEDIAFORMAT_KEY_COLOR_FORMAT c"color-format"
+    AMEDIAFORMAT_KEY_DURATION c"durationUs"
+    AMEDIAFORMAT_KEY_FLAC_COMPRESSION_LEVEL c"flac-compression-level"
+    AMEDIAFORMAT_KEY_FRAME_RATE c"frame-rate"
+    AMEDIAFORMAT_KEY_HEIGHT c"height"
+    AMEDIAFORMAT_KEY_IS_ADTS c"is-adts"
+    AMEDIAFORMAT_KEY_IS_AUTOSELECT c"is-autoselect"
+    AMEDIAFORMAT_KEY_IS_DEFAULT c"is-default"
+    AMEDIAFORMAT_KEY_IS_FORCED_SUBTITLE c"is-forced-subtitle"
+    AMEDIAFORMAT_KEY_I_FRAME_INTERVAL c"i-frame-interval"
+    AMEDIAFORMAT_KEY_LANGUAGE c"language"
+    AMEDIAFORMAT_KEY_MAX_HEIGHT c"max-height"
+    AMEDIAFORMAT_KEY_MAX_INPUT_SIZE c"max-input-size"
+    AMEDIAFORMAT_KEY_MAX_WIDTH c"max-width"
+    AMEDIAFORMAT_KEY_MIME c"mime"
+    AMEDIAFORMAT_KEY_PUSH_BLANK_BUFFERS_ON_STOP c"push-blank-buffers-on-shutdown"
+    AMEDIAFORMAT_KEY_REPEAT_PREVIOUS_FRAME_AFTER c"repeat-previous-frame-after"
+    AMEDIAFORMAT_KEY_SAMPLE_RATE c"sample-rate"
+    AMEDIAFORMAT_KEY_WIDTH c"width"
+    AMEDIAFORMAT_KEY_STRIDE c"stride"
+    AMEDIAFORMAT_KEY_BITRATE_MODE c"bitrate-mode"
+    AMEDIAFORMAT_KEY_CAPTURE_RATE c"capture-rate"
+    AMEDIAFORMAT_KEY_COLOR_RANGE c"color-range"
+    AMEDIAFORMAT_KEY_COLOR_STANDARD c"color-standard"
+    AMEDIAFORMAT_KEY_COLOR_TRANSFER c"color-transfer"
+    AMEDIAFORMAT_KEY_COMPLEXITY c"complexity"
+    AMEDIAFORMAT_KEY_CSD c"csd"
+    AMEDIAFORMAT_KEY_CSD_0 c"csd-0"
+    AMEDIAFORMAT_KEY_CSD_1 c"csd-1"
+    AMEDIAFORMAT_KEY_CSD_2 c"csd-2"
+    AMEDIAFORMAT_KEY_DISPLAY_CROP c"crop"
+    AMEDIAFORMAT_KEY_DISPLAY_HEIGHT c"display-height"
+    AMEDIAFORMAT_KEY_DISPLAY_WIDTH c"display-width"
+    AMEDIAFORMAT_KEY_ENCODER_DELAY c"encoder-delay"
+    AMEDIAFORMAT_KEY_ENCODER_PADDING c"encoder-padding"
+    AMEDIAFORMAT_KEY_HDR_STATIC_INFO c"hdr-static-info"
+    AMEDIAFORMAT_KEY_LATENCY c"latency"
+    AMEDIAFORMAT_KEY_LEVEL c"level"
+    AMEDIAFORMAT_KEY_OPERATING_RATE c"operating-rate"
+    AMEDIAFORMAT_KEY_PCM_ENCODING c"pcm-encoding"
+    AMEDIAFORMAT_KEY_PRIORITY c"priority"
+    AMEDIAFORMAT_KEY_PROFILE c"profile"
+    AMEDIAFORMAT_KEY_ROTATION c"rotation-degrees"
+    AMEDIAFORMAT_KEY_SAR_HEIGHT c"sar-height"
+    AMEDIAFORMAT_KEY_SAR_WIDTH c"sar-width"
+    AMEDIAFORMAT_KEY_SLICE_HEIGHT c"slice-height"
+    AMEDIAFORMAT_KEY_TILE_HEIGHT c"tile-height"
+    AMEDIAFORMAT_KEY_TILE_WIDTH c"tile-width"
+    AMEDIAFORMAT_KEY_TRACK_ID c"track-id"
+}

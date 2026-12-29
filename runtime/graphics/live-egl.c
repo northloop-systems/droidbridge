@@ -38,7 +38,14 @@ unsigned eglChooseConfig(H d,const int *attrs,H *out,int max,int *count){
     if(out&&max>0)*out=(H)2;
     return 1;
 }
-H eglCreateContext(H d,H c,H share,const int *attrs){return (H)4;}
+static int problem=0x3000; // EGL_SUCCESS
+H eglCreateContext(H d,H c,H share,const int *attrs){
+    int version=1; // What it is unless the app says so.
+    for(;attrs&&*attrs!=0x3038;attrs+=2)if(*attrs==0x3098)version=attrs[1];
+    if(version>1)return (H)4;
+    problem=0x3005; // EGL_BAD_CONFIG; there is no OpenGL ES 1.
+    return 0;
+}
 H eglCreateWindowSurface(H d,H c,H w,const int *attrs){window=w;measure();return (H)3;}
 H eglCreatePbufferSurface(H d,H c,const int *a){return (H)5;}
 unsigned eglMakeCurrent(H d,H a,H b,H c){context=c;drawing=a;reading=b;measure();return 1;}
@@ -65,7 +72,7 @@ unsigned eglGetConfigAttrib(H d,H c,int a,int *v){
     }
     return 1;
 }
-int eglGetError(void){return 0x3000;}
+int eglGetError(void){int last=problem;problem=0x3000;return last;}
 H eglGetProcAddress(const char *n){return 0;}
 const char *eglQueryString(H d,int a){return "";}
 unsigned eglSurfaceAttrib(H d,H s,int a,int v){return 0;}

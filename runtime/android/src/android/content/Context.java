@@ -6,6 +6,7 @@ import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.media.AudioManager;
 import android.telephony.TelephonyManager;
+import ddb.runtime.SystemServices;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -25,6 +26,7 @@ public abstract class Context {
     private final AudioManager audio = new AudioManager();
     private final ClipboardManager clipboard = new ClipboardManager();
     private final TelephonyManager phone = new TelephonyManager();
+    private final SystemServices services = new SystemServices();
 
     public abstract Context getApplicationContext();
     public abstract String getPackageName();
@@ -50,7 +52,7 @@ public abstract class Context {
             case AUDIO_SERVICE: return audio;
             case CLIPBOARD_SERVICE: return clipboard;
             case TELEPHONY_SERVICE: return phone;
-            default: throw new UnsupportedOperationException("DroidBridge does not have Android's service " + name);
+            default: return services.find(name);
         }
     }
 }

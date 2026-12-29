@@ -2,13 +2,13 @@ package android.webkit;
 
 import android.content.Context;
 import android.net.Uri;
-import android.view.ViewGroup;
+import android.widget.AbsoluteLayout;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 
 /** Headless WebView shell. There is no renderer, navigation engine, or network transport. */
-public class WebView extends ViewGroup {
+public class WebView extends AbsoluteLayout {
     private final Thread owner = Thread.currentThread();
     private WebViewClient client = new WebViewClient();
     private boolean destroyed;

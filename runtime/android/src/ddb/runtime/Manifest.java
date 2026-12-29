@@ -57,12 +57,14 @@ final class Manifest {
         /** One or more, with semicolons between them. */
         final String authority;
         final int initOrder;
+        final boolean grantsUris;
         final Bundle metadata;
 
-        Provider(String name, String authority, int initOrder, Bundle metadata) {
+        Provider(String name, String authority, int initOrder, boolean grantsUris, Bundle metadata) {
             this.name = name;
             this.authority = authority;
             this.initOrder = initOrder;
+            this.grantsUris = grantsUris;
             this.metadata = metadata;
         }
     }
@@ -202,7 +204,8 @@ final class Manifest {
             if (authority.length() > MAX_AUTHORITIES || parts.length > MAX_AUTHORITY_COUNT) throw refuse("too many provider authorities");
             for (String part : parts)
                 if (!AUTHORITY.matcher(part).matches() || !authorities.add(part)) throw refuse("invalid or repeated provider authority");
-            found.add(new Provider(name, authority, number(child.android("initOrder"), 0), metadata(child)));
+            found.add(new Provider(name, authority, number(child.android("initOrder"), 0),
+                    flag(child.android("grantUriPermissions"), false), metadata(child)));
         }
         // Those with the same number stay in the order of the manifest.
         found.sort(Comparator.comparingInt((Provider provider) -> provider.initOrder).reversed());
@@ -232,9 +235,10 @@ final class Manifest {
             String key = text(child.android("name"));
             String value = child.android("value");
             String resource = child.android("resource");
-            if (key.isEmpty() || key.length() > MAX_NAME || all.size() == MAX_METADATA || all.containsKey(key)
+            if (key.isEmpty() || key.length() > MAX_NAME || all.size() == MAX_METADATA && !all.containsKey(key)
                     || (value == null) == (resource == null) || !child.children.isEmpty())
-                throw refuse("incomplete, repeated or too much metadata");
+                throw refuse("incomplete or too much metadata");
+            // As in Android, the last one with a name counts.
             put(all, key, resource != null ? (Object) XmlReport.resource(resource) : metadataValue(value));
         }
         return all;

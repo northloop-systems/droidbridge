@@ -1,4 +1,12 @@
 {
-    global: inflate; inflateEnd; inflateInit_; inflateInit2_; zlibVersion;
-    local: *;
+  global:
+    adler32; adler32_combine; adler32_z; compress; compress2; compressBound; crc32; crc32_combine;
+    crc32_combine_gen; crc32_combine_op; crc32_z; deflate; deflateBound; deflateCopy; deflateEnd;
+    deflateGetDictionary; deflateInit2_; deflateInit_; deflateParams; deflatePending; deflatePrime; deflateReset;
+    deflateResetKeep; deflateSetDictionary; deflateSetHeader; deflateTune; get_crc_table; inflate; inflateBack;
+    inflateBackEnd; inflateBackInit_; inflateCodesUsed; inflateCopy; inflateEnd; inflateGetDictionary;
+    inflateGetHeader; inflateInit2_; inflateInit_; inflateMark; inflatePrime; inflateReset; inflateReset2;
+    inflateResetKeep; inflateSetDictionary; inflateSync; inflateSyncPoint; inflateUndermine; inflateValidate;
+    uncompress; uncompress2; zError; zlibCompileFlags; zlibVersion;
+  local: *;
 };

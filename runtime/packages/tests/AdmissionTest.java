@@ -22,23 +22,33 @@ final class AdmissionTest {
     }
 
     static void theSignatureMustBeRight() throws Exception {
-        TestFiles.Apk other = TestFiles.base(), only2 = TestFiles.base(), only3 = TestFiles.base(), two = TestFiles.base();
+        TestFiles.Apk other = TestFiles.base(), old = TestFiles.base(), two = TestFiles.base();
         other.signers.set(0, "two");
-        only2.version3 = false;
-        only3.version2 = false;
+        old.version1 = true;
+        old.version2 = old.version3 = false;
         two.signers.add("two");
         two.version3 = false;
         refuses("signed by someone else", other);
-        refuses("versions 2 and 3", only2);
-        refuses("versions 2 and 3", only3);
+        // That one does not cover the whole file.
+        refuses("version 2 or 3", old);
         refuses("signature is not valid", two);
         Admission admission = new Admission(TestFiles.signer("one"));
         Check.fails(IOException.class, "signature is not valid", () -> admit(admission, TestFiles.base().unsigned(), null));
         Check.fails(IOException.class, "cannot be checked", () -> admit(admission, "This is not a ZIP file at all.".getBytes(), null));
     }
 
-    static void everyChangedByteIsNoticed() throws Exception {
-        byte[] good = TestFiles.base().file("assets/a", "some text").make();
+    static void oneNewSignatureIsEnough() throws Exception {
+        for (boolean third : new boolean[] {false, true}) {
+            TestFiles.Apk apk = TestFiles.base().file("assets/a", "some text");
+            apk.version2 = !third;
+            apk.version3 = third;
+            Check.that(!admit(new Admission(TestFiles.signer("one")), apk.make(), null), "version 3: " + third);
+            everyChangedByteIsNoticed(apk.make());
+        }
+    }
+
+    static void everyChangedByteIsNoticed() throws Exception { everyChangedByteIsNoticed(TestFiles.base().file("assets/a", "some text").make()); }
+    private static void everyChangedByteIsNoticed(byte[] good) throws Exception {
         Admission admission = new Admission(TestFiles.signer("one"));
         // Android does not check the padding inside the block with the signatures, which only it reads.
         ByteBuffer little = ByteBuffer.wrap(good).order(ByteOrder.LITTLE_ENDIAN);

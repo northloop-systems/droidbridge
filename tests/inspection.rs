@@ -466,12 +466,25 @@ fn archives_that_hide_something_are_refused() {
     let good = apk(&[("classes.dex", b"dex")]);
     let end = good.len() - 22;
     // Something before the archive, with every position corrected.
-    let mut before = [b"MZxx".as_slice(), &good].concat();
-    for at in central_entries(&good).into_iter().map(|c| c + 42).chain([end + 16]) {
-        let value = u32::from_le_bytes(good[at..at + 4].try_into().unwrap()) + 4;
-        before[at + 4..at + 8].copy_from_slice(&value.to_le_bytes());
+    let after = |start: &[u8]| {
+        let mut file = [start, &good].concat();
+        for at in central_entries(&good).into_iter().map(|c| c + 42).chain([end + 16]) {
+            let value = u32::from_le_bytes(good[at..at + 4].try_into().unwrap()) + start.len() as u32;
+            file[at + start.len()..at + start.len() + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        file
+    };
+    require_error(&dir.save("before.apk", &after(b"MZxx")), "prefixed ZIP");
+    // Android's build tools put an entry without a name there. Only that is fine.
+    let mut filler = [0; 40];
+    filler[..4].copy_from_slice(b"PK\x03\x04");
+    filler[28] = 10;
+    inspect(&dir.save("filler.apk", &after(&filler))).unwrap();
+    for (at, value) in [(0, b'M'), (18, 1), (22, 1), (26, 1), (28, 9)] {
+        let mut bad = filler;
+        bad[at] = value;
+        require_error(&dir.save("before.apk", &after(&bad)), "prefixed ZIP");
     }
-    require_error(&dir.save("before.apk", &before), "prefixed ZIP");
     // Two entries at one place.
     let mut twice = archive(&[("a", b"1"), ("b", b"1")], CompressionMethod::Stored);
     let second = central_entries(&twice)[1];

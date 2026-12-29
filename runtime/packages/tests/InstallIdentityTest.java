@@ -102,7 +102,7 @@ final class InstallIdentityTest {
         InstallIdentity needy = apk("", NONE, tag -> tag.flag("isSplitRequired", NEEDS_SPLITS, true).text("requiredSplitTypes", NEEDED, "base__abi"));
         InstallIdentity arm = apk("config.arm64_v8a", ARM, tag -> tag.text("splitTypes", TYPES, "base__abi")), bare = apk("config.arm64_v8a", ARM, tag -> tag.text("splitTypes", TYPES, "abi"));
         InstallIdentity ofFeature = apk("a.config", ARM, tag -> tag.plain("configForSplit", "a").text("splitTypes", TYPES, "a__abi"));
-        for (List<InstallIdentity> good : List.of(List.of(BASE), List.of(needy, arm), List.of(WITHOUT, bare), List.of(BASE, apk("config.en", NONE)),
+        for (List<InstallIdentity> good : List.of(List.of(BASE), List.of(apk("", Set.of("arm64-v8a", "x86"))), List.of(needy, arm), List.of(WITHOUT, bare), List.of(BASE, apk("config.en", NONE)),
                 List.of(BASE, feature("a"), feature("b", "a"), feature("c", "b"), ofFeature)))
             InstallIdentity.verify(good, "test.app");
     }
@@ -119,7 +119,7 @@ final class InstallIdentityTest {
         refuses("no base", apk("", ARM, tag -> tag.flag("isFeatureSplit", FEATURE, true)));
         refuses("the base needs others", apk("", ARM, tag -> tag.flag("isSplitRequired", NEEDS_SPLITS, true)));
         refuses("not for arm64-v8a", WITHOUT);
-        refuses("not for arm64-v8a", apk("", Set.of("arm64-v8a", "x86")));
+        refuses("not for arm64-v8a", apk("", Set.of("x86")));
         refuses("another version", BASE, apk("a", NONE, tag -> tag.number("versionCodeMajor", MAJOR, 1)));
         refuses("a split that needs others", BASE, apk("a", NONE, tag -> tag.flag("isSplitRequired", NEEDS_SPLITS, true)));
         refuses("one is missing", apk("", ARM, tag -> tag.text("requiredSplitTypes", NEEDED, "base__density")));

@@ -21,12 +21,12 @@ go back without starting again. How much it may decompress again has a limit.
 ## What is checked
 
 - The bundle is a file that cannot be written (`0400`), in a folder of this user alone (`0700`).
-- Each APK is signed in versions 2 and 3 of Android's signature, by the one signer that the
-  launcher knows for this app.
+- Each APK is signed in version 2 or 3 of Android's signature, which cover the whole file, by
+  the one signer that the launcher knows for this app.
 - All have the same package and version. There is one base, no split twice, everything that
-  the manifests ask for is there, and the libraries are for ARM64.
+  the manifests ask for is there, and there are libraries for ARM64. Those for other processors are left out.
 - An APK with only assets may be larger than one with code.
-- No asset is in two APKs, and every library is one that the app loads or that another needs.
+- No asset is in two APKs, and each library that the app starts with has all that it needs.
 
 ## Commands
 

@@ -16,14 +16,12 @@ final class ApkSignature {
 
     private ApkSignature() { }
 
-    /** Throws unless the APK is unchanged, and this certificate alone signed it in versions 2 and 3. */
+    /** Throws unless the APK is unchanged, and this certificate alone signed all of it, as versions 2 and 3 do. */
     static void check(ApkReader apk, byte[] certificate) throws IOException {
         DataSource source = new Part(apk, 0, apk.size);
-        // By its own manifest, version 3 alone may be enough for an APK.
-        check(new ApkVerifier.Builder(source), certificate);
-        ApkVerifier.Result both = check(new ApkVerifier.Builder(source).setMinCheckedPlatformVersion(FIRST_SDK), certificate);
-        if (!both.isVerifiedUsingV2Scheme() || !both.isVerifiedUsingV3Scheme())
-            throw new IOException("the APK must be signed in versions 2 and 3");
+        ApkVerifier.Result result = check(new ApkVerifier.Builder(source).setMinCheckedPlatformVersion(FIRST_SDK), certificate);
+        if (!result.isVerifiedUsingV2Scheme() && !result.isVerifiedUsingV3Scheme())
+            throw new IOException("the APK must be signed in version 2 or 3");
     }
 
     private static ApkVerifier.Result check(ApkVerifier.Builder verifier, byte[] certificate) throws IOException {

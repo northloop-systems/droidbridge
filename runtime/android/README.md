@@ -1,9 +1,9 @@
 # Android's Java classes
 
 `src/android` has the classes of Android that apps use, as far as DroidBridge has them.
-They are written for DroidBridge and follow Android's public documentation. An app can see
-that something is missing: a method that cannot do its work throws an exception, and does
-not pretend that it did.
+They are written for DroidBridge and follow Android's public documentation. Everything
+else of Android's list of classes is [added by the build](../api/README.md): it does
+nothing, and the log says once that the app used it (`DDB does not have ...`).
 
 `src/ddb` is what is behind them:
 

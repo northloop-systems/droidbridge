@@ -125,7 +125,9 @@ final class AppPackageManagerTest {
         Check.fails(IllegalStateException.class, "no Application yet", context::getApplicationContext);
         for (String service : new String[] {Context.AUDIO_SERVICE, Context.CLIPBOARD_SERVICE, Context.TELEPHONY_SERVICE})
             Check.that(context.getSystemService(service) == context.getSystemService(service), service);
-        Check.fails(UnsupportedOperationException.class, "service vibrator", () -> context.getSystemService("vibrator"));
+        Check.equal(null, context.getSystemService("none"));
+        // Only the build makes the class of this one.
+        Check.equal(null, context.getSystemService("vibrator"));
         Check.that(context.getTheme() == context.getTheme() && context.getContentResolver() == context.getContentResolver(), "always the same");
     }
 }

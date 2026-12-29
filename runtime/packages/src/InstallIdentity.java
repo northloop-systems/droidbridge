@@ -17,7 +17,7 @@ record InstallIdentity(String packageName, int version, int versionMajor, String
     private static final Pattern PACKAGE = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+");
     private static final Pattern SPLIT = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}");
     private static final int MAX_PACKAGE = 255;
-    private static final Set<String> ABIS = Set.of(ABI, "armeabi-v7a", "riscv64", "x86", "x86_64");
+    static final Set<String> ABIS = Set.of(ABI, "armeabi-v7a", "riscv64", "x86", "x86_64");
     /** Android goes by these numbers of its attributes, and not by their names. */
     private static final Map<String, Integer> NUMBERS = Map.of("name", 0x01010003, "hasCode", 0x0101000c,
             "versionCode", 0x0101021b, "versionCodeMajor", 0x01010576, "isFeatureSplit", 0x0101055b,
@@ -48,7 +48,7 @@ record InstallIdentity(String packageName, int version, int versionMajor, String
         InstallIdentity base = bySplit.get("");
         require(base != null && !base.feature && base.configOf.isEmpty() && base.uses.isEmpty(), "no base");
         require(!base.splitRequired || all.size() > 1, "the base needs others");
-        require(abis.equals(Set.of(ABI)), "not for " + ABI);
+        require(abis.contains(ABI), "not for " + ABI);
         Set<String> types = new HashSet<>();
         for (InstallIdentity apk : all) apk.verifyBeside(base, bySplit, types);
         for (InstallIdentity apk : all) require(types.containsAll(apk.requiredTypes), "one is missing");

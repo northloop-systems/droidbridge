@@ -57,13 +57,21 @@ c capture runtime/graphics/capture.c -O2
 link_library "$out/libGLESv2.so" "$work/capture.o"
 # As in Android, both versions of OpenGL ES are the same library.
 link_library "$out/libGLESv3.so" -rpath '$ORIGIN' "$out/libGLESv2.so"
+c gles1 runtime/graphics/gles1.c -O2 -Wall -Werror
+link_library "$out/libGLESv1_CM.so" -rpath '$ORIGIN' "$work/gles1.o" "$out/libGLESv2.so"
 
 RUSTC=$rustc offline "$(dirname -- "$rustc")/cargo" build --offline --locked --release \
     --manifest-path "$here/android-zlib/Cargo.toml" --target-dir "$work/zlib" --target aarch64-linux-android
 library libz --gc-sections --strip-all --whole-archive "$work/zlib/aarch64-linux-android/release/libddb_android_zlib.a" --no-whole-archive
-# See that it works on Android's own libraries.
+c stdcpp compat/stdcpp/stdcpp.c -O2 -Wall -Werror
+library libstdc++ "$work/stdcpp.o"
+# See that these work on Android's own libraries.
 c check compat/android-zlib/check.c -O2 -Wall -Werror
 mkdir "$work/check"
 cp -- "$out/libz.so" "$work/check/"
 link_program "$work/check/check" "$work/check.o" "$work/check/libz.so"
 run_program "$qemu" "$work/check" check
+c check-stdcpp compat/stdcpp/check.c -O2 -Wall -Werror
+cp -- "$out/libstdc++.so" "$work/check/"
+link_program "$work/check/check-stdcpp" "$work/check-stdcpp.o" "$work/check/libstdc++.so"
+run_program "$qemu" "$work/check" check-stdcpp

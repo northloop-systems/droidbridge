@@ -6,7 +6,7 @@ import android.view.ViewGroup;
 public class FrameLayout extends ViewGroup {
     public FrameLayout(Context context) { super(context); }
 
-    public static class LayoutParams extends ViewGroup.LayoutParams {
+    public static class LayoutParams extends ViewGroup.MarginLayoutParams {
         public static final int UNSPECIFIED_GRAVITY = -1;
         public int gravity;
 

@@ -67,6 +67,19 @@ fn directory<R: Read + Seek>(reader: &mut R, length: u64) -> io::Result<Director
     Ok(Directory { start: central_start, end: end_position, entries })
 }
 
+/// Android's build tools fill unused space at the start with a local entry that has no
+/// name and no data. Anything else there could make the file something other than a ZIP.
+fn is_filler<R: Read + Seek>(reader: &mut R, end: u64) -> io::Result<bool> {
+    if end < LOCAL_HEADER as u64 {
+        return Ok(false);
+    }
+    let mut header = [0; LOCAL_HEADER];
+    read_at(reader, 0, &mut header)?;
+    Ok(header.starts_with(b"PK\x03\x04")
+        && header[18..28] == [0; 10]
+        && LOCAL_HEADER as u64 + u64::from(le16(&header[28..])) == end)
+}
+
 struct Budget<R> {
     inner: R,
     remaining: u64,
@@ -308,7 +321,8 @@ impl<R: Read + Seek> Archive<R> {
             return Err(invalid("ZIP central entry count or size does not match records"));
         }
         occupied.sort_unstable();
-        if occupied.first().is_none_or(|entry| entry.0 != 0) {
+        let first = occupied.first().map_or(0, |entry| entry.0);
+        if first != 0 && !is_filler(&mut reader, first)? {
             return Err(invalid("prefixed ZIP archive is not supported"));
         }
         if occupied.windows(2).any(|w| w[0].1 > w[1].0) {

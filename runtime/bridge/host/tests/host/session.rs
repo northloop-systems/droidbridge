@@ -76,7 +76,7 @@ impl Session {
         fs::write(folder.path().join("declarations"), declarations).unwrap();
         // Java checks how the bridge uses it. The limit of one byte keeps the system from writing down
         // the memory of each Java that the bridge ends, which takes seconds.
-        let mut child = Command::new("prlimit").arg("--core=1").arg(java("java")).args(["-Xcheck:jni", "-Xmx128m", "-Xss256k", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-cp"]).arg(classes.join("api")).arg("ddb.runtime.BridgeDriver")
+        let mut child = Command::new("prlimit").arg("--core=1").arg(java("java")).args(["-Xcheck:jni", "-XX:-UsePerfData", "-Xmx128m", "-Xss256k", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-cp"]).arg(classes.join("api")).arg("ddb.runtime.BridgeDriver")
             .arg(library()).arg(classes.join("app")).arg("declarations").args(calls.iter().map(|call| call.replace("FOLDER", folder.path().to_str().unwrap())))
             .current_dir(folder.path()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(fs::File::create(folder.path().join("errors")).unwrap()).spawn().expect("the tests need Java 21 or newer");
         let (input, output) = (child.stdin.take(), BufReader::new(child.stdout.take().unwrap()));

@@ -84,6 +84,7 @@ final class AppPackageManager extends PackageManager {
         fill(info, provider.name, metadata, provider.metadata);
         info.authority = provider.authority;
         info.initOrder = provider.initOrder;
+        info.grantUriPermissions = provider.grantsUris;
         return info;
     }
 

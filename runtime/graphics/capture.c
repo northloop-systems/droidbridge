@@ -268,6 +268,7 @@ VECTOR(2)
 VECTOR(3)
 void glUniform1f(int loc,float v){glUniform1fv(loc,1,&v);}
 void glUniform4fv(int loc,int count,const float *p){if(full())return;say("DGL glUniform4fv %d %d ",loc,count);blob(p,16L*count);}
+void glUniform4f(int loc,float x,float y,float z,float w){float v[4]={x,y,z,w};glUniform4fv(loc,1,v);}
 void glUniformMatrix4fv(int loc,int count,B transpose,const float *p){if(full())return;say("DGL glUniformMatrix4fv %d %d %d ",loc,count,transpose);blob(p,64L*count);}
 void glUniformMatrix3fv(int loc,int count,B transpose,const float *p){if(full())return;say("DGL glUniformMatrix3fv %d %d %d ",loc,count,transpose);blob(p,36L*count);}
 #define INTEGERS(N) \

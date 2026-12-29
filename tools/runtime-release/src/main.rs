@@ -1,17 +1,20 @@
 //! Builds DroidBridge as one archive, with everything it needs to run an app: runtime-release OUT.tar.zst
-//! Needs five folders or files that are not in the repository:
+//! Needs six folders or files that are not in the repository:
 //!   DDB_BOOTSTRAP  target/bootstrap/install, from tools/bootstrap/run.sh
 //!   DDB_BIONIC     Android's own libraries, from tools/bionic/prepare.sh
 //!   DDB_JDK        the Temurin JDK archive pinned below; its Java runs anywhere
 //!   DDB_AAPT2      aapt2-8.7.3-12006047-linux.jar and
 //!   DDB_APKSIG     apksig-8.7.3.jar, both of com.android.tools.build in Google's
 //!                  Maven repository. The ones in Android's SDK may not be shared.
+//!   DDB_API        android.txt, the list of Android 15's classes, from
+//!                  https://android.googlesource.com/platform/prebuilts/sdk/+/refs/heads/main/35/public/api/android.txt
 use sha2::Digest;
 use std::{env, ffi::OsStr, fs, os::unix::{fs::{symlink, PermissionsExt}, process::CommandExt}, path::{Path, PathBuf}, process::Command};
 
 const JDK: &str = "bb8a93f9";
 const AAPT2: &str = "028916a040b5";
 const APKSIG: &str = "c070ed139462";
+const API: &str = "c90c76f4aba3";
 const MODULES: &str = "java.base,java.logging,java.xml,java.sql,java.naming,java.management,java.net.http,jdk.unsupported,jdk.crypto.ec,jdk.zipfs";
 
 /// Keeps the folders of the computer that builds out of the programs: the
@@ -122,13 +125,14 @@ fn main() {
     if env::args_os().next().is_some_and(|name| Path::new(&name).file_name() == Some("unshare".as_ref())) { unshare(); }
     let (b, bionic, jdk) = (input("DDB_BOOTSTRAP"), input("DDB_BIONIC"), input("DDB_JDK"));
     let (aapt2, apksig) = (input("DDB_AAPT2"), input("DDB_APKSIG"));
+    let api = input("DDB_API");
     let out = PathBuf::from(env::args_os().nth(1).expect("usage: runtime-release OUT.tar.zst"));
     let out = std::path::absolute(out).unwrap();
     let repo = fs::canonicalize(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap();
     let work = out.with_extension("work");
     if work.exists() { fs::remove_dir_all(&work).unwrap(); }
     let p = work.join("payload");
-    for folder in ["shim", "tmp", "jdk", "api", "payload/bin", "payload/java/broker", "payload/aapt", "payload/licenses", "payload/runtime"] { fs::create_dir_all(work.join(folder)).unwrap(); }
+    for folder in ["shim", "tmp", "jdk", "api", "complete", "payload/bin", "payload/java/broker", "payload/aapt", "payload/licenses", "payload/runtime"] { fs::create_dir_all(work.join(folder)).unwrap(); }
     symlink(env::current_exe().unwrap(), work.join("shim/unshare")).unwrap();
     env::set_var("PATH", format!("{}:{}", work.join("shim").display(), env::var("PATH").unwrap()));
     env::set_var("TMPDIR", work.join("tmp"));
@@ -136,7 +140,7 @@ fn main() {
     for (name, _) in env::vars() { if name.starts_with("CARGO_") && name != "CARGO_HOME" || ["RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTFLAGS", "TARGET", "HOST"].contains(&&*name) { env::remove_var(name); } }
 
     // Java
-    for (name, path, pin) in [("DDB_JDK", &jdk, JDK), ("DDB_AAPT2", &aapt2, AAPT2), ("DDB_APKSIG", &apksig, APKSIG)] {
+    for (name, path, pin) in [("DDB_JDK", &jdk, JDK), ("DDB_AAPT2", &aapt2, AAPT2), ("DDB_APKSIG", &apksig, APKSIG), ("DDB_API", &api, API)] {
         assert!(format!("{:x}", sha2::Sha256::digest(fs::read(path).unwrap())).starts_with(pin), "{name} is not the pinned file");
     }
     run(Command::new("tar").arg("-xzf").arg(&jdk).arg("-C").arg(work.join("jdk")).arg("--strip-components=1"));
@@ -144,6 +148,10 @@ fn main() {
     run(java("jlink").args(["--no-header-files", "--no-man-pages", "--strip-debug", "--add-modules", MODULES, "--output"]).arg(p.join("jre")));
     let java_sources = |folder: &str| { let mut found = Vec::new(); java_files(&repo.join(folder), &mut found); found.sort(); found };
     run(java("javac").args(["-source", "8", "-target", "8", "-Xlint:all,-options", "-Werror", "-d"]).arg(work.join("api")).args(java_sources("runtime/android/src")));
+    // What of Android's classes is still missing
+    let asm = ["--add-exports", "java.base/jdk.internal.org.objectweb.asm=ALL-UNNAMED", "--add-exports", "java.base/jdk.internal.org.objectweb.asm.tree=ALL-UNNAMED"];
+    run(java("javac").args(asm).args(["-Xlint:all", "-Werror", "-d"]).arg(work.join("complete")).args(java_sources("runtime/api/src")));
+    run(java("java").args(asm).arg("-cp").arg(work.join("complete")).arg("CompleteApi").arg(&api).arg(work.join("api")));
     run(java("jar").args(["--create", "--date=2020-01-01T00:00:00Z", "--file"]).arg(p.join("java/compat.jar")).arg("-C").arg(work.join("api")).arg("."));
     copy(&apksig, p.join("java/apksig.jar"));
     copy(b.join("dex2jvm.jar"), p.join("java/dex2jvm.jar"));

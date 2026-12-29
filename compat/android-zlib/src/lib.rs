@@ -1,6 +1,6 @@
 #![no_std]
 
-// Keep the guest's zlib ABI in a separate DSO with only the inflate exports.
+// Keep the guest's zlib ABI in a separate DSO with only its own exports. Those for gzip files (gz...) are missing.
 extern crate libz_rs_sys;
 
 use core::alloc::{GlobalAlloc, Layout};

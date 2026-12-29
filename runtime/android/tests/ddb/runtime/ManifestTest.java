@@ -79,8 +79,13 @@ final class ManifestTest {
         Check.equal(Set.of("text", "number", "hex", "flag", "part", "from", "id", "unity.splash-enable", "mine"), found.keySet());
     }
 
+    static void theLastMetadataWithANameCounts() {
+        Bundle found = read(app(metadata("a", "1"), metadata("b", "2"), metadata("a", "3"))).applicationMetadata;
+        Check.equal(3, found.getInt("a"));
+        Check.equal(2, found.size());
+    }
+
     static void refusesOddMetadata() {
-        refuses("metadata", app(metadata("a", "1"), metadata("a", "1")));
         refuses("metadata", app(metadata("", "1")));
         refuses("metadata", app(named("meta-data", "a")));
         refuses("metadata", app(metadata("a", "1").android("resource", "@0x7f010001")));

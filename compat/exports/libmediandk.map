@@ -1,10 +1,8 @@
 {
   global:
-    AMediaFormat_delete;
-    AMediaFormat_getInt32;
-    AMediaFormat_getInt64;
-    AMediaFormat_new;
-    AMediaFormat_setInt32;
-    AMediaFormat_setInt64;
+    AMEDIAFORMAT_KEY_*; AMediaCodec_*; AMediaDataSource_*; AMediaExtractor_*;
+    AMediaFormat_delete; AMediaFormat_getBuffer; AMediaFormat_getFloat; AMediaFormat_getInt32;
+    AMediaFormat_getInt64; AMediaFormat_getString; AMediaFormat_new; AMediaFormat_setBuffer;
+    AMediaFormat_setFloat; AMediaFormat_setInt32; AMediaFormat_setInt64; AMediaFormat_setString;
   local: *;
 };

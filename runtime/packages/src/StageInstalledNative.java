@@ -38,9 +38,9 @@ public final class StageInstalledNative {
     private static final Set<String> SYSTEM = Set.of("libc.so", "libdl.so", "libm.so");
     /** DroidBridge has these. */
     private static final Set<String> SUPPORTED = Set.of("liblog.so", "libandroid.so", "libEGL.so", "libGLESv2.so",
-            "libGLESv3.so", "libOpenSLES.so", "libmediandk.so", "libz.so");
+            "libGLESv3.so", "libGLESv1_CM.so", "libOpenSLES.so", "libmediandk.so", "libstdc++.so", "libz.so");
     /** Android has these too, and would never use an app's own instead. */
-    private static final Set<String> UNSUPPORTED = Set.of("libGLESv1_CM.so", "libOpenMAXAL.so", "libnativewindow.so",
+    private static final Set<String> UNSUPPORTED = Set.of("libOpenMAXAL.so", "libnativewindow.so",
             "libvulkan.so", "libjnigraphics.so", "libaaudio.so", "libcamera2ndk.so");
 
     private record Library(Path file, long size, ElfLibrary elf) { }
@@ -119,7 +119,7 @@ public final class StageInstalledNative {
             if (admission.admit(apk, copy)) return;
             int before = libraries.size();
             extract(copy);
-            require(admission.last().abis().equals(libraries.size() == before ? Set.of() : Set.of(InstallIdentity.ABI)),
+            require(admission.last().abis().contains(InstallIdentity.ABI) == libraries.size() > before,
                     "the APK's architectures are not those of its libraries");
         } finally {
             Files.delete(copy);
@@ -142,7 +142,9 @@ public final class StageInstalledNative {
     }
 
     private void extract(ZipFile zip, ZipEntry entry) throws IOException {
-        require(entry.getName().startsWith(FOLDER), "library of another architecture");
+        // An APK for all phones has the same libraries for other processors too.
+        if (InstallIdentity.ABIS.stream().anyMatch(abi -> !abi.equals(InstallIdentity.ABI) && entry.getName().startsWith("lib/" + abi + "/"))) return;
+        require(entry.getName().startsWith(FOLDER), "library of an unknown architecture");
         String name = entry.getName().substring(FOLDER.length());
         require(ElfLibrary.isFileName(name) && !isAndroids(name) && !name.equals(ENTRY_ALIAS), "invalid library name " + name);
         require(!libraries.containsKey(name) && libraries.size() < MAX_LIBRARIES && entry.getSize() <= ElfLibrary.MAX_SIZE
@@ -166,7 +168,7 @@ public final class StageInstalledNative {
         libraries.put(name, new Library(file, entry.getSize(), elf));
     }
 
-    /** Every library must be wanted, or needed by one that is. */
+    /** What is wanted, and all that it needs, must be there. An app may have others, which it can open later. */
     private Set<String> checkDependencies(Set<String> wanted, boolean sameFolder) throws IOException {
         Set<String> androids = new TreeSet<>();
         Set<String> done = new HashSet<>();
@@ -174,9 +176,6 @@ public final class StageInstalledNative {
             require(libraries.containsKey(name), "the app has no library " + name);
             follow(name, new HashSet<>(), done, androids, sameFolder);
         }
-        Set<String> unused = new TreeSet<>(libraries.keySet());
-        unused.removeAll(done);
-        require(unused.isEmpty(), "libraries that nothing needs: " + unused);
         return androids;
     }
 
