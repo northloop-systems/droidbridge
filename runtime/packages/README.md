@@ -118,10 +118,9 @@ Compile host-only helper classes using the pinned `apksigner.jar`:
       base.apk data.apk config.arm64_v8a.apk
 
 The Android-facing Java adapter is `ddb.assets.PipeAssetBackend` (JDK 21).
-The no_std native side is `compat/assets-abi/src/inherited_pipe.rs`, linked
-into the trusted ARM64/Bionic runtime. It must be attached to the runtime's
-actual Java AssetManager identity, not a fabricated JNI reference. The
-standalone host ABI fixture tests only a scoped witness identity.
+The ARM64 side is `compat/android/src/broker.rs`, part of `libandroid.so`. Its test
+app, `compat/android/tests/app/assets.rs`, reads from this service in the script below,
+and from a small stand-in with `cargo test --workspace`.
 
 Standalone authored package regression (not a real Android Activity launch):
 

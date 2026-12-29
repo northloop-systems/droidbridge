@@ -13,6 +13,10 @@ mod c {
         pub fn write(fd: c_int, from: *const c_void, size: usize) -> isize;
         pub fn ioctl(fd: c_int, request: c_int, ...) -> c_int;
         pub fn poll(entries: *mut Poll, count: usize, milliseconds: c_int) -> c_int;
+        pub fn eventfd(start: u32, flags: c_int) -> c_int;
+        pub fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
+        pub fn readlink(path: *const c_char, to: *mut u8, size: usize) -> isize;
+        pub fn signal(number: c_int, action: usize) -> usize;
         pub fn access(path: *const c_char, mode: c_int) -> c_int;
         pub fn clock_gettime(clock: c_int, out: *mut [i64; 2]) -> c_int;
         pub fn nanosleep(time: *const [i64; 2], left: *mut [i64; 2]) -> c_int;
@@ -25,12 +29,46 @@ mod c {
         pub fn free(block: *mut c_void);
         pub fn pthread_create(id: *mut usize, attributes: *const c_void, run: extern "C" fn(*mut c_void) -> *mut c_void, data: *mut c_void) -> c_int;
         pub fn pthread_join(id: usize, result: *mut *mut c_void) -> c_int;
+        pub fn pthread_key_create(key: *mut u32, end: extern "C" fn(*mut c_void)) -> c_int;
+        pub fn pthread_getspecific(key: u32) -> *mut c_void;
+        pub fn pthread_setspecific(key: u32, value: *const c_void) -> c_int;
         pub fn _exit(status: c_int) -> !;
         pub fn abort() -> !;
     }
 }
+
+// Each library for Android has these, and ends the app if something is wrong in it.
+#[cfg(target_os = "android")]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! { abort() }
+#[cfg(target_os = "android")]
+#[no_mangle]
+extern "C" fn rust_eh_personality() -> ! { abort() }
+
+/// A file to wait for: for what, and what is the case. A negative number is no file.
 #[repr(C)]
-struct Poll { fd: c_int, events: i16, revents: i16 }
+#[derive(Clone, Copy)]
+pub struct Poll { pub fd: c_int, pub events: i16, pub revents: i16 }
+/// Wait for one of them, forever if the time is negative. Returns how many are ready,
+/// and `None` if a signal came.
+pub fn poll(entries: &mut [Poll], milliseconds: i32) -> Option<usize> {
+    // SAFETY: There are that many entries.
+    usize::try_from(unsafe { c::poll(entries.as_mut_ptr(), entries.len(), milliseconds) }).ok()
+}
+/// Whether there is an open file with this number.
+pub fn is_open(fd: c_int) -> bool {
+    // SAFETY: This only asks for its flags.
+    unsafe { c::fcntl(fd, 1) >= 0 }
+}
+/// Which pipe the open file with this number is, if it is one without a name.
+pub fn pipe_number(fd: c_int) -> Option<u64> {
+    let (mut path, mut link) = (Text::<32>::new(), [0; 64]);
+    fmt::Write::write_fmt(&mut path, format_args!("/proc/self/fd/{fd}\0")).ok()?;
+    let path = CStr::from_bytes_with_nul(path.bytes()).ok()?;
+    // SAFETY: The path ends with a zero, and there is that much room.
+    let size = usize::try_from(unsafe { c::readlink(path.as_ptr(), link.as_mut_ptr(), link.len()) }).ok()?;
+    core::str::from_utf8(&link[..size]).ok()?.strip_prefix("pipe:[")?.strip_suffix(']')?.parse().ok()
+}
 
 /// An open file, closed when it is dropped.
 #[derive(Debug)]
@@ -54,6 +92,19 @@ impl File {
     /// A named pipe that never makes the caller wait. It is open for both
     /// directions, so it stays usable when the other side ends.
     pub fn pipe(path: &CStr) -> Option<Self> { Self::with(path, 0o4002) }
+    /// A counter that is ready to be read when something was written to it. It never
+    /// makes the caller wait.
+    pub fn event() -> Option<Self> {
+        // SAFETY: This only makes a new file.
+        let fd = unsafe { c::eventfd(0, 0o4000 | CLOSE_ON_EXEC) };
+        (fd >= 0).then_some(Self(fd))
+    }
+    /// One that this program was started with.
+    ///
+    /// # Safety
+    /// Nothing else may use or close this number.
+    pub const unsafe fn inherited(fd: c_int) -> Self { Self(fd) }
+    pub fn number(&self) -> c_int { self.0 }
 
     /// Some of what is there: zero bytes at the end, `None` if nothing can be read now.
     pub fn read(&self, to: &mut [u8]) -> Option<usize> {
@@ -68,6 +119,9 @@ impl File {
         }
         size
     }
+    /// Fill this, or say that it did not work.
+    #[must_use]
+    pub fn read_exact(&self, to: &mut [u8]) -> bool { self.read_all(to) == to.len() }
     /// Returns how much was written, `None` if nothing can be written now.
     pub fn write(&self, data: &[u8]) -> Option<usize> {
         // SAFETY: There are that many bytes.
@@ -99,6 +153,43 @@ impl Drop for File {
         // SAFETY: Only this object has the file, and it is gone after this.
         unsafe { c::close(self.0); }
     }
+}
+
+/// Text of a limited size.
+pub struct Text<const N: usize> { bytes: [u8; N], length: usize }
+impl<const N: usize> Default for Text<N> { fn default() -> Self { Self::new() } }
+impl<const N: usize> Text<N> {
+    pub const fn new() -> Self { Self { bytes: [0; N], length: 0 } }
+    pub fn bytes(&self) -> &[u8] { &self.bytes[..self.length] }
+    /// Returns whether there was room.
+    pub fn push(&mut self, byte: u8) -> bool {
+        let Some(place) = self.bytes.get_mut(self.length) else { return false; };
+        *place = byte;
+        self.length += 1;
+        true
+    }
+}
+impl<const N: usize> fmt::Write for Text<N> {
+    fn write_str(&mut self, text: &str) -> fmt::Result { if text.bytes().all(|b| self.push(b)) { Ok(()) } else { Err(fmt::Error) } }
+}
+/// A text from C, up to this size, and whether that is all of it.
+///
+/// # Safety
+/// It ends with a zero, and stays the same while it is used.
+pub unsafe fn text<'a>(start: *const c_char, most: usize) -> Option<(&'a [u8], bool)> {
+    if start.is_null() { return None; }
+    let start = start.cast::<u8>();
+    let (mut length, mut end) = (0, start);
+    let complete = loop {
+        // SAFETY: Everything before this is there and not the zero, so this is there too.
+        if unsafe { end.read() } == 0 { break true; }
+        if length == most { break false; }
+        length += 1;
+        // SAFETY: As above.
+        end = unsafe { end.add(1) };
+    };
+    // SAFETY: That many bytes were just read.
+    Some((unsafe { slice::from_raw_parts(start, length) }, complete))
 }
 
 /// Formatted text for a file, written in large pieces.
@@ -138,6 +229,11 @@ pub fn sleep(nanoseconds: i64) {
     let time = [nanoseconds.max(0) / 1_000_000_000, nanoseconds.max(0) % 1_000_000_000];
     // SAFETY: The time is valid, and nobody asks for what is left of it.
     unsafe { c::nanosleep(&time, ptr::null_mut()); }
+}
+/// From now on, writing to a pipe that nobody reads is an error and does not end the app.
+pub fn ignore_broken_pipes() {
+    // SAFETY: 1 stands for ignoring the signal, which is SIGPIPE.
+    unsafe { c::signal(13, 1); }
 }
 /// The number of this thread.
 pub fn thread() -> i32 {
@@ -249,6 +345,28 @@ impl Thread {
     pub fn join(self) {
         // SAFETY: The thread exists, since nothing else can have joined it.
         unsafe { c::pthread_join(self.0, ptr::null_mut()); }
+    }
+}
+
+/// A number that each thread has for itself, zero at first.
+pub struct Local { key: Once<u32>, end: extern "C" fn(*mut c_void) }
+impl Local {
+    /// When a thread ends, `end` gets its number, unless that is zero.
+    pub const fn new(end: extern "C" fn(*mut c_void)) -> Self { Self { key: Once::new(), end } }
+    pub fn get(&self) -> usize {
+        let Some(&key) = self.key.get() else { return 0; };
+        // SAFETY: The key exists.
+        unsafe { c::pthread_getspecific(key) }.addr()
+    }
+    #[must_use]
+    pub fn set(&self, value: usize) -> bool {
+        let make = || {
+            let mut key = 0;
+            // SAFETY: There is room for the key.
+            (unsafe { c::pthread_key_create(&mut key, self.end) } == 0).then_some(key)
+        };
+        // SAFETY: The key exists, and the value is only a number.
+        self.key.get_or(make).is_some_and(|&key| unsafe { c::pthread_setspecific(key, ptr::without_provenance(value)) } == 0)
     }
 }
 

@@ -1,0 +1,10 @@
+{
+  global:
+    AMediaFormat_delete;
+    AMediaFormat_getInt32;
+    AMediaFormat_getInt64;
+    AMediaFormat_new;
+    AMediaFormat_setInt32;
+    AMediaFormat_setInt64;
+  local: *;
+};

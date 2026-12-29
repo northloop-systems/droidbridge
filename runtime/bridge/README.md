@@ -34,5 +34,5 @@ straight to the launcher, through the pipe `/ddb-live/audio`.
 
 `tests/guest` runs the ARM64 side as a normal program with a pretend game (`tests/game`).
 `host` does so with the JVM side in a real Java, and needs Java 21 or newer; `supervisor`
-runs that program between two stand-ins. `jni` and `surface` are packages for the tests
-of `src/abi.rs` and `src/installed_surface.rs`. All of them run with `cargo test --workspace`.
+runs that program between two stand-ins. `jni` is a package for the tests
+of `src/abi.rs`. All of them run with `cargo test --workspace`.

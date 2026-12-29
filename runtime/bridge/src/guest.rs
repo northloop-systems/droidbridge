@@ -6,14 +6,6 @@ use core::ffi::{c_char, CStr};
 use ddb_system::{ERRORS, INPUT};
 use ddb_fixture_jni::{self as abi, Env, Handle, Invoke, Native, OnLoadFn, Vm};
 
-#[cfg(not(feature = "host"))]
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! { ddb_system::abort() }
-
-#[cfg(not(feature = "host"))]
-#[no_mangle]
-pub extern "C" fn rust_eh_personality() -> ! { ddb_system::abort() }
-
 /// A line for the log. Nothing can be done if that is gone.
 fn complain(message: &str) {
     let _ = ERRORS.write_all(message.as_bytes());

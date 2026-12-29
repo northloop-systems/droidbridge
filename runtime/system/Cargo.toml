@@ -12,6 +12,7 @@ test = false
 doctest = false
 
 [dev-dependencies]
+rustix = { version = "1", features = ["pipe"] }
 tempfile = "3"
 
 [lints.clippy]

@@ -1,7 +1,9 @@
 #![allow(clippy::unwrap_used)]
-use ddb_system::{default_variable, exists, sleep, spawn, thread, uptime, Block, File, Library, Mutex, Once, Writer};
+use ddb_system::{default_variable, exists, ignore_broken_pipes, is_open, pipe_number, poll, sleep, spawn, text, thread, uptime, Block, File, Library, Local, Mutex, Once, Poll, Text, Writer};
 use std::{ffi::{CStr, CString}, fmt::Write, os::unix::ffi::OsStrExt, path::PathBuf, process::Command, sync::atomic::{AtomicI32, Ordering}};
 
+/// For reading and for writing. No other program gets these.
+fn pipe() -> (std::fs::File, std::fs::File) { let (from, to) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap(); (from.into(), to.into()) }
 struct Folder(tempfile::TempDir);
 impl Folder {
     fn new() -> Self { Self(tempfile::tempdir().unwrap()) }
@@ -22,6 +24,7 @@ fn files_are_written_and_read() {
     assert_eq!((file.read(&mut some), &some), (Some(4), b"some"));
     let mut rest = [0; 100];
     assert_eq!((file.read_all(&mut rest), &rest[..5]), (5, &b" text"[..]));
+    assert!(!file.read_exact(&mut some) && File::open(&path).unwrap().read_exact(&mut some));
     assert!(file.write(b"x").is_none() && !file.write_all(b"x"));
     let mut few = [0; 3];
     assert_eq!(File::open(&path).unwrap().read_all(&mut few), 3);
@@ -146,4 +149,81 @@ fn a_value_is_made_once() {
     }).unwrap()).collect();
     for thread in threads { thread.join(); }
     assert_eq!((VALUE.get(), MADE.load(Ordering::Relaxed)), (Some(&7), 1));
+}
+
+#[test]
+fn one_waits_for_many_files() {
+    let (a, b) = (File::event().unwrap(), File::event().unwrap());
+    let entry = |fd| Poll { fd, events: 1, revents: 0 };
+    let mut entries = [entry(a.number()), entry(-1), entry(b.number())];
+    assert_eq!((poll(&mut entries, 0), poll(&mut [], 1)), (Some(0), Some(0)));
+    let add = |file: &File| assert!(file.write_all(&2u64.to_ne_bytes()));
+    add(&b);
+    add(&b);
+    assert_eq!((poll(&mut entries, -1), entries.map(|entry| entry.revents)), (Some(1), [0, 0, 1]));
+    let mut count = [0; 8];
+    assert_eq!((b.read(&mut count), u64::from_ne_bytes(count), b.read(&mut count)), (Some(8), 4, None));
+    // The system refuses this many.
+    assert_eq!(poll(&mut vec![entry(-1); 2_000_000], 0), None);
+}
+
+#[test]
+fn numbers_of_files_are_recognised() {
+    use std::os::fd::{AsRawFd, IntoRawFd};
+    let ((from, to), (other, _to)) = (pipe(), pipe());
+    let [a, b, c] = [from.as_raw_fd(), to.as_raw_fd(), other.as_raw_fd()].map(pipe_number);
+    assert!(a.is_some() && a == b && a != c);
+    let file = std::fs::File::open("/dev/null").unwrap();
+    assert!(is_open(file.as_raw_fd()) && pipe_number(file.as_raw_fd()).is_none());
+    // No process has so many.
+    assert!([-1, i32::MAX].iter().all(|&fd| !is_open(fd) && pipe_number(fd).is_none()));
+    // SAFETY: Nothing else has it now.
+    let own = unsafe { File::inherited(to.into_raw_fd()) };
+    assert!(own.write_all(b"x"));
+    drop(own);
+    let mut all = String::new();
+    std::io::Read::read_to_string(&mut &from, &mut all).unwrap();
+    assert_eq!(all, "x", "it was closed");
+}
+
+#[test]
+fn a_broken_pipe_is_an_error() {
+    // Rust ignores these by itself, so the test needs one that does not.
+    const NAME: &str = "a_broken_pipe_is_an_error";
+    if let Ok(how) = std::env::var("DDB_SYSTEM_PIPE") {
+        extern "C" { fn signal(number: i32, action: usize) -> usize; }
+        // SAFETY: Zero is what a program starts with.
+        unsafe { signal(13, 0); }
+        if how == "ignore" { ignore_broken_pipes(); }
+        let (from, to) = pipe();
+        drop(from);
+        // SAFETY: Nothing else has it now.
+        let to = unsafe { File::inherited(std::os::fd::IntoRawFd::into_raw_fd(to)) };
+        assert_eq!(to.write(b"x"), None);
+        return;
+    }
+    let end = |how| std::os::unix::process::ExitStatusExt::signal(&Command::new(std::env::current_exe().unwrap()).args([NAME, "--exact"]).env("DDB_SYSTEM_PIPE", how).output().unwrap().status);
+    assert_eq!((end("ignore"), end("")), (None, Some(13)));
+}
+
+#[test]
+fn texts_have_a_limit() {
+    let mut some = Text::<4>::default();
+    assert!(some.push(b'a') && write!(some, "{}", 12).is_ok() && write!(some, "34").is_err() && !some.push(b'b'));
+    assert_eq!(some.bytes(), b"a123");
+    // SAFETY: Each text here is null or ends with a zero.
+    let text = |start, most| unsafe { text(start, most) };
+    assert_eq!((text(std::ptr::null(), 5), text(c"".as_ptr(), 0)), (None, Some((&b""[..], true))));
+    assert_eq!([0, 2, 3, 9].map(|most| text(c"abc".as_ptr(), most)), [Some((&b""[..], false)), Some((b"ab", false)), Some((b"abc", true)), Some((b"abc", true))]);
+}
+
+#[test]
+fn each_thread_has_its_own_number() {
+    static ENDED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    extern "C" fn end(value: *mut std::ffi::c_void) { ENDED.lock().push(value.addr()); }
+    static OWN: Local = Local::new(end);
+    assert_eq!(OWN.get(), 0);
+    let own = |value: usize| std::thread::spawn(move || { assert!(OWN.get() == 0 && OWN.set(value)); OWN.get() });
+    assert_eq!([7, 0, 8].map(|value| own(value).join().unwrap()), [7, 0, 8]);
+    assert_eq!((OWN.get(), &**ENDED.lock()), (0, &[7, 8][..]));
 }

@@ -1,0 +1,29 @@
+# The release builds this for ARM64 with rustc directly; this is for the tests.
+[package]
+name = "ddb-android"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+[lib]
+name = "ddb_android"
+test = false
+doctest = false
+
+[[bin]]
+name = "asset-app"
+path = "tests/app/assets.rs"
+test = false
+
+[dependencies]
+ddb_system = { package = "ddb-system", path = "../../runtime/system" }
+
+[dev-dependencies]
+command-fds = "0.3"
+rustix = { version = "1", features = ["pipe"] }
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"

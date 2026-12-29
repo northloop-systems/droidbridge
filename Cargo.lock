@@ -102,8 +102,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "ddb-configuration"
-version = "0.1.0"
+name = "ddb-android"
+version = "0.0.0"
+dependencies = [
+ "command-fds",
+ "ddb-system",
+ "rustix",
+]
 
 [[package]]
 name = "ddb-fixture-jni"
@@ -119,13 +124,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ddb-installed-surface"
-version = "0.0.0"
-dependencies = [
- "ddb-native-window",
-]
-
-[[package]]
 name = "ddb-live-jni"
 version = "0.0.0"
 dependencies = [
@@ -134,8 +132,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "ddb-native-window"
-version = "0.1.0"
+name = "ddb-log"
+version = "0.0.0"
+dependencies = [
+ "ddb-system",
+]
+
+[[package]]
+name = "ddb-media"
+version = "0.0.0"
+dependencies = [
+ "ddb-system",
+]
 
 [[package]]
 name = "ddb-opensles"
@@ -159,6 +167,7 @@ dependencies = [
 name = "ddb-system"
 version = "0.0.0"
 dependencies = [
+ "rustix",
  "tempfile",
 ]
 

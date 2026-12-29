@@ -9,13 +9,6 @@ use core::{ffi::c_void, ptr};
 use ddb_system::Mutex;
 use player::{Callback, Player, MAX_BUFFERS, MAX_BYTES};
 
-#[cfg(target_os = "android")]
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! { ddb_system::abort() }
-#[cfg(target_os = "android")]
-#[no_mangle]
-pub extern "C" fn rust_eh_personality() -> ! { ddb_system::abort() }
-
 /// A pointer that never changes, to something that never changes.
 #[repr(transparent)]
 pub struct Fixed<T: 'static>(&'static T);
