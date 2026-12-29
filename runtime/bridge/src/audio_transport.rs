@@ -57,7 +57,7 @@ pub(super) fn capture_installed(mut input: impl Read, mut replies: impl Write) -
     replies.write_all(&ACK.to_le_bytes())?;
     for count in 0..=512 {
         input.read_exact(&mut word)?;
-        if word == AUDIO_END.to_le_bytes() && count > 0 {
+        if word == AUDIO_END.to_le_bytes() {
             replies.write_all(&ACK.to_le_bytes())?;
             let mut extra = [0; 1];
             if input.read(&mut extra)? != 0 { return Err(io::Error::other("audio data after terminal receipt")); }

@@ -1,101 +1,85 @@
-//! Fixed, owned Linux pipe endpoints for the two isolated asset clients.
-use std::{
-    fs, io, os::{fd::{AsRawFd, FromRawFd, OwnedFd, RawFd}, unix::{fs::{FileTypeExt, MetadataExt}, process::CommandExt}},
-    process::Command,
-};
+//! The pipes over which both sides get the app's files, and the one for sound. They have
+//! fixed numbers, on which the programs agree: 3 to 6 here, then 3 and 4 in each side.
+use std::{fs, io, os::{fd::{AsRawFd, FromRawFd, OwnedFd, RawFd}, unix::{fs::{FileTypeExt, MetadataExt}, process::CommandExt}}, process::Command};
 
 const F_GETFL: i32 = 3;
 const F_DUPFD_CLOEXEC: i32 = 1030;
 const O_ACCMODE: i32 = 3;
 const O_RDONLY: i32 = 0;
 const O_WRONLY: i32 = 1;
+const O_CLOEXEC: i32 = 0o2000000;
+/// Above all the numbers that a side may get.
+const ABOVE: i32 = 9;
 
 extern "C" {
     fn fcntl(fd: i32, command: i32, ...) -> i32;
-    fn pipe2(fds: *mut i32, flags: i32) -> i32;
+    fn pipe2(fds: *mut [RawFd; 2], flags: i32) -> i32;
     fn dup2(old: i32, new: i32) -> i32;
 }
 
-pub struct Endpoints {
-    request: OwnedFd,
-    reply: OwnedFd,
-}
+/// What a system call gave, or why it failed.
+fn check(result: i32) -> io::Result<i32> { if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) } }
+fn wrong<T>(why: &str) -> io::Result<T> { Err(io::Error::new(io::ErrorKind::InvalidInput, why)) }
 
-fn valid(fd: RawFd, access: i32) -> io::Result<(u64, u64)> {
-    // FIFO metadata is checked on the nominated open descriptor, never on a
-    // path accepted from a package. Alternatives like sockets aren't admitted.
+/// One side's ends.
+pub struct Endpoints { request: OwnedFd, reply: OwnedFd }
+
+/// Which pipe this is, if it is one with this direction.
+fn identify(fd: RawFd, access: i32) -> io::Result<(u64, u64)> {
     let state = fs::metadata(format!("/proc/self/fd/{fd}"))?;
-    if !state.file_type().is_fifo() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "asset endpoint is not a pipe"));
-    }
-    let flags = unsafe { fcntl(fd, F_GETFL) };
-    if flags < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if flags & O_ACCMODE != access {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "asset pipe direction mismatch"));
-    }
+    if !state.file_type().is_fifo() { return wrong("asset endpoint is not a pipe"); }
+    // SAFETY: This only asks for a number.
+    if check(unsafe { fcntl(fd, F_GETFL) })? & O_ACCMODE != access { return wrong("asset pipe direction mismatch"); }
     Ok((state.dev(), state.ino()))
 }
 
+/// A copy that no other program gets by accident, and that is in no side's way.
 fn duplicate(fd: &OwnedFd) -> io::Result<OwnedFd> {
-    let copy = unsafe { fcntl(fd.as_raw_fd(), F_DUPFD_CLOEXEC, 9i32) };
-    if copy < 0 { return Err(io::Error::last_os_error()); }
-    // fcntl returned an independent locally owned copy.
+    // SAFETY: The descriptor is open.
+    let copy = check(unsafe { fcntl(fd.as_raw_fd(), F_DUPFD_CLOEXEC, ABOVE) })?;
+    // SAFETY: It is new, so nothing else owns it.
     Ok(unsafe { OwnedFd::from_raw_fd(copy) })
 }
 
-/// Called at supervisor entry, before it creates any children or stdio pipes.
-/// The trusted orchestrator transfers ownership of this exact fixed layout.
+/// The pipes that this program was started with, for Java and for the app. This comes
+/// before anything else opens a file.
 pub fn take_inherited() -> io::Result<(Endpoints, Endpoints)> {
-    let mut seen = [(0, 0); 4];
-    for (i, (fd, access)) in [(3, O_WRONLY), (4, O_RDONLY), (5, O_WRONLY), (6, O_RDONLY)].into_iter().enumerate() {
-        let inode = valid(fd, access)?;
-        if seen[..i].contains(&inode) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "asset pipe alias"));
-        }
-        seen[i] = inode;
+    let mut seen = Vec::new();
+    for (fd, access) in [(3, O_WRONLY), (4, O_RDONLY), (5, O_WRONLY), (6, O_RDONLY)] {
+        let pipe = identify(fd, access)?;
+        if seen.contains(&pipe) { return wrong("asset pipe alias"); }
+        seen.push(pipe);
     }
-    // The explicitly enabled fixture mode owns FDs 3..6. Retain only
-    // close-on-exec copies above the child target slots before spawning.
-    let [jr, jp, ar, ap] = unsafe { [3, 4, 5, 6].map(|fd| OwnedFd::from_raw_fd(fd)) };
-    let jvm = Endpoints { request: duplicate(&jr)?, reply: duplicate(&jp)? };
-    let arm = Endpoints { request: duplicate(&ar)?, reply: duplicate(&ap)? };
-    drop((jr, jp, ar, ap));
-    Ok((jvm, arm))
+    // SAFETY: They are open, and nothing in this program owns them yet.
+    let [java_request, java_reply, app_request, app_reply] = [3, 4, 5, 6].map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+    Ok((Endpoints { request: duplicate(&java_request)?, reply: duplicate(&java_reply)? }, Endpoints { request: duplicate(&app_request)?, reply: duplicate(&app_reply)? }))
 }
 
-/// One private service peer created by the trusted supervisor. The child
-/// only inherits request-write/reply-read; the host owns the opposite pair.
+fn pipe() -> io::Result<[OwnedFd; 2]> {
+    let mut pair = [-1; 2];
+    // SAFETY: There is room for both numbers.
+    check(unsafe { pipe2(&mut pair, O_CLOEXEC) })?;
+    // SAFETY: Both are new, so nothing else owns them.
+    Ok(pair.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) }))
+}
+/// Pipes to a service in this program: the side's ends, and the service's.
 pub fn create_service() -> io::Result<(Endpoints, fs::File, fs::File)> {
-    fn pipe() -> io::Result<[OwnedFd; 2]> {
-        let mut pair = [-1; 2];
-        // Linux O_CLOEXEC means no ambient descriptor inheritance.
-        if unsafe { pipe2(pair.as_mut_ptr(), 0x80000) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(unsafe { pair.map(|fd| OwnedFd::from_raw_fd(fd)) })
-    }
     let [read_request, write_request] = pipe()?;
     let [read_reply, write_reply] = pipe()?;
-    let peer = Endpoints { request: duplicate(&write_request)?, reply: duplicate(&read_reply)? };
-    Ok((peer, fs::File::from(read_request), fs::File::from(write_reply)))
+    Ok((Endpoints { request: duplicate(&write_request)?, reply: duplicate(&read_reply)? }, read_request.into(), write_reply.into()))
 }
 
 impl Endpoints {
-    pub fn install(self, command: &mut Command) { self.install_at(command, 3, 4); }
-
-    pub fn install_at(self, command: &mut Command, request: RawFd, reply: RawFd) {
-        // Command prepares ordinary stdio before pre_exec. Our copies are
-        // deliberately above both target slots and are closed on successful
-        // exec, including endpoints owned by the other child.
-        unsafe {
-            command.pre_exec(move || {
-                if dup2(self.request.as_raw_fd(), request) < 0 || dup2(self.reply.as_raw_fd(), reply) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+    /// Gives them to a program that will be started. This program's own copies go away with the command.
+    pub fn install(self, command: &mut Command, request: RawFd, reply: RawFd) {
+        let give = move || {
+            for (from, to) in [(&self.request, request), (&self.reply, reply)] {
+                // SAFETY: Neither number is of anything that the new program still needs.
+                check(unsafe { dup2(from.as_raw_fd(), to) })?;
+            }
+            Ok(())
+        };
+        // SAFETY: Between fork and exec this only makes system calls, and allocates nothing.
+        unsafe { command.pre_exec(give) };
     }
 }

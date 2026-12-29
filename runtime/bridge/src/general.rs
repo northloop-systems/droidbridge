@@ -4,10 +4,12 @@ pub const MAX_CLASSES: usize = 32;
 pub const MAX_METHODS: usize = 128;
 pub const MAX_CALLS: usize = 1024;
 pub const MAX_PLAN_BYTES: usize = 32768;
-pub const APP_REF_VOID: usize = 43;
-pub const APP_REF_BOOL: usize = 44;
+pub const ASSETS_VOID: usize = 43;
+/// These two have the name of one of the app's classes in them.
+pub const APP_REF_VOID: usize = 44;
+pub const APP_REF_BOOL: usize = 45;
 pub const MAX_DESCRIPTOR: usize = 246;
-pub const SIGNATURES: [&[u8]; 43] = [
+pub const SIGNATURES: [&[u8]; APP_REF_VOID] = [
     b"()V\0", b"()I\0", b"()J\0", b"()Z\0",
     b"(I)V\0", b"(I)I\0", b"(I)J\0", b"(I)Z\0",
     b"(J)V\0", b"(J)I\0", b"(J)J\0", b"(J)Z\0",
@@ -21,6 +23,7 @@ pub const SIGNATURES: [&[u8]; 43] = [
     b"(Ljava/lang/String;)Z\0",
     b"(IIII)V\0", b"(JJJJ)V\0",
     b"(JLjava/lang/Class;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;\0",
+    b"(Landroid/content/res/AssetManager;)V\0",
 ];
 
 pub const REFLECTION: usize = 42;
@@ -222,7 +225,7 @@ impl Call {
                      && usize::try_from(a).ok().and_then(|n| array_hex_len(input, n)).is_some())
             },
             25 | 26 => no_ref && a == 0 && b == 0 && c == 0,
-            29 | 35 => self.kind == REF_ASSET && self.owner == NO_OWNER && !self.alias
+            29 | 35 | ASSETS_VOID => self.kind == REF_ASSET && self.owner == NO_OWNER && !self.alias
                 && self.utf16 == 0 && self.utf8 == 0 && a == 0 && b == 0 && c == 0,
             30 => no_ref && a == 0 && b == 0 && c == 0,
             31 => string && a == 0 && b == 0 && c == 0,
@@ -237,6 +240,15 @@ impl Call {
                 && (-1..=REFLECTION_ARGS as i64).contains(&c),
             _ => false,
         }
+    }
+}
+
+/// As `parse` reads it.
+impl core::fmt::Display for Call {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        let [a, b, c] = self.args;
+        write!(f, "{a} {b} {c} {} {} {} {} {}", self.kind, self.owner, u8::from(self.alias), self.utf16, self.utf8)?;
+        self.trailing_scalar().map_or(Ok(()), |last| write!(f, " {last}"))
     }
 }
 

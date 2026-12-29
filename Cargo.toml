@@ -8,7 +8,7 @@ publish = false
 default-run = "droidbridge"
 
 [workspace]
-members = ["runtime/system", "runtime/bridge", "runtime/bridge/jni", "runtime/bridge/surface", "runtime/bridge/tests/game", "compat/configuration", "compat/native-window", "compat/opensles"]
+members = ["runtime/system", "runtime/bridge", "runtime/bridge/jni", "runtime/bridge/host", "runtime/bridge/supervisor", "runtime/bridge/surface", "runtime/bridge/tests/game", "compat/configuration", "compat/native-window", "compat/opensles"]
 exclude = ["tools", "compat/android-zlib"]
 
 [dependencies]

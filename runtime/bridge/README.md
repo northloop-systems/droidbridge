@@ -5,7 +5,7 @@ connect them:
 
 | | |
 | --- | --- |
-| `src/supervisor.rs` | starts both sides and carries what they say; also receives sound |
+| `src/supervisor.rs` | starts both sides and carries what they say (`relay.rs`, `side.rs`); also receives sound |
 | `src/host.rs` | a JNI library in the JVM: registers the app's native methods and passes calls on |
 | `src/guest.rs` | the ARM64 program that loads the app's library and gives it a JNI environment |
 | `src/installed_*.rs` | parts of Android's libraries that need the bridge: windows, assets, logs |
@@ -32,5 +32,6 @@ Sound and assets have their own pipes, files 3 to 6 of the ARM64 program.
 ## Tests
 
 `tests/guest` runs the ARM64 side as a normal program with a pretend game (`tests/game`).
-`jni` and `surface` are packages for the tests of `src/abi.rs` and
-`src/installed_surface.rs`. All of them run with `cargo test --workspace`.
+`host` does so with the JVM side in a real Java, and needs Java 21 or newer; `supervisor`
+runs that program between two stand-ins. `jni` and `surface` are packages for the tests
+of `src/abi.rs` and `src/installed_surface.rs`. All of them run with `cargo test --workspace`.

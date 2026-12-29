@@ -1,48 +1,29 @@
-//! Only the native frame's object references may be used. HotSpot owns all
-//! local references until this frame returns. No guest address enters JNI.
-use super::{abi, g, no_exception, read_line, request, Env, Handle, Outcome};
-use std::{io::{BufRead, Write}, ptr};
+//! While a native method for reflection runs, the ARM64 side may look at the objects it
+//! got. It knows them by the number of a place; no address goes over the wire.
+use super::{g, jni::{Jni, Object}, wire, Returned};
+use std::io::{BufRead, Write};
 
-pub(super) unsafe fn serve(
-    env: *mut Env, receiver: Handle, inputs: [Handle; 3], length: i64,
-    reader: &mut impl BufRead, writer: &mut impl Write,
-) -> Option<Outcome> {
-    let table = abi::table(env)?;
-    let mut slots = [ptr::null_mut(); g::REFLECTION_SLOTS];
-    slots[1] = receiver;
-    slots[2..5].copy_from_slice(&inputs);
+pub(super) fn serve<'j>(jni: Jni<'j>, given: [Option<Object<'j>>; 4], reader: &mut impl BufRead, writer: &mut impl Write) -> Option<Returned<'j>> {
+    let mut places = [const { None }; g::REFLECTION_SLOTS];
+    for (place, object) in places[1..].iter_mut().zip(given) { *place = object; }
     let mut next = 5;
     for _ in 0..g::REFLECTION_STEPS {
-        let line = read_line(reader).ok()?;
-        let (op, a, b) = g::reflection_command(line.as_bytes())?;
-        let target = slots[a];
-        if a != 0 && target.is_null() { return None; }
-        let value = match op {
-            b'Z' => return Some(Outcome::Reference(target)),
-            b'D' => { slots[a] = ptr::null_mut(); 0 }
-            b'S' => {
-                if b != 0 && slots[b].is_null() { return None; }
-                usize::from(table.is_same_object?(env, target, slots[b]) != 0)
-            }
+        let (does, a, b) = g::reflection_command(wire::line(reader)?.as_bytes())?;
+        // The first place is for null. Any other must hold something to be used.
+        if a != 0 && places[a].is_none() || does == b'S' && b != 0 && places[b].is_none() { return None; }
+        let found = match does {
+            b'Z' => return Some(Returned::Object(places[a].take())),
+            b'D' => { places[a] = None; None }
+            b'C' => Some(jni.class_of(places[a].as_ref()?)?),
+            b'E' => jni.element(places[a].as_ref()?, i32::try_from(b).ok()?)?,
             _ => {
-                let result = match op {
-                    b'C' => table.get_object_class?(env, target),
-                    b'E' if (b as i64) < length => table.get_object_array_element?(env, target, b as i32),
-                    _ => return None,
-                };
-                if !no_exception(table, env) { return None; }
-                if result.is_null() {
-                    if op != b'E' { return None; }
-                    0
-                } else {
-                    *slots.get_mut(next)? = result;
-                    next += 1;
-                    next - 1
-                }
+                let same = match (&places[a], &places[b]) { (Some(a), Some(b)) => jni.same(a, b)?, (None, None) => true, _ => false };
+                wire::say(writer, &format!("V{}\n", u8::from(same)))?;
+                continue;
             }
         };
-        if !no_exception(table, env) { return None; }
-        request(writer, &format!("V{value:x}")).ok()?;
+        let place = if found.is_some() { *places.get_mut(next)? = found; next += 1; next - 1 } else { 0 };
+        wire::say(writer, &format!("V{place:x}\n"))?;
     }
     None
 }

@@ -52,7 +52,7 @@ fn block(rate: u32, channels: u32, samples: &[u8]) -> Vec<u8> {
 
 fn supervisor(args: &[String]) {
     pipes();
-    let live = PathBuf::from(env::var_os("DDB_LIVE").unwrap());
+    let live = env::current_dir().unwrap().join("live");
     eprintln!("bridge: {}", args.join(" "));
     let write = |name: &str, data: &[u8]| fs::File::options().write(true).open(live.join(name)).unwrap().write_all(data).unwrap();
     let wait = |ms| sleep(Duration::from_millis(ms));

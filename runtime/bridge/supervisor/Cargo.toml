@@ -1,0 +1,31 @@
+# The release builds this with rustc directly; this is for the tests.
+[package]
+name = "ddb-supervisor"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+autotests = false
+
+[[bin]]
+name = "supervisor"
+path = "../src/supervisor.rs"
+test = false
+
+[[bin]]
+name = "side"
+path = "tests/side.rs"
+test = false
+
+[[test]]
+name = "supervisor"
+path = "tests/supervisor/main.rs"
+
+[dependencies]
+ddb_fixture_jni = { package = "ddb-fixture-jni", path = "../jni" }
+ddb_opensles = { package = "ddb-opensles", path = "../../../compat/opensles" }
+
+[dev-dependencies]
+command-fds = "0.3"
+rustix = { version = "1", features = ["pipe"] }
+tempfile = "3"

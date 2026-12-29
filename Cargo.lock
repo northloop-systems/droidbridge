@@ -126,12 +126,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "ddb-live-jni"
+version = "0.0.0"
+dependencies = [
+ "ddb-fixture-jni",
+ "tempfile",
+]
+
+[[package]]
 name = "ddb-native-window"
 version = "0.1.0"
 
 [[package]]
 name = "ddb-opensles"
 version = "0.1.0"
+
+[[package]]
+name = "ddb-supervisor"
+version = "0.0.0"
+dependencies = [
+ "command-fds",
+ "ddb-fixture-jni",
+ "ddb-opensles",
+ "rustix",
+ "tempfile",
+]
 
 [[package]]
 name = "ddb-system"

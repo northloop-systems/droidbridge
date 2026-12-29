@@ -265,7 +265,7 @@ pub extern "C" fn ddb_installed_audio_finish() -> i32 {
     if with_state(|s| {
         // Never report success while an application owns a live object or
         // worker. Destroy waits for every callback and transport transaction.
-        if !s.admitted || s.failed || s.sequence == 0 || s.worker != 0 || s.busy
+        if !s.admitted || s.failed || s.worker != 0 || s.busy
             || s.joining || s.objects != [ABSENT; 3] { return PRECONDITIONS; }
         s.admitted = false;
         SUCCESS

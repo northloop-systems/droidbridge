@@ -176,7 +176,7 @@ impl Target {
             4..=7 => simple!(self, env; a as i32 => i32),
             8..=11 => simple!(self, env; a => i64),
             12..=15 => simple!(self, env; a as u8 => u8),
-            16 | 21 | 35 | 36 | g::APP_REF_VOID => { native!(self, env; object => Handle; ()); 0 }
+            16 | 21 | 35 | 36 | g::ASSETS_VOID | g::APP_REF_VOID => { native!(self, env; object => Handle; ()); 0 }
             17 => { native!(self, env; a as i32 => i32, object => Handle, b => i64; ()); 0 }
             18 => { native!(self, env; a as i32 => i32, b as i32 => i32; ()); 0 }
             19 => { native!(self, env; a => i64, b => i64; ()); 0 }
