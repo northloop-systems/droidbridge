@@ -5,7 +5,6 @@ use ddb_system::Library;
 
 const NO_WINDOWS: i32 = 26;
 const NO_ASSETS: i32 = 27;
-const NO_AUDIO: i32 = 28;
 
 /// What the launcher's own libraries offer. Surfaces and assets that a call gets
 /// are usable from `begin` to `end`.
@@ -16,7 +15,6 @@ pub(super) struct Services {
     asset_begin: unsafe extern "C" fn(Handle, Handle) -> i32,
     asset_end: unsafe extern "C" fn(Handle, Handle) -> i32,
     asset_finish: Finish,
-    audio_finish: Finish,
 }
 type Finish = unsafe extern "C" fn() -> i32;
 /// `T` must be the type of that function.
@@ -29,7 +27,6 @@ impl Services {
     pub unsafe fn open() -> Result<Self, i32> {
         let started = |library, name| function::<Finish>(library, name).filter(|start| start() == 0).map(|_| ());
         let android = Library::open(c"/fixture/libandroid.so").ok_or(NO_WINDOWS)?;
-        let audio = || Library::open(c"/fixture/libOpenSLES.so");
         let surface = || Some((function(android, c"ddb_surface_persistent_begin")?, function(android, c"ddb_surface_persistent_end")?, function(android, c"ddb_surface_persistent_finish")?));
         let (surface_begin, surface_end, surface_finish) = surface().ok_or(NO_WINDOWS)?;
         let assets = || {
@@ -37,9 +34,7 @@ impl Services {
             Some((function(android, c"ddb_installed_asset_scope_begin")?, function(android, c"ddb_installed_asset_scope_end")?, function(android, c"ddb_installed_asset_session_end")?))
         };
         let (asset_begin, asset_end, asset_finish) = assets().ok_or(NO_ASSETS)?;
-        let sound = || { let audio = audio()?; started(audio, c"ddb_installed_audio_start")?; function(audio, c"ddb_installed_audio_finish") };
-        let audio_finish = sound().ok_or(NO_AUDIO)?;
-        Ok(Self { surface_begin, surface_end, surface_finish, asset_begin, asset_end, asset_finish, audio_finish })
+        Ok(Self { surface_begin, surface_end, surface_finish, asset_begin, asset_end, asset_finish })
     }
 }
 
@@ -62,7 +57,6 @@ pub(super) unsafe fn run(env: *mut Env, services: &Services) -> Option<()> {
     // A real app may read all its assets by itself.
     let good = (services.surface_finish)() == 0 && !threads::failed() && (used_assets || live())
         && (services.asset_finish)() == 0 && wire::say(format_args!("ASSET_END_ACK"))
-        && (services.audio_finish)() == 0 && wire::say(format_args!("AUDIO_END_ACK"))
         && count > 0 && wire::say(format_args!("GENERAL_END"));
     good.then_some(())
 }

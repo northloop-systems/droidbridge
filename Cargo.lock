@@ -140,6 +140,10 @@ version = "0.1.0"
 [[package]]
 name = "ddb-opensles"
 version = "0.1.0"
+dependencies = [
+ "ddb-system",
+ "tempfile",
+]
 
 [[package]]
 name = "ddb-supervisor"
@@ -147,7 +151,6 @@ version = "0.0.0"
 dependencies = [
  "command-fds",
  "ddb-fixture-jni",
- "ddb-opensles",
  "rustix",
  "tempfile",
 ]

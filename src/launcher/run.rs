@@ -240,7 +240,6 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
         let mut bridge = tied(runtime.join("runtime/supervisor"));
         bridge.arg(java.get_program()).args(java.get_args())
             .arg("--").arg(guest.get_program()).args(guest.get_args())
-            .arg("--").arg(dir.join("sound.wav"))
             .current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log("app.log")?);
         channels(&mut bridge, [java_request, java_response, native_request, native_response])?;
         let mut bridge = Group::start(bridge)?;

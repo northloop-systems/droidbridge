@@ -1,9 +1,6 @@
 use command_fds::{CommandFdExt, FdMapping};
 use std::{fs, io::{BufRead, BufReader, Read, Write}, net::Shutdown, os::unix::net::{UnixListener, UnixStream}, path::Path, process::{Child, Command, ExitStatus, Stdio}, thread, time::{Duration, Instant}};
 
-pub const START: &str = "31535541";
-pub const END: &str = "31455541";
-
 /// Java or the app, as the supervisor sees it.
 pub struct Side(BufReader<UnixStream>);
 impl Side {
@@ -21,8 +18,8 @@ impl Side {
 }
 
 pub struct Session { pub folder: tempfile::TempDir, child: Child, pub java: Side, pub app: Option<Side>, app_at: UnixListener }
-pub struct Options<'a> { pub java_code: &'a str, pub app_code: &'a str, pub sound: &'a [&'a str] }
-pub const USUAL: Options = Options { java_code: "0", app_code: "0", sound: &[START, END] };
+pub struct Options<'a> { pub java_code: &'a str, pub app_code: &'a str }
+pub const USUAL: Options = Options { java_code: "0", app_code: "0" };
 
 /// Two classes with a method for each way in which a call can go.
 pub const PLAN: &str = "2 14\ngame/A\ngame/B\n0 S none ()V\n0 S number (I)I\n0 S text (Ljava/lang/String;)V\n0 S two (ILjava/lang/String;Ljava/lang/String;J)V\n\
@@ -45,8 +42,10 @@ fn accept(at: &UnixListener) -> Side {
 pub fn supervisor(folder: &Path, arguments: &[&str], pipes: &[i32]) -> Child {
     let mut command = Command::new(env!("CARGO_BIN_EXE_supervisor"));
     command.args(arguments).current_dir(folder).stdin(Stdio::null()).stdout(fs::File::create(folder.join("out")).unwrap()).stderr(fs::File::create(folder.join("errors")).unwrap());
+    // Programs of other tests, which start at the same time, must not get them.
+    let pipe = || rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
     // Those of the asset service: Java's request and response, then the app's.
-    let [one, two] = [(); 2].map(|()| { let (a, b) = (rustix::pipe::pipe().unwrap(), rustix::pipe::pipe().unwrap()); [a.1, b.0] });
+    let [one, two] = [(); 2].map(|()| { let (a, b) = (pipe(), pipe()); [a.1, b.0] });
     let ends: Vec<_> = one.into_iter().chain(two).collect();
     let mappings = pipes.iter().zip(3..).map(|(&pipe, child_fd)| FdMapping { parent_fd: ends[pipe as usize].try_clone().unwrap(), child_fd }).collect();
     command.fd_mappings(mappings).unwrap();
@@ -66,7 +65,7 @@ impl Session {
         let folder = tempfile::tempdir().unwrap();
         let (java_at, app_at) = (UnixListener::bind(folder.path().join("java")).unwrap(), UnixListener::bind(folder.path().join("app")).unwrap());
         let side = env!("CARGO_BIN_EXE_side");
-        let arguments = [&[side, "java", options.java_code, "--", side, "app", options.app_code][..], options.sound, &["--", "sound.wav"]].concat();
+        let arguments = [side, "java", options.java_code, "--", side, "app", options.app_code];
         let child = supervisor(folder.path(), &arguments, &[0, 1, 2, 3]);
         let java = accept(&java_at);
         Self { folder, child, java, app: None, app_at }
@@ -88,7 +87,7 @@ impl Session {
     pub fn close(mut self, result: &str) -> Self {
         self.java.say("JVM_DONE\n");
         self.app().hears("END");
-        self.app().say("ASSET_END_ACK\nAUDIO_END_ACK\nGENERAL_END\n");
+        self.app().say("ASSET_END_ACK\nGENERAL_END\n");
         self.app().hang_up();
         self.java.hears("INSTALLED_ACK");
         self.java.say(result);

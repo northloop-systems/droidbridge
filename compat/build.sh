@@ -58,8 +58,12 @@ library libGLESv2 "$work/capture.o"
 # As in Android, both versions of OpenGL ES are the same library.
 library libGLESv3 -rpath '$ORIGIN' "$out/libGLESv2.so"
 
-rust ddb_installed_audio compat/opensles/src/lib.rs
-library libOpenSLES -rpath '$ORIGIN' "$work/ddb_installed_audio.o"
+offline "$rustc" --edition=2021 --target=aarch64-linux-android --crate-type rlib -D warnings -C panic=abort \
+    -C relocation-model=pic -C opt-level=2 --crate-name ddb_system "$repo/runtime/system/src/lib.rs" -o "$work/libddb_system.rlib"
+offline "$rustc" --edition=2021 --target=aarch64-linux-android --crate-type staticlib -D warnings -C panic=abort \
+    -C relocation-model=pic -C opt-level=2 --crate-name ddb_opensles --extern "ddb_system=$work/libddb_system.rlib" \
+    "$here/opensles/src/lib.rs" -o "$work/opensles.a"
+library libOpenSLES --whole-archive "$work/opensles.a" --no-whole-archive "$bionic/lib64/bionic/libdl.so"
 rust ddb_media_format compat/media-format/src/lib.rs
 library libmediandk -rpath '$ORIGIN' "$work/ddb_media_format.o"
 

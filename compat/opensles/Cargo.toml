@@ -1,3 +1,4 @@
+# The release builds this for ARM64 with rustc directly; this is for the tests.
 [package]
 name = "ddb-opensles"
 version = "0.1.0"
@@ -6,8 +7,19 @@ rust-version = "1.85"
 publish = false
 
 [lib]
-path = "src/lib.rs"
+test = false
+doctest = false
 
-[features]
-default = ["host"]
-host = []
+[[bin]]
+name = "sound-app"
+path = "tests/app/player.rs"
+test = false
+
+[dependencies]
+ddb_system = { package = "ddb-system", path = "../../runtime/system" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

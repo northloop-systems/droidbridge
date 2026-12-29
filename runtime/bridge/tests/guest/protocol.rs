@@ -24,7 +24,7 @@ fn a_game_must_have_what_it_declared() {
 
 #[test]
 fn missing_libraries_are_noticed() {
-    for (name, code) in [("app", 29), ("libandroid.so", 26), ("libOpenSLES.so", 28), ("libddb_admitted_module.so", 21)] {
+    for (name, code) in [("app", 29), ("libandroid.so", 26), ("libddb_admitted_module.so", 21)] {
         let setup = Setup::new();
         fs::remove_file(setup.at("fixture").join(name)).unwrap();
         setup.raw(PLAN).fails(code, "");

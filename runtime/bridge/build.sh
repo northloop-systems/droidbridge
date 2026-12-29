@@ -21,9 +21,7 @@ rust() {
 }
 rust ddb_fixture_jni rlib runtime/bridge/src/abi.rs libddb_host_jni.rlib
 rust ddb_live_jni cdylib runtime/bridge/src/host.rs libddb_live_jni.so --extern "ddb_fixture_jni=$out/libddb_host_jni.rlib"
-rust ddb_opensles rlib compat/opensles/src/lib.rs libddb_opensles.rlib --cfg 'feature="host"'
-rust supervisor bin runtime/bridge/src/supervisor.rs supervisor \
-    --extern "ddb_opensles=$out/libddb_opensles.rlib" --extern "ddb_fixture_jni=$out/libddb_host_jni.rlib"
+rust supervisor bin runtime/bridge/src/supervisor.rs supervisor --extern "ddb_fixture_jni=$out/libddb_host_jni.rlib"
 
 android=(--target=aarch64-linux-android -C relocation-model=pic -C opt-level=2)
 rust ddb_fixture_jni rlib runtime/bridge/src/abi.rs libddb_guest_jni.rlib "${android[@]}"

@@ -1,5 +1,5 @@
-//! OpenSL ES 1.0.1 C ABI subset, against NDK r26 SLES headers.
-//! Unsupported vtable slots are intentionally null; this is fixture-only.
+//! The part of the C interface of OpenSL ES 1.0.1 that is implemented, as in the headers
+//! of NDK r26. A function that is missing here is null.
 use core::ffi::c_void;
 
 pub type ResultCode = u32;
@@ -17,13 +17,7 @@ pub const PLAYING: u32 = 3;
 pub const PCM: u32 = 2;
 pub const OUTPUT_MIX: u32 = 4;
 pub const ANDROID_SIMPLE_QUEUE: u32 = 0x800007bd;
-pub const RATE_MILLIHZ: u32 = 48_000_000;
-pub const CHANNELS: u32 = 2;
-pub const SAMPLE_BITS: u32 = 16;
-pub const STEREO_MASK: u32 = 3;
 pub const LITTLE_ENDIAN: u32 = 2;
-pub const MAX_BUFFERS: usize = 2;
-pub const MAX_PCM_BYTES: usize = 1920;
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -60,11 +54,6 @@ pub struct PcmFormat {
     pub bits_per_sample: u32, pub container_size: u32, pub channel_mask: u32,
     pub endianness: u32,
 }
-pub const STEREO_PCM16_48K: PcmFormat = PcmFormat {
-    format_type: PCM, num_channels: CHANNELS, samples_per_sec: RATE_MILLIHZ,
-    bits_per_sample: SAMPLE_BITS, container_size: SAMPLE_BITS, channel_mask: STEREO_MASK,
-    endianness: LITTLE_ENDIAN,
-};
 #[repr(C)]
 pub struct DataSource { pub locator: *mut c_void, pub format: *mut c_void }
 #[repr(C)]

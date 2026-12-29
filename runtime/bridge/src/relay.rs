@@ -1,8 +1,8 @@
 //! Carries each call of a native method from Java to the app's ARM64 side, and the
 //! result back. Neither side is trusted to keep to the rules, so all is checked.
-use super::{asset_pipes::{self, Endpoints}, audio_transport::{self, AudioStream}, side::Side, Result};
+use super::{asset_pipes::Endpoints, side::Side, Result};
 use ddb_fixture_jni::general::{self as g, Plan};
-use std::{ffi::OsString, fs, io::{self, Write}, path::Path, thread::{self, JoinHandle}};
+use std::{ffi::OsString, io::{self, Write}};
 
 /// What follows a word in a line, if it is right.
 fn after<'a, T>(line: &'a [u8], word: &[u8], parse: impl FnOnce(&mut dyn Iterator<Item = &'a [u8]>) -> Option<T>) -> Option<T> {
@@ -76,19 +76,8 @@ fn call(plan: &Plan, line: &[u8], java: &mut Side, app: &mut Side) -> Result<()>
     Ok(())
 }
 
-/// Receives sound for as long as the app holds its end of the pipe.
-struct Listener(Option<JoinHandle<io::Result<AudioStream>>>);
-impl Listener {
-    fn finish(mut self) -> Result<AudioStream> {
-        let thread = self.0.take().ok_or("installed audio worker missing")?;
-        Ok(thread.join().map_err(|_| "installed audio worker panicked")??)
-    }
-}
-impl Drop for Listener { fn drop(&mut self) { if let Some(thread) = self.0.take() { let _ = thread.join(); } } }
-
 /// The rest of the app's life.
-pub fn run(java: &[OsString], app: &[OsString], (java_assets, app_assets): (Endpoints, Endpoints), sound: &Path) -> Result<()> {
-    if sound.try_exists()? { return Err("the output already exists".into()); }
+pub fn run(java: &[OsString], app: &[OsString], (java_assets, app_assets): (Endpoints, Endpoints)) -> Result<()> {
     let mut java = Side::start(java, |command| java_assets.install(command, 3, 4))?;
     java.hear("JVM_GENERAL")?;
     let mut lines = Vec::new();
@@ -99,10 +88,7 @@ pub fn run(java: &[OsString], app: &[OsString], (java_assets, app_assets): (Endp
         lines.last().map(Vec::len)
     }).ok_or("invalid general JNI declaration plan")?;
 
-    let (audio, request, reply) = asset_pipes::create_service()?;
-    // Before the app, so that on a failure the app ends first, and then this.
-    let listener = Listener(Some(thread::Builder::new().name("installed-audio".into()).spawn(move || audio_transport::capture_installed(request, reply))?));
-    let mut app = Side::start(app, |command| { app_assets.install(command, 3, 4); audio.install(command, 5, 6); })?;
+    let mut app = Side::start(app, |command| app_assets.install(command, 3, 4))?;
     for line in &lines { app.write(line)?; }
     app.flush()?;
     app.hear("GENERAL_READY").map_err(|error| format!("multi-class guest JNI_OnLoad registration not accepted: {error}"))?;
@@ -122,13 +108,11 @@ pub fn run(java: &[OsString], app: &[OsString], (java_assets, app_assets): (Endp
     }
     if calls == 0 { return Err("no multi-class native call executed".into()); }
     app.say("END")?;
-    for word in ["ASSET_END_ACK", "AUDIO_END_ACK", "GENERAL_END"] { app.hear(word)?; }
+    for word in ["ASSET_END_ACK", "GENERAL_END"] { app.hear(word)?; }
     if app.finish(0)?.is_none() { return Err("multi-class ARM64 process did not finish cleanly".into()); }
-    let audio = listener.finish()?;
     java.say("INSTALLED_ACK")?;
     let result = java.finish(4096)?.filter(|result| !result.is_empty()).ok_or("multi-class JVM did not complete bounded managed frame")?;
-    audio.write_wav(&mut fs::File::create_new(sound)?)?;
-    eprintln!("DDB installed multi-class native session: {calls} completed ARM64 calls, {} captured PCM frames", audio.frames());
+    eprintln!("DDB installed multi-class native session: {calls} completed ARM64 calls");
     io::stdout().write_all(&result)?;
     Ok(())
 }

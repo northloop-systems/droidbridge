@@ -9,7 +9,7 @@ impl Setup {
         let setup = Self { folder: tempfile::tempdir().unwrap(), extra: Vec::new() };
         for name in ["fixture", "live", "save"] { fs::create_dir(setup.at(name)).unwrap(); }
         fs::copy(env!("PRETEND_GAME"), setup.at("fixture/libddb_admitted_module.so")).unwrap();
-        for name in ["libandroid.so", "libOpenSLES.so", "libEGL.so"] { fs::hard_link(setup.at("fixture/libddb_admitted_module.so"), setup.at("fixture").join(name)).unwrap(); }
+        for name in ["libandroid.so", "libEGL.so"] { fs::hard_link(setup.at("fixture/libddb_admitted_module.so"), setup.at("fixture").join(name)).unwrap(); }
         setup.file("fixture/app", "org.example.app\nsplit_one.apk\nsplit_two.apk\n").file("live/gl", "")
     }
     pub fn at(&self, name: &str) -> PathBuf { self.folder.path().join(name) }
@@ -112,7 +112,7 @@ impl Session {
     }
     pub fn end(mut self) {
         self.write("END\n");
-        for line in ["ASSET_END_ACK", "AUDIO_END_ACK", "GENERAL_END"] { self.expect(line); }
+        for line in ["ASSET_END_ACK", "GENERAL_END"] { self.expect(line); }
         assert!(self.status().success(), "{}", self.errors());
     }
     /// The bridge ends with this code, or with any error for 0, having said that.

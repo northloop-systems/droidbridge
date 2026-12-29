@@ -1,4 +1,4 @@
-//! The other libraries: the window, the Android and sound libraries, and a patch.
+//! The other libraries: the window, Android's, and a patch.
 use ddb_fixture_jni::{Handle, Vm};
 use crate::see;
 use std::{collections::VecDeque, ffi::{c_char, CStr}, ptr::null_mut, sync::{atomic::{AtomicI32, AtomicPtr, Ordering}, Mutex}};
@@ -28,10 +28,6 @@ extern "C" fn ddb_installed_asset_scope_begin(_: Handle, _: Handle) -> i32 { 0 }
 extern "C" fn ddb_installed_asset_scope_end(_: Handle, _: Handle) -> i32 { 0 }
 #[no_mangle]
 extern "C" fn ddb_installed_asset_session_end() -> i32 { 0 }
-#[no_mangle]
-extern "C" fn ddb_installed_audio_start() -> i32 { 0 }
-#[no_mangle]
-extern "C" fn ddb_installed_audio_finish() -> i32 { 0 }
 #[no_mangle]
 extern "C" fn ddb_window_resize(width: i32, height: i32) -> i32 { see(format!("resized {width}x{height}")); 0 }
 

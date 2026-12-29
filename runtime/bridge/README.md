@@ -5,7 +5,7 @@ connect them:
 
 | | |
 | --- | --- |
-| `src/supervisor.rs` | starts both sides and carries what they say (`relay.rs`, `side.rs`); also receives sound |
+| `src/supervisor.rs` | starts both sides and carries what they say (`relay.rs`, `side.rs`) |
 | `src/host.rs` | a JNI library in the JVM: registers the app's native methods and passes calls on |
 | `src/guest.rs` | the ARM64 program that loads the app's library and gives it a JNI environment |
 | `src/installed_*.rs` | parts of Android's libraries that need the bridge: windows, assets, logs |
@@ -27,7 +27,8 @@ connect them:
 No address or reference of one side ever reaches the other. Each side checks every
 message, and an unexpected one ends the app.
 
-Sound and assets have their own pipes, files 3 to 6 of the ARM64 program.
+Assets have their own pipes, files 3 and 4 of each side. Sound goes from the ARM64 side
+straight to the launcher, through the pipe `/ddb-live/audio`.
 
 ## Tests
 

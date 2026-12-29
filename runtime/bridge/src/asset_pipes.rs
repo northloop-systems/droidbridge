@@ -1,5 +1,5 @@
-//! The pipes over which both sides get the app's files, and the one for sound. They have
-//! fixed numbers, on which the programs agree: 3 to 6 here, then 3 and 4 in each side.
+//! The pipes over which both sides get the app's files. They have fixed
+//! numbers, on which the programs agree: 3 to 6 here, then 3 and 4 in each side.
 use std::{fs, io, os::{fd::{AsRawFd, FromRawFd, OwnedFd, RawFd}, unix::{fs::{FileTypeExt, MetadataExt}, process::CommandExt}}, process::Command};
 
 const F_GETFL: i32 = 3;
@@ -7,13 +7,11 @@ const F_DUPFD_CLOEXEC: i32 = 1030;
 const O_ACCMODE: i32 = 3;
 const O_RDONLY: i32 = 0;
 const O_WRONLY: i32 = 1;
-const O_CLOEXEC: i32 = 0o2000000;
 /// Above all the numbers that a side may get.
 const ABOVE: i32 = 9;
 
 extern "C" {
     fn fcntl(fd: i32, command: i32, ...) -> i32;
-    fn pipe2(fds: *mut [RawFd; 2], flags: i32) -> i32;
     fn dup2(old: i32, new: i32) -> i32;
 }
 
@@ -53,20 +51,6 @@ pub fn take_inherited() -> io::Result<(Endpoints, Endpoints)> {
     // SAFETY: They are open, and nothing in this program owns them yet.
     let [java_request, java_reply, app_request, app_reply] = [3, 4, 5, 6].map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
     Ok((Endpoints { request: duplicate(&java_request)?, reply: duplicate(&java_reply)? }, Endpoints { request: duplicate(&app_request)?, reply: duplicate(&app_reply)? }))
-}
-
-fn pipe() -> io::Result<[OwnedFd; 2]> {
-    let mut pair = [-1; 2];
-    // SAFETY: There is room for both numbers.
-    check(unsafe { pipe2(&mut pair, O_CLOEXEC) })?;
-    // SAFETY: Both are new, so nothing else owns them.
-    Ok(pair.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) }))
-}
-/// Pipes to a service in this program: the side's ends, and the service's.
-pub fn create_service() -> io::Result<(Endpoints, fs::File, fs::File)> {
-    let [read_request, write_request] = pipe()?;
-    let [read_reply, write_reply] = pipe()?;
-    Ok((Endpoints { request: duplicate(&write_request)?, reply: duplicate(&read_reply)? }, read_request.into(), write_reply.into()))
 }
 
 impl Endpoints {

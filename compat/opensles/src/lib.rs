@@ -1,297 +1,203 @@
 #![no_std]
-//! Bounded OpenSL ES fixture implementation. Not a general player or hardware backend.
-//! Caller-owned ABI pointers must be valid for the operation, as in the native API.
-//! No recording, real-time thread, audio playback, device or external data access.
-
+//! Android's OpenSL ES, as far as games use it to play sound: an engine, an output and
+//! one player, to which the app gives buffers of 16-bit samples. Apps that record, or
+//! that play several sounds at once without mixing them, find that unsupported.
 pub mod abi;
-pub mod wire;
-#[cfg(feature = "host")] extern crate alloc;
-#[cfg(feature = "host")] pub mod capture;
+mod player;
 use abi::*;
-use wire::{AUDIO_MAGIC, ACK, PacketHeader, PCM_TAG};
-use core::{cell::UnsafeCell, ffi::c_void, ptr};
+use core::{ffi::c_void, ptr};
+use ddb_system::Mutex;
+use player::{Callback, Player, MAX_BUFFERS, MAX_BYTES};
 
+#[cfg(target_os = "android")]
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! { ddb_system::abort() }
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "C" fn rust_eh_personality() -> ! { ddb_system::abort() }
+
+/// A pointer that never changes, to something that never changes.
 #[repr(transparent)]
-pub struct ImmutablePtr<T>(*const T);
-// These immutable slots only reference process-lifetime static descriptors.
-unsafe impl<T: Sync> Sync for ImmutablePtr<T> {}
-static ENGINE_UUID: InterfaceId = ENGINE_ID;
-static PLAY_UUID: InterfaceId = PLAY_ID;
-static QUEUE_UUID: InterfaceId = QUEUE_ID;
-#[no_mangle] pub static SL_IID_ENGINE: ImmutablePtr<InterfaceId> = ImmutablePtr(&ENGINE_UUID);
-#[no_mangle] pub static SL_IID_PLAY: ImmutablePtr<InterfaceId> = ImmutablePtr(&PLAY_UUID);
-#[no_mangle] pub static SL_IID_ANDROIDSIMPLEBUFFERQUEUE: ImmutablePtr<InterfaceId> = ImmutablePtr(&QUEUE_UUID);
+pub struct Fixed<T: 'static>(&'static T);
+#[no_mangle] pub static SL_IID_ENGINE: Fixed<InterfaceId> = Fixed(&ENGINE_ID);
+#[no_mangle] pub static SL_IID_PLAY: Fixed<InterfaceId> = Fixed(&PLAY_ID);
+#[no_mangle] pub static SL_IID_ANDROIDSIMPLEBUFFERQUEUE: Fixed<InterfaceId> = Fixed(&QUEUE_ID);
 
-const ABSENT: u32 = 0;
-const ENGINE_OBJECT: usize = 0;
-const MIX_OBJECT: usize = 1;
-const PLAYER_OBJECT: usize = 2;
-#[derive(Clone, Copy)]
-struct Packet { size: usize, bytes: [u8; MAX_PCM_BYTES] }
-impl Packet { const EMPTY: Self = Self {size: 0, bytes: [0; MAX_PCM_BYTES]}; }
-struct State {
-    objects: [u32; 3], play: u32, capacity: usize, head: usize, count: usize, index: u32,
-    consumed_frames: u32, sequence:u32, packets: [Packet; MAX_BUFFERS],
-    callback: Option<BufferCallback>, context: *mut c_void,
-    admitted: bool,
-    worker: usize, epoch: u64, busy: bool, failed: bool, waiters: usize, joining: bool,
-}
-impl State {
-    const fn new()->Self {
-        Self { objects: [ABSENT; 3], play: STOPPED, capacity: 0, head:0, count:0, index:0,
-            consumed_frames:0, sequence:0, packets:[Packet::EMPTY; MAX_BUFFERS], callback:None,
-            context:ptr::null_mut(), admitted:false, worker:0, epoch:0, busy:false, failed:false, waiters:0, joining:false }
-    }
-    fn clear(&mut self) {
-        self.epoch=self.epoch.wrapping_add(1);
-        self.head=0; self.count=0; self.index=0; self.packets=[Packet::EMPTY; MAX_BUFFERS];
-    }
-    fn drop_player(&mut self) {
-        self.clear(); self.objects[PLAYER_OBJECT]=ABSENT; self.play=STOPPED; self.capacity=0;
-        self.consumed_frames=0; self.callback=None; self.context=ptr::null_mut();
-    }
-}
-mod worker;
-use worker::with_state;
+static OBJECT_TABLE: ObjectVtable = ObjectVtable {
+    realize, get_state, get_interface, destroy, resume: None, register_callback: None, abort_async: None,
+    set_priority: None, get_priority: None, set_loss_of_control: None,
+};
+static ENGINE_TABLE: EngineVtable = EngineVtable {
+    create_audio_player, create_output_mix, create_led: None, create_vibra: None, create_recorder: None,
+    create_midi: None, create_listener: None, create_3dgroup: None, create_metadata: None, create_extension: None,
+    query_num_interfaces: None, query_interfaces: None, query_num_extensions: None, query_extension: None,
+    is_extension_supported: None,
+};
+static PLAY_TABLE: PlayVtable = PlayVtable {
+    set_play_state, get_play_state, get_position, get_duration, register_callback: None, set_mask: None,
+    get_mask: None, set_marker: None, clear_marker: None, get_marker: None, set_period: None, get_period: None,
+};
+static QUEUE_TABLE: QueueVtable = QueueVtable { enqueue, clear, get_state: queue_state, register_callback };
+/// The app knows an object by the address of a pointer to its functions.
+static OBJECTS: [Fixed<ObjectVtable>; 3] = [const { Fixed(&OBJECT_TABLE) }; 3];
+static ENGINE: Fixed<EngineVtable> = Fixed(&ENGINE_TABLE);
+static PLAY: Fixed<PlayVtable> = Fixed(&PLAY_TABLE);
+static QUEUE: Fixed<QueueVtable> = Fixed(&QUEUE_TABLE);
+fn address<T>(of: &'static Fixed<T>) -> *const *const T { ptr::from_ref(of).cast() }
 
-static OBJECT_TABLE:ObjectVtable=ObjectVtable {
-    realize,get_state,get_interface,destroy,resume:None,register_callback:None,abort_async:None,
-    set_priority:None,get_priority:None,set_loss_of_control:None,
-};
-static ENGINE_TABLE:EngineVtable=EngineVtable {
-    create_audio_player,create_output_mix,create_led:None,create_vibra:None,create_recorder:None,
-    create_midi:None,create_listener:None,create_3dgroup:None,create_metadata:None,create_extension:None,
-    query_num_interfaces:None,query_interfaces:None,query_num_extensions:None,query_extension:None,
-    is_extension_supported:None,
-};
-static PLAY_TABLE:PlayVtable=PlayVtable {
-    set_play_state,get_play_state,get_position,get_duration,register_callback:None,set_mask:None,
-    get_mask:None,set_marker:None,clear_marker:None,get_marker:None,set_period:None,get_period:None,
-};
-static QUEUE_TABLE:QueueVtable=QueueVtable { enqueue,clear,get_state:queue_state,register_callback };
-static ENGINE_OBJ:ImmutablePtr<ObjectVtable>=ImmutablePtr(&OBJECT_TABLE);
-static MIX_OBJ:ImmutablePtr<ObjectVtable>=ImmutablePtr(&OBJECT_TABLE);
-static PLAYER_OBJ:ImmutablePtr<ObjectVtable>=ImmutablePtr(&OBJECT_TABLE);
-static ENGINE_ITF:ImmutablePtr<EngineVtable>=ImmutablePtr(&ENGINE_TABLE);
-static PLAY_ITF:ImmutablePtr<PlayVtable>=ImmutablePtr(&PLAY_TABLE);
-static QUEUE_ITF:ImmutablePtr<QueueVtable>=ImmutablePtr(&QUEUE_TABLE);
-fn engine_object()->Object { ptr::addr_of!(ENGINE_OBJ.0) }
-fn mix_object()->Object { ptr::addr_of!(MIX_OBJ.0) }
-fn player_object()->Object { ptr::addr_of!(PLAYER_OBJ.0) }
-fn engine_itf()->Engine { ptr::addr_of!(ENGINE_ITF.0) }
-fn play_itf()->Play { ptr::addr_of!(PLAY_ITF.0) }
-fn queue_itf()->Queue { ptr::addr_of!(QUEUE_ITF.0) }
-fn object_index(object:Object)->Option<usize> {
-    [engine_object(),mix_object(),player_object()].iter().position(|&p| p==object)
+#[derive(Clone, Copy, PartialEq)]
+enum Kind { Engine, Output, Player }
+fn kind(object: Object) -> Option<Kind> {
+    [Kind::Engine, Kind::Output, Kind::Player].into_iter().find(|&kind| address(&OBJECTS[kind as usize]) == object)
 }
-fn player_ready(s:&State)->bool { s.objects[PLAYER_OBJECT]==REALIZED }
 
-/// The start of OpenSL ES.
-///
+/// Whether the engine and the output exist, and are ready: zero, `UNREALIZED` or `REALIZED`.
+static STATES: Mutex<[u32; 2]> = Mutex::new([0; 2]);
+
+/// If all interfaces that the app cannot do without are among these.
+unsafe fn has_all(count: u32, ids: *const Iid, required: *const u32, known: &[InterfaceId]) -> Result<(), ResultCode> {
+    if count == 0 { return Ok(()); }
+    if ids.is_null() || required.is_null() { return Err(INVALID); }
+    for i in 0..count as usize {
+        let id = ids.add(i).read();
+        if id.is_null() { return Err(INVALID); }
+        if required.add(i).read() != 0 && !known.contains(&*id) { return Err(UNSUPPORTED); }
+    }
+    Ok(())
+}
+fn code(result: Result<(), ResultCode>) -> ResultCode { result.err().unwrap_or(SUCCESS) }
+
 /// # Safety
-/// `out` must be null or a place for the object.
+/// As in OpenSL ES: `out` is null or a place for the object, and each list has as many
+/// members as its number says.
 #[no_mangle]
-pub unsafe extern "C" fn slCreateEngine(out:*mut Object, options:u32, _opts:*const EngineOption,
-    interfaces:u32, _ids:*const Iid, _required:*const u32)->ResultCode
-{
-    if out.is_null(){return INVALID;}
+pub unsafe extern "C" fn slCreateEngine(out: *mut Object, _options: u32, _: *const EngineOption, count: u32, ids: *const Iid, required: *const u32) -> ResultCode {
+    if out.is_null() { return INVALID; }
     out.write(ptr::null());
-    if options!=0 || interfaces!=0 {return UNSUPPORTED;}
-    with_state(|s|{
-        if !s.admitted { return PRECONDITIONS; }
-        if s.worker!=0 || s.objects[ENGINE_OBJECT]!=ABSENT {return PRECONDITIONS;}
-        s.objects[ENGINE_OBJECT]=UNREALIZED;
-        out.write(engine_object()); SUCCESS
-    })
-}
-unsafe extern "C" fn realize(object:Object, asynchronous:u32)->ResultCode {
-    let Some(i)=object_index(object) else {return INVALID;};
-    if asynchronous!=0 {return UNSUPPORTED;}
-    with_state(|s|{
-        if s.objects[i]!=UNREALIZED || (i>0 && s.objects[i-1]!=REALIZED){return PRECONDITIONS;}
-        s.objects[i]=REALIZED; SUCCESS
-    })
-}
-unsafe extern "C" fn get_state(object:Object,out:*mut u32)->ResultCode {
-    let Some(i)=object_index(object) else {return INVALID;};
-    if out.is_null(){return INVALID;}
-    with_state(|s|{
-        if s.objects[i]==ABSENT {return PRECONDITIONS;}
-        out.write(s.objects[i]); SUCCESS
-    })
-}
-unsafe extern "C" fn get_interface(object:Object,id:Iid,out:*mut c_void)->ResultCode {
-    let Some(i)=object_index(object) else {return INVALID;};
-    if out.is_null()||id.is_null(){return INVALID;}
-    let output=out.cast::<*const c_void>();
-    output.write(ptr::null());
-    let id=*id;
-    with_state(|s|{
-        if s.objects[i]!=REALIZED {return PRECONDITIONS;}
-        let selected=match (i,id) {
-            (ENGINE_OBJECT, ENGINE_ID)=>engine_itf().cast(),
-            (PLAYER_OBJECT, PLAY_ID)=>play_itf().cast(),
-            (PLAYER_OBJECT, QUEUE_ID)=>queue_itf().cast(),
-            _=>return UNSUPPORTED,
-        };
-        output.write(selected); SUCCESS
-    })
-}
-unsafe extern "C" fn destroy(object:Object) {
-    let Some(i)=object_index(object) else {return;};
-    worker::destroy(i);
-}
-unsafe extern "C" fn create_output_mix(engine:Engine,out:*mut Object,interfaces:u32,
-    _ids:*const Iid,_required:*const u32)->ResultCode
-{
-    if out.is_null(){return INVALID;}
-    out.write(ptr::null());
-    if engine!=engine_itf(){return INVALID;}
-    if interfaces!=0 {return UNSUPPORTED;}
-    with_state(|s|{
-        if s.objects[ENGINE_OBJECT]!=REALIZED || s.objects[MIX_OBJECT]!=ABSENT {return PRECONDITIONS;}
-        s.objects[MIX_OBJECT]=UNREALIZED; out.write(mix_object()); SUCCESS
-    })
-}
-unsafe extern "C" fn create_audio_player(engine:Engine,out:*mut Object,source:*mut DataSource,
-    sink:*mut DataSink,interfaces:u32,ids:*const Iid,required:*const u32)->ResultCode
-{
-    if out.is_null(){return INVALID;}
-    out.write(ptr::null());
-    if engine!=engine_itf() || source.is_null() || sink.is_null() || ids.is_null() || required.is_null() {return INVALID;}
-    // Only the single requested required Android simple buffer queue interface.
-    if interfaces!=1 || (*required)!=1 || (*ids).is_null() || **ids!=QUEUE_ID {return UNSUPPORTED;}
-    let src=&*source; let snk=&*sink;
-    if src.locator.is_null() || src.format.is_null() || snk.locator.is_null() || !snk.format.is_null() {return INVALID;}
-    if *src.locator.cast::<u32>()!=ANDROID_SIMPLE_QUEUE || *src.format.cast::<u32>()!=PCM ||
-       *snk.locator.cast::<u32>()!=OUTPUT_MIX {return UNSUPPORTED;}
-    let n=(*src.locator.cast::<QueueLocator>()).num_buffers as usize;
-    let format=*src.format.cast::<PcmFormat>();
-    if format!=STEREO_PCM16_48K || !(1..=MAX_BUFFERS).contains(&n) {return UNSUPPORTED;}
-    if (*snk.locator.cast::<OutputLocator>()).output_mix!=mix_object() {return INVALID;}
-    with_state(|s|{
-        if s.objects[ENGINE_OBJECT]!=REALIZED || s.objects[MIX_OBJECT]!=REALIZED ||
-           s.worker!=0 || s.objects[PLAYER_OBJECT]!=ABSENT {return PRECONDITIONS;}
-        if s.failed || !worker::start(s) {return IO_ERROR;}
-        s.drop_player(); s.capacity=n; s.objects[PLAYER_OBJECT]=UNREALIZED;
-        out.write(player_object()); SUCCESS
-    })
-}
-unsafe extern "C" fn set_play_state(play:Play,value:u32)->ResultCode {
-    if play!=play_itf() || ![STOPPED,PAUSED,PLAYING].contains(&value){return INVALID;}
-    worker::control(|s|{
-        if !player_ready(s) {return PRECONDITIONS;}
-        if s.failed && value==PLAYING {return IO_ERROR;}
-        // Reasserting PLAYING must not restart the head buffer's timer.
-        if s.play!=value {s.epoch=s.epoch.wrapping_add(1);}
-        s.play=value;
-        if value==STOPPED {s.consumed_frames=0;}
-        SUCCESS
-    })
-}
-unsafe extern "C" fn get_play_state(play:Play,out:*mut u32)->ResultCode {
-    if play!=play_itf()||out.is_null(){return INVALID;}
-    with_state(|s|{if !player_ready(s){return PRECONDITIONS;} out.write(s.play); SUCCESS})
-}
-unsafe extern "C" fn get_duration(play:Play,out:*mut u32)->ResultCode {
-    if play!=play_itf()||out.is_null(){return INVALID;}
-    with_state(|s|{if !player_ready(s){return PRECONDITIONS;} out.write(u32::MAX); SUCCESS})
-}
-unsafe extern "C" fn get_position(play:Play,out:*mut u32)->ResultCode {
-    if play!=play_itf()||out.is_null(){return INVALID;}
-    with_state(|s|{if !player_ready(s){return PRECONDITIONS;} out.write(s.consumed_frames/48); SUCCESS})
-}
-unsafe extern "C" fn enqueue(queue:Queue,data:*const c_void,size:u32)->ResultCode {
-    let size=size as usize;
-    if queue!=queue_itf()||data.is_null()||size==0||size>MAX_PCM_BYTES||size%4!=0{return INVALID;}
-    with_state(|s|{
-        if !player_ready(s){return PRECONDITIONS;}
-        if s.failed {return IO_ERROR;}
-        if s.count>=s.capacity {return BUFFER_INSUFFICIENT;}
-        let tail=(s.head+s.count)%MAX_BUFFERS;
-        let p=&mut s.packets[tail]; p.size=size;
-        ptr::copy_nonoverlapping(data.cast::<u8>(),p.bytes.as_mut_ptr(),size);
-        s.count+=1; SUCCESS
-    })
-}
-unsafe extern "C" fn clear(queue:Queue)->ResultCode {
-    if queue!=queue_itf(){return INVALID;}
-    worker::control(|s|{
-        if !player_ready(s){return PRECONDITIONS;}
-        s.clear(); SUCCESS
-    })
-}
-unsafe extern "C" fn queue_state(queue:Queue,out:*mut QueueState)->ResultCode {
-    if queue!=queue_itf()||out.is_null(){return INVALID;}
-    with_state(|s|{
-        if !player_ready(s){return PRECONDITIONS;}
-        out.write(QueueState{count:s.count as u32,index:s.index}); SUCCESS
-    })
-}
-unsafe extern "C" fn register_callback(queue:Queue,callback:Option<BufferCallback>,context:*mut c_void)->ResultCode {
-    if queue!=queue_itf(){return INVALID;}
-    worker::control(|s|{
-        if !player_ready(s)||s.play!=STOPPED{return PRECONDITIONS;}
-        s.callback=callback;s.context=context;SUCCESS
-    })
-}
-extern "C" { fn write(fd:i32,data:*const c_void,count:usize)->isize; fn read(fd:i32,data:*mut c_void,count:usize)->isize; }
-// The session uses pipes with one outstanding audio transaction. Bound each
-// wait even if the peer stays alive without reading or acknowledging.
-#[repr(C)]
-struct PollFd { fd:i32, events:i16, revents:i16 }
-fn ready(fd:i32,events:i16)->bool {
-    extern "C" { fn poll(fds:*mut PollFd,count:usize,timeout:i32)->i32; }
-    let mut p=PollFd{fd,events,revents:0};
-    unsafe { poll(&mut p,1,1000)==1 && p.revents & events!=0 }
-}
-const OUT_FD: i32 = 5;
-const IN_FD: i32 = 6;
-
-#[no_mangle]
-pub extern "C" fn ddb_installed_audio_start() -> i32 {
-    if with_state(|s| {
-        if s.admitted || s.failed || s.sequence != 0 { return PRECONDITIONS; }
-        s.admitted = true;
-        SUCCESS
-    }) != SUCCESS { return -1; }
-    if write_all(&wire::AUDIO_START.to_le_bytes()) && acknowledge() { return 0; }
-    with_state(|s| { s.admitted = false; s.failed = true; SUCCESS });
-    -1
+    code(has_all(count, ids, required, &[ENGINE_ID]).and_then(|()| {
+        let mut states = STATES.lock();
+        // Android has one engine too.
+        if states[0] != 0 { return Err(PRECONDITIONS); }
+        states[0] = UNREALIZED;
+        out.write(address(&OBJECTS[Kind::Engine as usize]));
+        Ok(())
+    }))
 }
 
-#[no_mangle]
-pub extern "C" fn ddb_installed_audio_finish() -> i32 {
-    if with_state(|s| {
-        // Never report success while an application owns a live object or
-        // worker. Destroy waits for every callback and transport transaction.
-        if !s.admitted || s.failed || s.worker != 0 || s.busy
-            || s.joining || s.objects != [ABSENT; 3] { return PRECONDITIONS; }
-        s.admitted = false;
-        SUCCESS
-    }) != SUCCESS { return -1; }
-    if write_all(&wire::AUDIO_END.to_le_bytes()) && acknowledge() { return 0; }
-    with_state(|s| { s.failed = true; SUCCESS });
-    -1
+unsafe extern "C" fn realize(object: Object, asynchronous: u32) -> ResultCode {
+    let Some(kind) = kind(object) else { return INVALID; };
+    if asynchronous != 0 { return UNSUPPORTED; }
+    if kind == Kind::Player { return player::with(|player| if player.realized { Err(PRECONDITIONS) } else { player.realized = true; Ok(()) }); }
+    let state = &mut STATES.lock()[kind as usize];
+    if *state != UNREALIZED { return PRECONDITIONS; }
+    *state = REALIZED;
+    SUCCESS
+}
+unsafe extern "C" fn get_state(object: Object, out: *mut u32) -> ResultCode {
+    let Some(kind) = kind(object).filter(|_| !out.is_null()) else { return INVALID; };
+    if kind == Kind::Player { return player::with(|player| { out.write(if player.realized { REALIZED } else { UNREALIZED }); Ok(()) }); }
+    let state = STATES.lock()[kind as usize];
+    if state == 0 { return PRECONDITIONS; }
+    out.write(state);
+    SUCCESS
+}
+unsafe extern "C" fn get_interface(object: Object, id: Iid, out: *mut c_void) -> ResultCode {
+    let Some(kind) = kind(object).filter(|_| !out.is_null() && !id.is_null()) else { return INVALID; };
+    let out = out.cast::<*const c_void>();
+    out.write(ptr::null());
+    let ready = if kind == Kind::Player { player::ready(|_| Ok(())) == SUCCESS } else { STATES.lock()[kind as usize] == REALIZED };
+    if !ready { return PRECONDITIONS; }
+    out.write(match (kind, *id) {
+        (Kind::Engine, ENGINE_ID) => address(&ENGINE).cast(),
+        (Kind::Player, PLAY_ID) => address(&PLAY).cast(),
+        (Kind::Player, QUEUE_ID) => address(&QUEUE).cast(),
+        _ => return UNSUPPORTED,
+    });
+    SUCCESS
+}
+unsafe extern "C" fn destroy(object: Object) {
+    let Some(kind) = kind(object) else { return; };
+    // Without its engine or its output there is no player.
+    player::destroy();
+    match kind { Kind::Engine => *STATES.lock() = [0; 2], Kind::Output => STATES.lock()[1] = 0, Kind::Player => {} }
 }
 
-fn write_all(mut bytes:&[u8])->bool {
-    while !bytes.is_empty(){
-        if !ready(OUT_FD,4){return false;}
-        let n=unsafe{write(OUT_FD,bytes.as_ptr().cast(),bytes.len())};
-        if n<=0{return false;} let Some(rest)=bytes.get(n as usize..) else{return false;}; bytes=rest;
-    }
-    true
+unsafe extern "C" fn create_output_mix(engine: Engine, out: *mut Object, count: u32, ids: *const Iid, required: *const u32) -> ResultCode {
+    if out.is_null() { return INVALID; }
+    out.write(ptr::null());
+    if engine != address(&ENGINE) { return INVALID; }
+    code(has_all(count, ids, required, &[]).and_then(|()| {
+        let mut states = STATES.lock();
+        if *states != [REALIZED, 0] { return Err(PRECONDITIONS); }
+        states[1] = UNREALIZED;
+        out.write(address(&OBJECTS[Kind::Output as usize]));
+        Ok(())
+    }))
 }
-fn acknowledge()->bool {
-    let mut word=[0u8;4];
-    let mut rest=&mut word[..];
-    while !rest.is_empty() {
-        if !ready(IN_FD,1){return false;}
-        let n=unsafe{read(IN_FD,rest.as_mut_ptr().cast(),rest.len())};
-        if n<=0{return false;}
-        let Some(next)=rest.get_mut(n as usize..) else{return false;};
-        rest=next;
-    }
-    u32::from_le_bytes(word)==ACK
+
+/// What the source and the sink ask for, if it is supported.
+unsafe fn read_player(source: *const DataSource, sink: *const DataSink) -> Result<Player, ResultCode> {
+    let (source, sink) = (source.as_ref().ok_or(INVALID)?, sink.as_ref().ok_or(INVALID)?);
+    if source.locator.is_null() || source.format.is_null() || sink.locator.is_null() { return Err(INVALID); }
+    // Each of these starts with its kind.
+    if source.locator.cast::<u32>().read() != ANDROID_SIMPLE_QUEUE || source.format.cast::<u32>().read() != PCM || sink.locator.cast::<u32>().read() != OUTPUT_MIX { return Err(UNSUPPORTED); }
+    let format = source.format.cast::<PcmFormat>().read();
+    let rate = format.samples_per_sec / 1000;
+    if !(8000..=192_000).contains(&rate) || !(1..=2).contains(&format.num_channels) || (format.bits_per_sample, format.container_size, format.endianness) != (16, 16, LITTLE_ENDIAN) { return Err(UNSUPPORTED); }
+    let capacity = source.locator.cast::<QueueLocator>().read().num_buffers as usize;
+    if !(1..=MAX_BUFFERS).contains(&capacity) || sink.locator.cast::<OutputLocator>().read().output_mix != address(&OBJECTS[Kind::Output as usize]) { return Err(INVALID); }
+    Ok(Player::new(rate, format.num_channels, capacity))
+}
+unsafe extern "C" fn create_audio_player(engine: Engine, out: *mut Object, source: *mut DataSource, sink: *mut DataSink, count: u32, ids: *const Iid, required: *const u32) -> ResultCode {
+    if out.is_null() { return INVALID; }
+    out.write(ptr::null());
+    if engine != address(&ENGINE) { return INVALID; }
+    code(has_all(count, ids, required, &[PLAY_ID, QUEUE_ID]).and_then(|()| {
+        let player = read_player(source, sink)?;
+        if *STATES.lock() != [REALIZED; 2] { return Err(PRECONDITIONS); }
+        player::start(player)?;
+        out.write(address(&OBJECTS[Kind::Player as usize]));
+        Ok(())
+    }))
+}
+
+unsafe extern "C" fn set_play_state(play: Play, state: u32) -> ResultCode {
+    if play != address(&PLAY) || ![STOPPED, PAUSED, PLAYING].contains(&state) { return INVALID; }
+    player::ready(|player| { player.set(state); Ok(()) })
+}
+unsafe extern "C" fn get_play_state(play: Play, out: *mut u32) -> ResultCode {
+    if play != address(&PLAY) || out.is_null() { return INVALID; }
+    player::ready(|player| { out.write(player.state); Ok(()) })
+}
+unsafe extern "C" fn get_duration(play: Play, out: *mut u32) -> ResultCode {
+    if play != address(&PLAY) || out.is_null() { return INVALID; }
+    // Nobody knows how much the app will still add.
+    player::ready(|_| { out.write(u32::MAX); Ok(()) })
+}
+unsafe extern "C" fn get_position(play: Play, out: *mut u32) -> ResultCode {
+    if play != address(&PLAY) || out.is_null() { return INVALID; }
+    player::ready(|player| { out.write(player.milliseconds()); Ok(()) })
+}
+
+unsafe extern "C" fn enqueue(queue: Queue, data: *const c_void, size: u32) -> ResultCode {
+    let size = size as usize;
+    if queue != address(&QUEUE) || data.is_null() || !(1..=MAX_BYTES).contains(&size) { return INVALID; }
+    let data = core::slice::from_raw_parts(data.cast(), size);
+    player::ready(|player| player.add(data))
+}
+unsafe extern "C" fn clear(queue: Queue) -> ResultCode {
+    if queue != address(&QUEUE) { return INVALID; }
+    player::ready(|player| { player.clear(); Ok(()) })
+}
+unsafe extern "C" fn queue_state(queue: Queue, out: *mut QueueState) -> ResultCode {
+    if queue != address(&QUEUE) || out.is_null() { return INVALID; }
+    player::ready(|player| { out.write(player.queue()); Ok(()) })
+}
+unsafe extern "C" fn register_callback(queue: Queue, function: Option<BufferCallback>, context: *mut c_void) -> ResultCode {
+    if queue != address(&QUEUE) { return INVALID; }
+    player::ready(|player| {
+        if player.state != STOPPED { return Err(PRECONDITIONS); }
+        player.callback = function.map(|function| Callback { function, context });
+        Ok(())
+    })
 }

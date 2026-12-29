@@ -23,7 +23,6 @@ path = "tests/supervisor/main.rs"
 
 [dependencies]
 ddb_fixture_jni = { package = "ddb-fixture-jni", path = "../jni" }
-ddb_opensles = { package = "ddb-opensles", path = "../../../compat/opensles" }
 
 [dev-dependencies]
 command-fds = "0.3"
