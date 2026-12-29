@@ -1,16 +1,17 @@
 //! Display refresh callbacks. Unity asks Choreographer for them on a thread of
 //! its own, waits for them while it renders, and derives the game clock from
 //! their times. So they come from a real thread, at 60 Hz of real time.
-use super::{arrays, diag_text, equals, input, tag, threads, trust, Env, Handle, Native,
+use super::{arrays, diag_text, equals, tag, threads, trust, Env, Handle, Native,
     DIAG_CLASSES, INVOKE, LONG_VALUE, POST_FRAME, PROXY};
-use core::{ffi::c_char, ptr, sync::atomic::{AtomicBool, AtomicI64, Ordering}};
+use core::{ffi::c_char, ptr, sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, Ordering}};
+use ddb_system::{sleep, spawn, uptime};
 
 const PERIOD: i64 = 16_666_667;
 /// The callback wants the next refresh.
 static WANTED: AtomicBool = AtomicBool::new(false);
 static TIME: AtomicI64 = AtomicI64::new(0);
 /// JNI table of the refresh thread.
-static mut TABLE: *const Native = ptr::null();
+static TABLE: AtomicPtr<Native> = AtomicPtr::new(ptr::null_mut());
 
 pub(super) fn request() { WANTED.store(true, Ordering::Release); }
 /// Time of the current refresh, in nanoseconds.
@@ -18,8 +19,8 @@ pub(super) fn time() -> i64 { TIME.load(Ordering::Acquire) }
 
 unsafe fn dispatch(env: *mut Env) {
     WANTED.store(false, Ordering::Release);
-    let invoke: unsafe extern "system" fn(*mut Env, Handle, i64, Handle, Handle, Handle) -> Handle = core::mem::transmute(INVOKE);
-    invoke(env, tag(0), PROXY, find_class(env, b"android/view/Choreographer$FrameCallback\0".as_ptr().cast()), tag(5), tag(3));
+    let invoke: unsafe extern "system" fn(*mut Env, Handle, i64, Handle, Handle, Handle) -> Handle = core::mem::transmute(INVOKE.load(Ordering::Acquire));
+    invoke(env, tag(0), PROXY.load(Ordering::Acquire), find_class(env, b"android/view/Choreographer$FrameCallback\0".as_ptr().cast()), tag(5), tag(3));
 }
 
 unsafe extern "system" fn find_class(_: *mut Env, name: *const c_char) -> Handle {
@@ -55,17 +56,21 @@ pub(super) unsafe fn install(table: &mut Native) {
     table.get_object_array_element = Some(element);
     table.slots52_53[1] = call_long as Handle;
     table.slots55_62[62 - 55] = call_void as Handle;
-    TABLE = ptr::from_ref(table);
+    TABLE.store(table, Ordering::Release);
 }
 
-unsafe extern "C" fn run(_: Handle) -> Handle {
-    unsafe extern "C" { fn nanosleep(time: *const [i64; 2], left: Handle) -> i32; }
+fn run() {
+    // SAFETY: `install` made the table ready before `start` made this thread.
+    unsafe { refresh() }
+}
+unsafe fn refresh() {
     let env = threads::enter();
-    if env.is_null() || TABLE.is_null() { diag_text(b"refresh thread not attached\0".as_ptr().cast()); return ptr::null_mut(); }
-    (*env).slots = TABLE;
+    let table = TABLE.load(Ordering::Acquire);
+    if env.is_null() || table.is_null() { diag_text(b"refresh thread not attached\0".as_ptr().cast()); return; }
+    (*env).slots = table;
     loop {
-        let (now, next) = (input::uptime(), time() + PERIOD);
-        if now < next { nanosleep(&[0, (next - now).min(PERIOD)], ptr::null_mut()); continue; }
+        let (now, next) = (uptime(), time() + PERIOD);
+        if now < next { sleep((next - now).min(PERIOD)); continue; }
         // Skip refreshes that have already passed.
         TIME.store(next + (now - next) / PERIOD * PERIOD, Ordering::Release);
         if WANTED.load(Ordering::Acquire) { dispatch(env); }
@@ -73,11 +78,9 @@ unsafe extern "C" fn run(_: Handle) -> Handle {
 }
 /// Deliver the first refresh on this thread, then start the clock.
 pub(super) unsafe fn start(env: *mut Env) {
-    unsafe extern "C" { fn pthread_create(id: *mut usize, attributes: Handle, run: unsafe extern "C" fn(Handle) -> Handle, data: Handle) -> i32; }
-    TIME.store(input::uptime(), Ordering::Release);
+    TIME.store(uptime(), Ordering::Release);
     dispatch(env);
-    let mut id = 0;
-    if pthread_create(&mut id, ptr::null_mut(), run, ptr::null_mut()) != 0 {
+    if spawn(run).is_none() {
         diag_text(b"refresh thread not started\0".as_ptr().cast());
     }
 }

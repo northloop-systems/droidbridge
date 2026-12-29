@@ -1,0 +1,16 @@
+# A pretend game, and the other libraries that the bridge loads, in one.
+# ../../build.rs builds it for the tests; this package is for Clippy.
+[package]
+name = "ddb-test-game"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "ddb_test_game"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+ddb_fixture_jni = { package = "ddb-fixture-jni", path = "../../jni" }

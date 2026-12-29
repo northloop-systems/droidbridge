@@ -1,0 +1,11 @@
+# The release builds these sources with rustc directly; this is for the tests.
+[package]
+name = "ddb-fixture-jni"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "ddb_fixture_jni"
+path = "../src/abi.rs"
+doctest = false

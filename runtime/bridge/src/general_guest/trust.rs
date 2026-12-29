@@ -2,17 +2,22 @@
 //! the default TrustManagerFactory for its accepted issuers and reads each
 //! certificate's DER bytes. The answers come from the PEM bundle in the guest's
 //! system store and never change, so any thread can read them without a frame.
-use super::{diag_class, equals, intern_ascii, Handle, DIAG_CLASSES};
-use core::{ffi::c_char, ptr, sync::atomic::{AtomicU8, Ordering}};
+use super::{diag_class, equals, pool, Handle, DIAG_CLASSES};
+use core::{ffi::{c_char, CStr}, ptr};
+use ddb_system::{Block, File, Once};
 
-const BUNDLE: &[u8] = b"/system/etc/security/cacerts/ca-certificates.crt\0";
+const BUNDLE: &CStr = c"/system/etc/security/cacerts/ca-certificates.crt";
 const MAX: usize = 512;
-static mut DER: [u8; 1 << 20] = [0; 1 << 20];
-/// Start and end of each certificate in `DER`.
-static mut CERTS: [[u32; 2]; MAX] = [[0; 2]; MAX];
-static mut COUNT: usize = 0;
-/// 0 = not loaded, 1 = loading, 2 = loaded.
-static LOADED: AtomicU8 = AtomicU8::new(0);
+struct Bundle {
+    der: Block<u8>,
+    /// Start and end of each certificate in `der`.
+    certificates: [(usize, usize); MAX],
+    count: usize,
+}
+static ALL: Once<Bundle> = Once::new();
+/// One object for each certificate.
+static TOKENS: [u8; MAX] = [0; MAX];
+fn bundle() -> Option<&'static Bundle> { ALL.get() }
 
 static FACTORY: u8 = 1;
 static MANAGERS: u8 = 2;
@@ -36,41 +41,25 @@ static CLASSES: &[&[u8]] = &[
 
 fn at(value: &'static u8) -> Handle { ptr::from_ref(value) as Handle }
 
-unsafe extern "C" {
-    fn open(path: *const u8, flags: i32, ...) -> i32;
-    fn read(fd: i32, out: *mut u8, size: usize) -> isize;
-    fn close(fd: i32) -> i32;
-    fn sched_yield() -> i32;
-}
-
-unsafe fn load() {
-    if LOADED.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
-        while LOADED.load(Ordering::Acquire) != 2 { sched_yield(); }
-        return;
-    }
-    decode();
-    LOADED.store(2, Ordering::Release);
-}
-unsafe fn decode() {
-    let fd = open(BUNDLE.as_ptr(), 0);
-    if fd < 0 { return; }
-    let der = ptr::addr_of_mut!(DER).cast::<u8>();
-    let (mut used, mut start) = (0usize, 0usize);
+fn read() -> Option<Bundle> {
+    let file = File::open(BUNDLE)?;
+    let mut all = Bundle { der: Block::new(1 << 20)?, certificates: [(0, 0); MAX], count: 0 };
+    let (mut used, mut start) = (0, 0);
     // `header` counts characters of a "-----BEGIN" or "-----END" line.
     let (mut inside, mut header, mut bits, mut held) = (false, 0usize, 0u32, 0u32);
     let mut chunk = [0u8; 4096];
     'file: loop {
-        let size = read(fd, chunk.as_mut_ptr(), chunk.len());
-        if size <= 0 { break; }
-        for &c in &chunk[..size as usize] {
+        let size = file.read_all(&mut chunk);
+        if size == 0 { break; }
+        for &c in &chunk[..size] {
             if header > 0 || c == b'-' {
                 if header == 5 {
                     if c == b'B' { inside = true; start = used; bits = 0; held = 0; }
                     else if inside {
                         inside = false;
-                        if COUNT == MAX { break 'file; }
-                        CERTS[COUNT] = [start as u32, used as u32];
-                        COUNT += 1;
+                        if all.count == MAX { break 'file; }
+                        all.certificates[all.count] = (start, used);
+                        all.count += 1;
                     }
                 }
                 header = if c == b'\n' { 0 } else { header + 1 };
@@ -85,34 +74,35 @@ unsafe fn decode() {
             held += 6;
             if held >= 8 {
                 held -= 8;
-                if used == 1 << 20 { break 'file; }
-                der.add(used).write((bits >> held) as u8);
+                let Some(to) = all.der.get_mut(used) else { break 'file; };
+                *to = (bits >> held) as u8;
                 used += 1;
             }
         }
     }
-    close(fd);
+    Some(all)
 }
 
-unsafe fn certificate(h: Handle) -> Option<usize> {
-    let offset = (h as usize).checked_sub(ptr::addr_of!(CERTS) as usize)?;
-    (offset % 8 == 0 && offset / 8 < COUNT).then_some(offset / 8)
+fn certificate(h: Handle) -> Option<(&'static Bundle, usize)> {
+    let i = (h as usize).checked_sub(TOKENS.as_ptr() as usize)?;
+    bundle().filter(|all| i < all.count).map(|all| (all, i))
 }
 /// Length of a certificate's encoded byte array.
-pub(super) unsafe fn encoded(h: Handle) -> Option<i32> {
-    let offset = (h as usize).checked_sub(ptr::addr_of!(DER) as usize)?;
-    if offset >= 1 << 20 { return None; }
-    (0..COUNT).find(|&i| CERTS[i][0] as usize == offset).map(|i| (CERTS[i][1] - CERTS[i][0]) as i32)
+pub(super) fn encoded(h: Handle) -> Option<i32> {
+    let all = bundle()?;
+    let offset = (h as usize).checked_sub(all.der.as_ptr() as usize)?;
+    if offset >= all.der.len() { return None; }
+    all.certificates[..all.count].iter().find(|c| c.0 == offset).map(|c| (c.1 - c.0) as i32)
 }
-pub(super) unsafe fn object(h: Handle) -> bool {
+pub(super) fn object(h: Handle) -> bool {
     [&FACTORY, &MANAGERS, &MANAGER, &ISSUERS].iter().any(|o| at(o) == h) || certificate(h).is_some()
 }
-pub(super) unsafe fn length(h: Handle) -> Option<i32> {
-    if h == at(&MANAGERS) { Some(1) } else if h == at(&ISSUERS) { Some(COUNT as i32) } else { None }
+pub(super) fn length(h: Handle) -> Option<i32> {
+    if h == at(&MANAGERS) { Some(1) } else if h == at(&ISSUERS) { Some(bundle().map_or(0, |all| all.count as i32)) } else { None }
 }
-pub(super) unsafe fn element(h: Handle, index: i32) -> Option<Handle> {
+pub(super) fn element(h: Handle, index: i32) -> Option<Handle> {
     let index = usize::try_from(index).ok().filter(|&i| (i as i32) < length(h).unwrap_or(0))?;
-    Some(if h == at(&MANAGERS) { at(&MANAGER) } else { ptr::addr_of_mut!(CERTS[index]).cast() })
+    Some(at(if h == at(&MANAGERS) { &MANAGER } else { &TOKENS[index] }))
 }
 pub(super) unsafe fn class(name: *const c_char) -> Option<Handle> {
     let known = CLASSES.iter().find(|n| equals(name, n))?;
@@ -131,12 +121,12 @@ pub(super) unsafe fn method(name: *const c_char, sig: *const c_char) -> Option<H
 pub(super) unsafe fn call(target: Handle, method: Handle) -> Option<Handle> {
     let get = METHODS.iter().find(|m| ptr::from_ref(*m) as Handle == method)?.2;
     Some(match get {
-        Get::Algorithm => intern_ascii(b"PKIX\0".as_ptr().cast()).unwrap_or(ptr::null_mut()),
+        Get::Algorithm => pool::intern_bytes(b"PKIX").unwrap_or(ptr::null_mut()),
         Get::Factory => at(&FACTORY),
         Get::Managers if target == at(&FACTORY) => at(&MANAGERS),
-        Get::Issuers if target == at(&MANAGER) => { load(); at(&ISSUERS) }
+        Get::Issuers if target == at(&MANAGER) => { ALL.get_or(read); at(&ISSUERS) }
         Get::Encoded => certificate(target).map_or(ptr::null_mut(),
-            |i| ptr::addr_of_mut!(DER).cast::<u8>().add(CERTS[i][0] as usize).cast()),
+            |(all, i)| ptr::from_ref(&all.der[all.certificates[i].0]) as Handle),
         _ => ptr::null_mut(),
     })
 }

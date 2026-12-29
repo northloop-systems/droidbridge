@@ -2,52 +2,55 @@
 //! same storage serves as the string, its characters and its encoded array.
 //! Strings live as long as the process: Java code may keep any of them.
 use super::{g, Handle};
-use core::{ffi::{c_char, CStr}, ptr, sync::atomic::{AtomicBool, Ordering}};
+use core::{cell::UnsafeCell, ffi::{c_char, CStr}, ptr};
+use ddb_system::{free, Block, Mutex};
 
 const BYTES: usize = 32 << 20;
 const BUCKETS: usize = 1 << 17;
 /// Longest string that can be interned.
 pub(super) const LONGEST: usize = 1 << 20;
-static mut TEXT: [u8; BYTES] = [0; BYTES];
-static mut USED: usize = 0;
-static mut ENTRIES: usize = 0;
-/// Offset + 1 of a string, or 0.
-static mut TABLE: [u32; BUCKETS] = [0; BUCKETS];
-static LOCK: AtomicBool = AtomicBool::new(false);
-struct Unlock;
-impl Drop for Unlock { fn drop(&mut self) { LOCK.store(false, Ordering::Release); } }
-
-unsafe extern "C" {
-    fn sched_yield() -> i32;
-    fn malloc(size: usize) -> Handle;
-    fn free(block: Handle);
-}
+/// Where the strings are. Each part is written once, before its address is known.
+struct Text(UnsafeCell<[u8; BYTES]>);
+// SAFETY: New strings are only added under the lock of `INDEX`, behind all that others can read.
+unsafe impl Sync for Text {}
+static TEXT: Text = Text(UnsafeCell::new([0; BYTES]));
+struct Index { used: usize, entries: usize, /** Offset + 1 of a string, or 0. */ table: [u32; BUCKETS] }
+static INDEX: Mutex<Index> = Mutex::new(Index { used: 0, entries: 0, table: [0; BUCKETS] });
 
 pub(super) unsafe fn intern(p: *const c_char) -> Option<Handle> {
-    if p.is_null() { return None; }
-    let bytes = CStr::from_ptr(p).to_bytes_with_nul();
-    if bytes.len() > LONGEST { return None; }
-    let hash = bytes.iter().fold(0x811c9dc5u32, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x01000193));
-    while LOCK.swap(true, Ordering::Acquire) { sched_yield(); }
-    let _unlock = Unlock;
-    let text = ptr::addr_of_mut!(TEXT).cast::<u8>();
+    if p.is_null() { None } else { intern_bytes(CStr::from_ptr(p).to_bytes()) }
+}
+/// Text without a zero. If there is one, the string ends there.
+pub(super) fn intern_bytes(bytes: &[u8]) -> Option<Handle> {
+    let bytes = bytes.split(|b| *b == 0).next().unwrap_or(bytes);
+    let size = bytes.len() + 1;
+    if size > LONGEST { return None; }
+    let hash = bytes.iter().chain(&[0]).fold(0x811c9dc5u32, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x01000193));
+    let mut index = INDEX.lock();
+    let text = TEXT.0.get().cast::<u8>();
     let mut bucket = hash as usize % BUCKETS;
-    while TABLE[bucket] != 0 {
-        let known = text.add(TABLE[bucket] as usize - 1);
-        if CStr::from_ptr(known.cast()).to_bytes_with_nul() == bytes { return Some(known.cast()); }
+    while index.table[bucket] != 0 {
+        // SAFETY: The table only has offsets of strings in the text.
+        let known = unsafe { text.add(index.table[bucket] as usize - 1) };
+        // SAFETY: Every string there ends with a zero and never changes.
+        if unsafe { CStr::from_ptr(known.cast()) }.to_bytes() == bytes { return Some(known.cast()); }
         bucket = (bucket + 1) % BUCKETS;
     }
-    if USED + bytes.len() > BYTES || ENTRIES > BUCKETS / 2 { return None; }
-    let added = text.add(USED);
-    added.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
-    TABLE[bucket] = USED as u32 + 1;
-    USED += bytes.len();
-    ENTRIES += 1;
+    if index.used + size > BYTES || index.entries > BUCKETS / 2 { return None; }
+    // SAFETY: There is room for the string, and nobody knows that place yet. The zero after it is there.
+    let added = unsafe {
+        let added = text.add(index.used);
+        added.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+        added
+    };
+    index.table[bucket] = index.used as u32 + 1;
+    index.used += size;
+    index.entries += 1;
     Some(added.cast())
 }
 /// Handles only ever point at the start of a string.
 pub(super) fn contains(h: Handle) -> bool {
-    (h as usize).wrapping_sub(ptr::addr_of!(TEXT) as usize) < BYTES
+    (h as usize).wrapping_sub(TEXT.0.get() as usize) < BYTES
 }
 /// Like Android and unlike desktop Java, write a surrogate pair as four bytes of
 /// ordinary UTF-8. Unity takes a text with the other form for empty.
@@ -76,37 +79,27 @@ fn decode(mut bytes: &[u8], out: &mut [u16]) -> Option<usize> {
     }
     Some(count)
 }
-/// Decode an interned string to UTF-16 on the heap. `drop_units` frees it.
-pub(super) unsafe fn units(h: Handle) -> Option<(*mut u16, usize)> {
+/// Decode an interned string to UTF-16. The count may be less than the block has.
+pub(super) unsafe fn units(h: Handle) -> Option<(Block<u16>, usize)> {
     let bytes = CStr::from_ptr(h.cast()).to_bytes();
-    let out = malloc(2 * (bytes.len() + 1)).cast::<u16>();
-    if out.is_null() { return None; }
-    out.write_bytes(0, bytes.len() + 1);
-    match decode(bytes, core::slice::from_raw_parts_mut(out, bytes.len() + 1)) {
-        Some(count) => Some((out, count)),
-        None => { free(out.cast()); None }
-    }
+    let mut out = Block::new(bytes.len() + 1)?;
+    let count = decode(bytes, &mut out)?;
+    Some((out, count))
 }
-pub(super) unsafe fn drop_units(units: *const u16) { free(units.cast_mut().cast()); }
+/// The same for the app, until `drop_units`.
+pub(super) unsafe fn lend_units(h: Handle) -> *const u16 { units(h).map_or(ptr::null(), |(units, _)| units.leak()) }
+pub(super) unsafe fn drop_units(units: *const u16) { free(units.cast_mut()); }
 /// Intern UTF-16 text.
-pub(super) unsafe fn intern_units(units: &[u16]) -> Option<Handle> {
-    let size = 3 * units.len() + 1;
-    let out = malloc(size).cast::<u8>();
-    if out.is_null() { return None; }
-    out.write_bytes(0, size);
-    let known = encode(units, core::slice::from_raw_parts_mut(out, size - 1))
-        .and_then(|_| intern(out.cast()));
-    free(out.cast());
-    known
+pub(super) fn intern_units(units: &[u16]) -> Option<Handle> {
+    let mut out = Block::<u8>::new(3 * units.len())?;
+    let size = encode(units, &mut out)?;
+    intern_bytes(&out[..size])
 }
 /// Intern ordinary UTF-8 text.
-pub(super) unsafe fn intern_utf8(bytes: &[u8]) -> Option<Handle> {
+pub(super) fn intern_utf8(bytes: &[u8]) -> Option<Handle> {
     let text = core::str::from_utf8(bytes).ok()?;
-    let units = malloc(2 * (bytes.len() + 1)).cast::<u16>();
-    if units.is_null() { return None; }
+    let mut units = Block::<u16>::new(bytes.len() + 1)?;
     let mut count = 0;
-    for unit in text.encode_utf16() { units.add(count).write(unit); count += 1; }
-    let known = intern_units(core::slice::from_raw_parts(units, count));
-    free(units.cast());
-    known
+    for (to, unit) in units.iter_mut().zip(text.encode_utf16()) { *to = unit; count += 1; }
+    intern_units(&units[..count])
 }

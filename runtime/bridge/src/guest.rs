@@ -1,28 +1,27 @@
-#![no_std]
+#![cfg_attr(not(feature = "host"), no_std)]
 
-use core::{ffi::{c_char, c_void}, panic::PanicInfo, ptr::{self, null_mut}};
+use core::{ffi::{c_char, c_void}, ptr::{self, null_mut}};
+use ddb_system::{thread, Library, ERRORS, INPUT, OUTPUT};
 use ddb_fixture_jni::{self as abi, BridgeFn, Env, Handle, Invoke, Native, NativeMethod, OnLoadFn, Vm};
 
-extern "C" {
-    fn read(fd: i32, buffer: *mut u8, count: usize) -> isize;
-    fn write(fd: i32, buffer: *const u8, count: usize) -> isize;
-    fn abort() -> !;
-    fn gettid() -> i32;
-    fn dlopen(file: *const u8, mode: i32) -> Handle;
-    fn dlsym(handle: Handle, symbol: *const u8) -> Handle;
-}
-
+#[cfg(not(feature = "host"))]
 #[panic_handler]
-fn panic(_: &PanicInfo<'_>) -> ! { unsafe { abort() } }
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! { ddb_system::abort() }
 
+#[cfg(not(feature = "host"))]
 #[no_mangle]
-pub extern "C" fn rust_eh_personality() -> ! { unsafe { abort() } }
+pub extern "C" fn rust_eh_personality() -> ! { ddb_system::abort() }
+
+/// The next byte from the Java side.
+fn byte() -> Option<u8> {
+    let mut byte = [0];
+    (INPUT.read(&mut byte) == Some(1)).then_some(byte[0])
+}
 
 fn decimal() -> Option<i32> {
     let mut value = 0i32;
     for index in 0..10 {
-        let mut byte = 0u8;
-        if unsafe { read(0, &mut byte, 1) } != 1 { return None; }
+        let byte = byte()?;
         if byte == b'\n' { return if index == 0 { None } else { Some(value) }; }
         if !byte.is_ascii_digit() { return None; }
         value = value.checked_mul(10)?.checked_add(i32::from(byte - b'0'))?;
@@ -31,8 +30,10 @@ fn decimal() -> Option<i32> {
 }
 
 fn emit(bytes: &[u8]) -> bool {
-    unsafe { write(1, bytes.as_ptr(), bytes.len()) == bytes.len() as isize }
+    OUTPUT.write_all(bytes)
 }
+/// For the log. Nothing can be done if that is gone.
+fn complain(message: &[u8]) { let _ = ERRORS.write_all(message); }
 
 unsafe fn equals(c: *const c_char, literal: &[u8]) -> bool {
     if c.is_null() { return false; }
@@ -44,8 +45,7 @@ unsafe fn equals(c: *const c_char, literal: &[u8]) -> bool {
 
 fn read_name(dst: &mut [u8]) -> Option<usize> {
     for i in 0..dst.len() {
-        let mut byte = 0;
-        if unsafe { read(0, &mut byte, 1) } != 1 { return None; }
+        let byte = byte()?;
         if byte == b'\n' { return Some(i); }
         if byte == 0 || i + 1 == dst.len() { return None; }
         dst[i] = byte;
@@ -92,7 +92,7 @@ unsafe extern "system" fn get_env(vm: *mut Vm, env: *mut Handle, version: i32) -
     env.write(null_mut());
     if version != abi::VERSION { return -3; }
     let state = &*vm.cast::<GuestVm>();
-    if state.owner_tid != gettid() { return -2; }
+    if state.owner_tid != thread() { return -2; }
     env.write(state.env.cast());
     0
 }
@@ -277,7 +277,7 @@ pub extern "C" fn ddb_fixture_main(_: i32, _: Handle, _: Handle) -> i32 {
     let env = ptr::addr_of_mut!(state.prefix);
     let invoke = Invoke { reserved: [null_mut(); 3], destroy_vm: None, attach_current_thread: None,
         detach_current_thread: None, get_env: Some(get_env), attach_current_thread_as_daemon: None };
-    let mut vm = GuestVm { prefix: Vm { slots: &invoke }, env, owner_tid: unsafe { gettid() } };
+    let mut vm = GuestVm { prefix: Vm { slots: &invoke }, env, owner_tid: thread() };
     let (asset_mode, installed) = match mode {
         Some(1) => (false, false),
         Some(3) => (false, true),
@@ -287,8 +287,7 @@ pub extern "C" fn ddb_fixture_main(_: i32, _: Handle, _: Handle) -> i32 {
     };
     state.installed = installed;
     // Only the admitted, signature-verified developer module from trusted staging is mounted.
-    let library = unsafe { dlopen(b"/fixture/libddb_admitted_module.so\0".as_ptr(), 2) };
-    if library.is_null() { return 5; }
+    let Some(library) = (unsafe { Library::open(c"/fixture/libddb_admitted_module.so") }) else { return 5; };
     let Some(class_len) = read_name(&mut state.admitted_class) else { return 11; };
     if !abi::valid_class(&state.admitted_class[..class_len]) { return 11; }
     for (slot, method) in state.admitted_methods.iter_mut().enumerate() {
@@ -299,8 +298,7 @@ pub extern "C" fn ddb_fixture_main(_: i32, _: Handle, _: Handle) -> i32 {
     }
     if installed && (state.admitted_methods[0][0] != b'-' ||
         state.admitted_methods[1..].iter().all(|name| name[0] == b'-')) { return 11; }
-    let symbol = unsafe { dlsym(library, b"JNI_OnLoad\0".as_ptr()) };
-    if symbol.is_null() { return 6; }
+    let Some(symbol) = library.symbol(c"JNI_OnLoad") else { return 6; };
     let on_load: OnLoadFn = unsafe { core::mem::transmute(symbol) };
     if unsafe { on_load(ptr::addr_of_mut!(vm.prefix), null_mut()) } != abi::VERSION { return 7; }
     state.ready = true;
@@ -335,7 +333,7 @@ pub extern "C" fn ddb_fixture_main(_: i32, _: Handle, _: Handle) -> i32 {
 
 
 #[cfg(authored_assets)]
-unsafe fn probe_bound_asset(library: Handle, env: *mut Env, token: Handle) -> bool {
+unsafe fn probe_bound_asset(library: Library, env: *mut Env, token: Handle) -> bool {
     use ddb_asset_abi::{
         AAssetManager_fromJava, AAssetManager_open, AAsset_close, AAsset_read,
         inherited_pipe::{ddb_attach_inherited_asset_service, ddb_detach_inherited_asset_service},
@@ -344,8 +342,7 @@ unsafe fn probe_bound_asset(library: Handle, env: *mut Env, token: Handle) -> bo
     // asset mode while the real HotSpot AssetManager local ref is live in
     // this bootstrap call. The guest token is scoped to this single probe;
     // it is not the JVM reference, nor accepted in any later JNI call.
-    let symbol = dlsym(library, b"ddb_verify_fixture_assets\0".as_ptr());
-    if symbol.is_null() { return false; }
+    let Some(symbol) = library.symbol(c"ddb_verify_fixture_assets") else { return false; };
     let verify: abi::AssetProbeFn = core::mem::transmute(symbol);
     let manager = ddb_attach_inherited_asset_service(token);
     if manager.is_null() { return false; }

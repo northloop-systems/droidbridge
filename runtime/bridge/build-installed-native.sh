@@ -26,7 +26,8 @@ unshare -Urn -- "$rustc" "${host[@]}" --crate-name ddb_fixture_jni --crate-type 
 unshare -Urn -- "$rustc" "${host[@]}" --crate-name ddb_live_jni --crate-type cdylib \
     --extern "ddb_fixture_jni=$out/libddb_host_jni.rlib" "$source_dir/src/host.rs" -o "$out/libddb_live_jni.so"
 unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_fixture_jni --crate-type rlib "$source_dir/src/abi.rs" -o "$out/libddb_guest_jni.rlib"
-unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_guest --crate-type staticlib \
+unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_system --crate-type rlib "$repo/runtime/system/src/lib.rs" -o "$out/libddb_system.rlib"
+unshare -Urn -- "$rustc" "${guest[@]}" --crate-name ddb_guest --crate-type staticlib --extern "ddb_system=$out/libddb_system.rlib" \
     --extern "ddb_fixture_jni=$out/libddb_guest_jni.rlib" "$source_dir/src/guest.rs" -o "$out/libddb_guest.a"
 link_bionic_fixture "$bionic" "$out/bionic_jni_harness" "$out/libddb_guest.a"
 readelf -W -l "$out/bionic_jni_harness" | grep -F /system/bin/linker64 >/dev/null

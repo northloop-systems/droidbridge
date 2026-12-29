@@ -1,72 +1,48 @@
 //! The key-value store behind EOSSDK's Keychain_ReadValue and
 //! Keychain_WriteValue. Android keeps it in the app's private preferences; here
 //! it is a file in the app's data directory, so an account survives a restart.
-use super::{intern_ascii, literal, Handle};
+use super::{literal, pool, Handle, Kept};
 use core::{ffi::CStr, ptr};
+use ddb_system::{Block, File, Mutex};
 
-const PATH: &[u8] = b"/tmp/.ddb-keychain\0";
+const PATH: &CStr = c"/tmp/.ddb-keychain";
 const MAX: usize = 32;
-static mut ENTRIES: [[Handle; 2]; MAX] = [[ptr::null_mut(); 2]; MAX];
-static mut COUNT: usize = 0;
-static mut LOADED: bool = false;
-static mut FILE: [u8; 1 << 18] = [0; 1 << 18];
+const LONGEST: usize = 1 << 18;
+struct Store { entries: [(Kept, Kept); MAX], count: usize, loaded: bool }
+static STORE: Mutex<Store> = Mutex::new(Store { entries: [(Kept::NONE, Kept::NONE); MAX], count: 0, loaded: false });
 
-unsafe extern "C" {
-    fn open(path: *const u8, flags: i32, ...) -> i32;
-    fn read(fd: i32, out: *mut u8, size: usize) -> isize;
-    fn close(fd: i32) -> i32;
-}
-
-unsafe fn put(key: Handle, value: Handle) -> bool {
-    let i = (0..COUNT).find(|&i| ENTRIES[i][0] == key).unwrap_or(COUNT);
-    if i == MAX { return false; }
-    ENTRIES[i] = [key, value];
-    COUNT = COUNT.max(i + 1);
-    true
-}
-/// The file holds NUL-terminated keys and values in turn.
-unsafe fn load() {
-    if LOADED { return; }
-    LOADED = true;
-    let fd = open(PATH.as_ptr(), 0, 0);
-    if fd < 0 { return; }
-    let file = ptr::addr_of_mut!(FILE).cast::<u8>();
-    let mut size = 0;
-    while size < (1 << 18) - 1 {
-        let n = read(fd, file.add(size), (1 << 18) - 1 - size);
-        if n <= 0 { break; }
-        size += n as usize;
+impl Store {
+    fn find(&self, key: Handle) -> Option<usize> { self.entries[..self.count].iter().position(|e| e.0.0 == key) }
+    fn put(&mut self, key: Handle, value: Handle) -> bool {
+        let i = self.find(key).unwrap_or(self.count);
+        if i == MAX { return false; }
+        self.entries[i] = (Kept(key), Kept(value));
+        self.count = self.count.max(i + 1);
+        true
     }
-    close(fd);
-    file.add(size).write(0);
-    let mut key = None;
-    let mut from = 0;
-    while from < size {
-        let text = CStr::from_ptr(file.add(from).cast());
-        from += text.to_bytes().len() + 1;
-        let Some(h) = intern_ascii(text.as_ptr()) else { return; };
-        match key.take() { None => key = Some(h), Some(k) => { put(k, h); } }
+    /// The file holds NUL-terminated keys and values in turn.
+    fn load(&mut self) -> Option<()> {
+        if core::mem::replace(&mut self.loaded, true) { return None; }
+        let file = File::open(PATH)?;
+        let mut text = Block::<u8>::new(LONGEST)?;
+        let size = file.read_all(&mut text);
+        let mut texts = text[..size].split_inclusive(|b| *b == 0).map(|t| t.strip_suffix(b"\0").unwrap_or(t));
+        while let (Some(key), Some(value)) = (texts.next(), texts.next()) {
+            self.put(pool::intern_bytes(key)?, pool::intern_bytes(value)?);
+        }
+        Some(())
     }
 }
 /// The SDK reads an absent key as an empty string.
-pub(super) unsafe fn get(key: Handle) -> Handle {
-    load();
-    (0..COUNT).find(|&i| ENTRIES[i][0] == key).map(|i| ENTRIES[i][1])
-        .or_else(|| intern_ascii(b"\0".as_ptr().cast())).unwrap_or(ptr::null_mut())
+pub(super) fn get(key: Handle) -> Handle {
+    let mut store = STORE.lock();
+    store.load();
+    store.find(key).map(|i| store.entries[i].1.0).or_else(|| pool::intern_bytes(b"")).unwrap_or(ptr::null_mut())
 }
 pub(super) unsafe fn set(key: Handle, value: Handle) -> bool {
-    load();
-    if !literal(key) || !literal(value) || !put(key, value) { return false; }
-    // O_WRONLY | O_CREAT | O_TRUNC, readable only by the app.
-    let fd = open(PATH.as_ptr(), 0o1101, 0o600);
-    if fd < 0 { return false; }
-    let mut saved = true;
-    for i in 0..COUNT {
-        for h in ENTRIES[i] {
-            let bytes = CStr::from_ptr(h.cast()).to_bytes_with_nul();
-            saved &= super::super::write(fd, bytes.as_ptr().cast(), bytes.len()) == bytes.len() as isize;
-        }
-    }
-    close(fd);
-    saved
+    let mut store = STORE.lock();
+    store.load();
+    if !literal(key) || !literal(value) || !store.put(key, value) { return false; }
+    let Some(file) = File::create(PATH) else { return false; };
+    store.entries[..store.count].iter().flat_map(|e| [e.0, e.1]).all(|text| file.write_all(CStr::from_ptr(text.0.cast()).to_bytes_with_nul()))
 }

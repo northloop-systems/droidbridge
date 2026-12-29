@@ -2,7 +2,8 @@
 //! A worker obtains a separate restricted Env only after actual HotSpot
 //! attachment is acknowledged over the trusted runtime transport.
 use super::{abi, Env, Handle, Vm, emit, read_name, g, ptr};
-use super::super::{gettid, write};
+use super::super::complain;
+use ddb_system::thread;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 mod admission;
 use admission::Admission;
@@ -28,13 +29,12 @@ pub(super) fn probe_enabled() -> bool { PROBE.load(Ordering::Acquire) }
 pub(super) unsafe extern "system" fn no_exception(_: *mut Env) -> u8 { 0 }
 
 fn fail(message: &[u8]) {
-    if !FAILED.swap(true, Ordering::AcqRel) { unsafe { write(2, message.as_ptr(), message.len()); } }
+    if !FAILED.swap(true, Ordering::AcqRel) { complain(message); }
 }
-fn tid() -> i32 { unsafe { gettid() } }
-fn owner() -> bool { tid() == OWNER.load(Ordering::Acquire) }
+fn owner() -> bool { thread() == OWNER.load(Ordering::Acquire) }
 
 pub(super) fn initialize(vm: *mut Vm, main: *mut Env, workers: *mut Env, enabled: bool) {
-    OWNER.store(tid(), Ordering::Release);
+    OWNER.store(thread(), Ordering::Release);
     MAIN_ENV.store(main as usize, Ordering::Release);
     WORKER_ENVS.store(workers as usize, Ordering::Release);
     VM.store(vm as usize, Ordering::Release);
@@ -61,13 +61,13 @@ pub(super) fn finish_call() -> bool {
 
 fn worker_env() -> Option<*mut Env> {
     if PROBE.load(Ordering::Acquire) {
-        let id = tid();
+        let id = thread();
         let i = LOCAL.iter().position(|slot| slot.load(Ordering::Acquire) == id)?;
         return Some(unsafe { (WORKER_ENVS.load(Ordering::Acquire) as *mut Env).add(i) });
     }
     let ticket = TICKET.load(Ordering::Acquire) as usize;
     if !(1..=MAX_ATTACH).contains(&ticket) || VERSION.load(Ordering::Acquire) <= 0
-        || !ADMISSION.owns(tid()) { return None; }
+        || !ADMISSION.owns(thread()) { return None; }
     let base = WORKER_ENVS.load(Ordering::Acquire) as *mut Env;
     if base.is_null() { return None; }
     Some(unsafe { base.add(ticket-1) })
@@ -135,7 +135,7 @@ pub(super) unsafe extern "system" fn attach(vm: *mut Vm, out: *mut Handle, args:
     if owner() { out.write(MAIN_ENV.load(Ordering::Acquire) as Handle); return 0; }
     if let Some(env) = worker_env() { out.write(env.cast()); return 0; }
     if PROBE.load(Ordering::Acquire) {
-        let id = tid();
+        let id = thread();
         for (i, slot) in LOCAL.iter().enumerate() {
             if slot.compare_exchange(0, id, Ordering::AcqRel, Ordering::Acquire).is_ok() {
                 out.write((WORKER_ENVS.load(Ordering::Acquire) as *mut Env).add(i).cast());
@@ -144,7 +144,7 @@ pub(super) unsafe extern "system" fn attach(vm: *mut Vm, out: *mut Handle, args:
         }
         return -1;
     }
-    if !ENABLED.load(Ordering::Acquire) || !ADMISSION.claim(admission, tid()) {
+    if !ENABLED.load(Ordering::Acquire) || !ADMISSION.claim(admission, thread()) {
         fail(b"DDB unsupported JNI worker attachment outside admitted primitive call or concurrent lease\n");
         return -1;
     }
@@ -167,7 +167,7 @@ pub(super) unsafe extern "system" fn detach(vm: *mut Vm) -> i32 {
     if owner() { return -1; } // Java frames remain on the owner stack.
     if worker_env().is_none() { return 0; } // JNI: detaching unattached thread is a no-op.
     if PROBE.load(Ordering::Acquire) {
-        let id = tid();
+        let id = thread();
         for (i, slot) in LOCAL.iter().enumerate() {
             if slot.load(Ordering::Acquire) != id { continue; }
             // Release this thread's locals before another thread can take the slot.
@@ -190,7 +190,7 @@ pub(super) unsafe extern "system" fn detach(vm: *mut Vm) -> i32 {
     VERSION.store(0, Ordering::Release);
     TICKET.store(0, Ordering::Release);
     COMPLETED.fetch_add(1, Ordering::AcqRel);
-    if !ADMISSION.release(tid()) {
+    if !ADMISSION.release(thread()) {
         fail(b"DDB JNI worker lease closed before detachment\n"); return -1;
     }
     0

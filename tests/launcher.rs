@@ -22,7 +22,7 @@ impl Place {
     /// Everything happens in this folder, also the user's settings.
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(self.at("rt/bin/droidbridge"));
-        command.args(args).current_dir(self.0.path()).env("HOME", self.at("home")).env("TMPDIR", self.at("tmp")).env("DDB_HIDDEN", "1").stdin(Stdio::null());
+        command.args(args).current_dir(self.0.path()).env("HOME", self.at("home")).env("TMPDIR", self.at("tmp")).env("DDB_HIDDEN", "1").env("ALREADY_OPEN", already_open().to_string()).stdin(Stdio::null());
         for name in ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XAUTHORITY", "STAND_IN", "STAND_IN_WINDOW"] { command.env_remove(name); }
         command
     }
@@ -50,6 +50,15 @@ impl Place {
         place
     }
     fn left_over(&self) -> usize { fs::read_dir(self.at("tmp")).unwrap().count() }
+}
+
+/// Files that this got from its own caller and passes on, besides those that the
+/// four channels replace.
+fn already_open() -> usize {
+    fs::read_dir("/proc/self/fdinfo").unwrap().flatten().filter(|file| {
+        let closes = |text: String| text.lines().find_map(|l| l.strip_prefix("flags:")).is_some_and(|f| u32::from_str_radix(f.trim(), 8).unwrap() & 0o2000000 != 0);
+        file.file_name().to_str().unwrap().parse::<u32>().unwrap() >= 7 && fs::read_to_string(file.path()).is_ok_and(|text| !closes(text))
+    }).count()
 }
 
 fn alive(id: &str) -> bool { fs::read_to_string(format!("/proc/{id}/stat")).is_ok_and(|s| !s.rsplit(") ").next().unwrap().starts_with('Z')) }

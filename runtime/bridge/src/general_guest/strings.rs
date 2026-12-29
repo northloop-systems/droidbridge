@@ -1,7 +1,7 @@
 //! Call-scoped guest Java String construction, checked against canonical JNI
 //! UTF-16/modified UTF-8 semantics. No live JVM references in guest memory.
 use super::{State, Env, Handle, emit, g, MAX_CALLS, ptr, owner_state};
-use super::super::write;
+use super::super::complain;
 use core::ffi::c_char;
 
 pub(super) struct Strings {
@@ -56,8 +56,6 @@ impl SecondInput {
     }
 }
 
-fn diagnostic(message: &[u8]) { unsafe { write(2, message.as_ptr(), message.len()); } }
-
 /// Long strings are usually saved data or access tokens, so keep them private.
 unsafe fn log_text(text: *const c_char) {
     if !text.is_null() && (0..=100).any(|i| *text.add(i) == 0) { super::diag_text(text); }
@@ -87,13 +85,13 @@ pub(super) unsafe extern "system" fn new_string(env: *mut Env, units: *const u16
         }
     }
     if !available(state) || !(0..=g::MAX_UTF16 as i32).contains(&length) || (length != 0 && units.is_null()) {
-        diagnostic(b"DDB JNI NewString refused: bounds or lifetime\n");
+        complain(b"DDB JNI NewString refused: bounds or lifetime\n");
         state.failed = true; return ptr::null_mut();
     }
     let length = length as usize;
     if length != 0 { state.strings.units[..length].copy_from_slice(core::slice::from_raw_parts(units, length)); }
     let Some(bytes) = g::encode_mutf8(&state.strings.units[..length], &mut state.strings.bytes[..g::MAX_UTF8]) else {
-        diagnostic(b"DDB JNI NewString refused: bounds or lifetime\n");
+        complain(b"DDB JNI NewString refused: bounds or lifetime\n");
         state.failed = true; return ptr::null_mut();
     };
     commit(state, g::STRING_NEW_UTF16, length, bytes)
@@ -123,7 +121,7 @@ pub(super) unsafe extern "system" fn new_string_utf(env: *mut Env, bytes: *const
         Some(commit(state, g::STRING_NEW_UTF8, units, len))
     })();
     receipt.unwrap_or_else(|| {
-        diagnostic(b"DDB JNI NewStringUTF refused: malformed modified UTF-8 or bounds\n");
+        complain(b"DDB JNI NewStringUTF refused: malformed modified UTF-8 or bounds\n");
         state.failed = true;
         ptr::null_mut()
     })
@@ -170,7 +168,7 @@ pub(super) unsafe fn receipt(state: &mut State, reference: Handle, signature: us
         } else if state.strings.live && reference == ptr::addr_of_mut!(state.strings.token[state.call]).cast() {
             (state.strings.kind, state.strings.unit_len, state.strings.byte_len)
         } else {
-            diagnostic(b"DDB JNI String return refused: stale or wrong local reference\n");
+            complain(b"DDB JNI String return refused: stale or wrong local reference\n");
             return None;
         };
     let receipt = g::StringReceipt { kind, utf16, utf8 };

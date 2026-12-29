@@ -1,7 +1,7 @@
 // Owner-frame JNI method IDs. Tokens are private, distinct for every
 // call/slot, and cannot select arbitrary JVM classes or native pointers.
 use super::{abi, g, Env, Handle, State, owner_state, emit, read_name, ptr};
-use super::super::write;
+use super::super::complain;
 use core::ffi::{c_char, c_void};
 
 pub(super) struct Callbacks {
@@ -20,7 +20,7 @@ impl Callbacks {
 }
 fn fail(state: &mut State, message: &[u8]) {
     state.failed = true;
-    unsafe { write(2, message.as_ptr(), message.len()); }
+    complain(message);
 }
 fn allowed(state: &mut State) -> bool {
     state.callbacks.enabled && !state.failed && state.active_method.is_some_and(|id| {

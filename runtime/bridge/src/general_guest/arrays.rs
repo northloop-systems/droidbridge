@@ -1,10 +1,9 @@
 //! Call-scoped primitive arrays in the isolated native worker. Host array
 //! pointers never leave JNI; exact results and writeback are validated.
 use super::{State, Env, Handle, emit, read_name, g, MAX_CALLS, ptr, owner_state};
-use super::super::write;
-use core::sync::atomic::{AtomicBool, Ordering};
-
-pub(super) fn diagnostic(message: &[u8]) { unsafe { write(2, message.as_ptr(), message.len()); } }
+use super::super::complain;
+use core::{cell::UnsafeCell, sync::atomic::Ordering};
+use ddb_system::{thread, Mutex};
 
 pub(super) struct Arrays {
     pub input: [i32; g::MAX_ARRAY_VALUES],
@@ -16,13 +15,15 @@ pub(super) struct Arrays {
     pub allocated: bool,
     pub live: bool,
     pub class_live: bool,
+    /// What GetByteArrayElements gives of `output`.
+    pub elements: [i8; g::MAX_ARRAY_VALUES],
 }
 
 impl Arrays {
     pub const fn new() -> Self {
         Self { input: [0; g::MAX_ARRAY_VALUES], output: [0; g::MAX_ARRAY_VALUES],
             output_token: [0; MAX_CALLS], output_class_token: [0; MAX_CALLS], output_kind: 0,
-            output_len: 0, allocated: false, live: false, class_live: false }
+            output_len: 0, allocated: false, live: false, class_live: false, elements: [0; g::MAX_ARRAY_VALUES] }
     }
     pub fn reset(&mut self) {
         self.input.fill(0); self.output.fill(0);
@@ -59,74 +60,74 @@ unsafe fn access(state: &mut State, array: Handle) -> Option<Access> {
     None
 }
 
-static mut EXTRA: [[u8;65536];32] = [[0;65536];32];
-static mut SIZES: [i32;32] = [-1;32];
-/// Frame depth of each live local reference, or -1 once it is gone.
-static mut LOCALS: [i32;32] = [-1;32];
-/// Local references belong to the thread that created them.
-static mut THREADS: [i32;32] = [0;32];
-static mut GLOBALS: [u32;32] = [0;32];
-/// Unity's worker threads share this pool with the owner thread.
-static LOCK: AtomicBool = AtomicBool::new(false);
-struct Guard;
-impl Drop for Guard { fn drop(&mut self) { LOCK.store(false, Ordering::Release); } }
-fn lock() -> Guard {
-    unsafe extern "C" { fn sched_yield() -> i32; }
-    while LOCK.swap(true, Ordering::Acquire) { unsafe { sched_yield(); } }
-    Guard
+const EXTRAS: usize = 32;
+const LARGEST: usize = 65536;
+/// Arrays that the app writes to by itself. The address of one is also the
+/// object, so nothing here refers to their contents.
+struct Memory(UnsafeCell<[[u8; LARGEST]; EXTRAS]>);
+// SAFETY: Only the app uses an array while it has it, as with Java's own.
+unsafe impl Sync for Memory {}
+static MEMORY: Memory = Memory(UnsafeCell::new([[0; LARGEST]; EXTRAS]));
+#[derive(Clone, Copy)]
+struct Extra {
+    /// Negative while nobody has it.
+    size: i32,
+    /// Frame depth of the local reference, or -1 once it is gone. It belongs
+    /// to the thread that created it.
+    local: i32, thread: i32, globals: u32,
 }
+/// Unity's worker threads share these with the owner thread.
+static ARRAYS: Mutex<[Extra; EXTRAS]> = Mutex::new([Extra { size: -1, local: -1, thread: 0, globals: 0 }; EXTRAS]);
+fn data(i: usize) -> *mut u8 { MEMORY.0.get().cast::<u8>().wrapping_add(i * LARGEST) }
 /// Allocate a zeroed array owned by the calling thread.
-pub(super) unsafe fn temporary(length: i32, depth: i32) -> Handle {
-    let _guard = lock();
-    if (0..=65536).contains(&length) {
-        if let Some(i) = (0..32).find(|&i| SIZES[i] < 0) {
-            SIZES[i] = length;
-            LOCALS[i] = depth;
-            THREADS[i] = super::super::gettid();
-            GLOBALS[i] = 0;
-            let data = ptr::addr_of_mut!(EXTRA[i]).cast::<u8>();
-            data.write_bytes(0, length as usize);
-            return data.cast();
+pub(super) fn temporary(length: i32, depth: i32) -> Handle {
+    let mut arrays = ARRAYS.lock();
+    if (0..=LARGEST as i32).contains(&length) {
+        if let Some(i) = arrays.iter().position(|a| a.size < 0) {
+            arrays[i] = Extra { size: length, local: depth, thread: thread(), globals: 0 };
+            // SAFETY: It is that large, and nobody has it.
+            unsafe { data(i).write_bytes(0, length as usize); }
+            return data(i).cast();
         }
     }
-    diagnostic(b"Probe: temporary array unavailable\n");
+    complain(b"Probe: temporary array unavailable\n");
     ptr::null_mut()
 }
-unsafe fn slot(h: Handle) -> Option<usize> {
-    (0..32).find(|&i| ptr::addr_of_mut!(EXTRA[i]).cast() == h && SIZES[i]>=0)
+fn slot(arrays: &[Extra], h: Handle) -> Option<usize> {
+    let offset = (h as usize).checked_sub(data(0) as usize)?;
+    (offset % LARGEST == 0 && arrays.get(offset / LARGEST)?.size >= 0).then_some(offset / LARGEST)
 }
-/// Like the garbage collector, reclaim an array once nothing refers to it.
-unsafe fn reclaim(i: usize) {
-    if LOCALS[i] < 0 && GLOBALS[i] == 0 { SIZES[i] = -1; }
+impl Extra {
+    /// Like the garbage collector, reclaim an array once nothing refers to it.
+    fn reclaim(&mut self) { if self.local < 0 && self.globals == 0 { self.size = -1; } }
 }
-pub(super) unsafe fn retain_global(h: Handle) {
-    let _guard = lock();
-    if let Some(i) = slot(h) { GLOBALS[i] += 1; }
+pub(super) fn retain_global(h: Handle) {
+    let mut arrays = ARRAYS.lock();
+    if let Some(i) = slot(&*arrays, h) { arrays[i].globals += 1; }
 }
-pub(super) unsafe fn release_global(h: Handle) {
-    let _guard = lock();
-    if let Some(i) = slot(h) { GLOBALS[i] = GLOBALS[i].saturating_sub(1); reclaim(i); }
+pub(super) fn release_global(h: Handle) {
+    let mut arrays = ARRAYS.lock();
+    if let Some(i) = slot(&*arrays, h) { arrays[i].globals = arrays[i].globals.saturating_sub(1); arrays[i].reclaim(); }
 }
-pub(super) unsafe fn release_local(h: Handle) {
-    let _guard = lock();
-    if let Some(i) = slot(h) { LOCALS[i] = -1; reclaim(i); }
+pub(super) fn release_local(h: Handle) {
+    let mut arrays = ARRAYS.lock();
+    if let Some(i) = slot(&*arrays, h) { arrays[i].local = -1; arrays[i].reclaim(); }
 }
 /// Locals created deeper than `depth` expire. The popped result survives in
 /// the parent frame. A native return passes -1 to expire every local.
-pub(super) unsafe fn expire_locals(depth: i32, result: Handle) {
-    let _guard = lock();
-    let thread = super::super::gettid();
-    for i in 0..32 {
-        if SIZES[i] < 0 || THREADS[i] != thread || LOCALS[i] <= depth { continue; }
-        LOCALS[i] = if ptr::addr_of_mut!(EXTRA[i]).cast() == result { depth } else { -1 };
-        reclaim(i);
+pub(super) fn expire_locals(depth: i32, result: Handle) {
+    let thread = thread();
+    for (i, array) in ARRAYS.lock().iter_mut().enumerate() {
+        if array.size < 0 || array.thread != thread || array.local <= depth { continue; }
+        array.local = if data(i).cast() == result { depth } else { -1 };
+        array.reclaim();
     }
 }
 pub(super) unsafe fn extra(h: Handle) -> Option<i32> {
     if super::literal(h) { return Some(core::ffi::CStr::from_ptr(h.cast()).to_bytes().len() as i32); }
     if let Some(size) = super::trust::encoded(h) { return Some(size); }
-    let _guard = lock();
-    slot(h).map(|i| SIZES[i])
+    let arrays = ARRAYS.lock();
+    slot(&*arrays, h).map(|i| arrays[i].size)
 }
 pub(super) unsafe extern "system" fn length(env: *mut Env, array: Handle) -> i32 {
     if let Some(size)=extra(array) {return size;}
@@ -142,7 +143,8 @@ unsafe fn allocate(env: *mut Env, length: i32, kind: usize) -> Handle {
         .is_some_and(|(_, output)| output == kind);
     let temporary = kind == g::REF_BYTE_ARRAY && state.active_method.is_some_and(|id| state.plan.methods[id].signature == 3);
     if temporary {
-        if state.arrays.allocated || length < 0 || length as usize > state.arrays.output.len() {
+        // An app's arrays also become strings, which needs their address.
+        if super::threads::probe_enabled() || state.arrays.allocated || length < 0 || length as usize > state.arrays.output.len() {
             return self::temporary(length, super::DEPTH.load(Ordering::Relaxed) as i32);
         }
     }
@@ -177,21 +179,30 @@ macro_rules! region {
             if len != 0 && out.is_null() { state.failed = true; return; }
             if let Some(size) = extra(array) {
                 if $kind != g::REF_BYTE_ARRAY || start < 0 || len < 0 || start.checked_add(len).is_none_or(|end| end > size) {
-                    diagnostic(b"DDB JNI array region refused: bounds or type\n"); state.failed = true; return;
+                    complain(b"DDB JNI array region refused: bounds or type\n"); state.failed = true; return;
                 }
                 for i in 0..len as usize { out.add(i).write(array.cast::<i8>().add(start as usize + i).read() as $elem); }
                 return;
             }
             let Some(values) = range(state, array, start, len, $kind) else {
-                diagnostic(b"DDB JNI array region refused: bounds or type\n"); state.failed = true; return;
+                complain(b"DDB JNI array region refused: bounds or type\n"); state.failed = true; return;
             };
             for (i, &value) in values.iter().enumerate() { out.add(i).write(value as $elem); }
         }
         pub(super) unsafe extern "system" fn $set(env: *mut Env, array: Handle, start: i32, len: i32, input: *const $elem) {
             let Some(state) = owner_state(env) else { return; };
             if len != 0 && input.is_null() { state.failed = true; return; }
+            if let Some(size) = extra(array) {
+                // Texts and certificates never change.
+                if $kind != g::REF_BYTE_ARRAY || super::literal(array) || super::trust::encoded(array).is_some()
+                    || start < 0 || len < 0 || start.checked_add(len).is_none_or(|end| end > size) {
+                    complain(b"DDB JNI array region refused: bounds or type\n"); state.failed = true; return;
+                }
+                for i in 0..len as usize { array.cast::<i8>().add(start as usize + i).write(input.add(i).read() as i8); }
+                return;
+            }
             let Some(values) = range(state, array, start, len, $kind) else {
-                diagnostic(b"DDB JNI array region refused: bounds or type\n"); state.failed = true; return;
+                complain(b"DDB JNI array region refused: bounds or type\n"); state.failed = true; return;
             };
             for (i, value) in values.iter_mut().enumerate() { *value = input.add(i).read() as i32; }
         }
@@ -235,11 +246,11 @@ pub(super) unsafe fn receipt(state: &mut State, result: Handle, signature: usize
         (g::ARRAY_NULL, 0)
     } else {
         let Some(access) = access(state, result) else {
-            diagnostic(b"DDB JNI array return refused: stale or wrong local array reference\n");
+            complain(b"DDB JNI array return refused: stale or wrong local array reference\n");
             return None;
         };
         if access.kind != output {
-            diagnostic(b"DDB JNI array return refused: wrong array type\n");
+            complain(b"DDB JNI array return refused: wrong array type\n");
             return None;
         }
         let kind = if access.output {

@@ -1,8 +1,9 @@
 //! Installed developer-native worker: one real module, many admitted classes
 //! and typed primitive methods. No app pointer is sent over the transport.
-use super::{abi, Env, Handle, Native, NativeMethod, Vm, Invoke, OnLoadFn, emit, read_name, equals, dlopen, dlsym};
+use super::{abi, Env, Handle, Native, NativeMethod, Vm, Invoke, OnLoadFn, complain, emit, read_name, equals};
+use ddb_system::{exists, exit, Library, Mutex, GRAPHICS, OUTPUT};
 use abi::general::{self as g, Plan, MAX_CLASSES, MAX_METHODS, MAX_CALLS};
-use core::{ffi::c_char, ptr::{self, null_mut}};
+use core::{ffi::{c_char, c_void, CStr}, ptr::{self, null_mut}, sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU32, AtomicU8, AtomicUsize, Ordering}};
 
 mod arrays;
 mod threads;
@@ -23,18 +24,14 @@ mod play;
 mod pool;
 mod trust;
 
-unsafe extern "system" fn report_fatal(_: *mut Env, message: *const u8) -> ! {
-    unsafe {
-        super::write(2, b"JNI FatalError: ".as_ptr(), 16);
-        if !message.is_null() {
-            let mut len = 0;
-            while len < 1024 && *message.add(len) != 0 { len += 1; }
-            super::write(2, message, len);
-        }
-        super::write(2, b"\n".as_ptr(), 1);
-        extern "C" { fn _exit(status: i32) -> !; }
-        _exit(87)
+unsafe extern "system" fn report_fatal(_: *mut Env, message: *const c_char) -> ! {
+    complain(b"JNI FatalError: ");
+    if !message.is_null() {
+        let text = CStr::from_ptr(message).to_bytes();
+        complain(&text[..text.len().min(1024)]);
     }
+    complain(b"\n");
+    exit(87)
 }
 
 #[repr(C)]
@@ -253,40 +250,39 @@ static DIAG_CLASSES: &[&[u8]] = &[
 /// Objects that exist only in this process and never expire.
 unsafe fn probe_object(h: Handle) -> bool { trust::object(h) || play::object(h) }
 /// A viewer window is attached, so the number of calls is not limited.
-static mut LIVE: bool = false;
+static LIVE: AtomicBool = AtomicBool::new(false);
+fn live() -> bool { LIVE.load(Ordering::Relaxed) }
 /// Reference tokens are per call. A live session reuses the later half, so
 /// references kept from startup stay distinct.
 fn call_slot(count: usize) -> usize {
     if count < MAX_CALLS { count } else { MAX_CALLS / 2 + count % (MAX_CALLS / 2) }
 }
 /// Slots that earlier calls may have handed out.
-static mut ISSUED: usize = 0;
+static ISSUED: AtomicUsize = AtomicUsize::new(0);
+fn issued() -> usize { ISSUED.load(Ordering::Relaxed) }
 unsafe fn diag_text(p: *const c_char) {
     if p.is_null() { return; }
-    let mut len = 0;
-    let mut hash = 0x811c9dc5u32;
-    while len < 240 && *p.add(len) != 0 {
-        hash = (hash ^ *p.add(len) as u8 as u32).wrapping_mul(0x01000193);
-        len += 1;
-    }
-    if LIVE {
+    let text = CStr::from_ptr(p).to_bytes();
+    let text = &text[..text.len().min(240)];
+    let hash = text.iter().fold(0x811c9dc5u32, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x01000193));
+    if live() {
         // A live session runs for hours; stop repeating per-frame messages.
-        static SEEN: [core::sync::atomic::AtomicU32; 1024] = [const { core::sync::atomic::AtomicU32::new(0) }; 1024];
-        if SEEN[(hash ^ hash >> 16) as usize % 1024].fetch_add(1, core::sync::atomic::Ordering::Relaxed) >= 100 { return; }
+        static SEEN: [AtomicU32; 1024] = [const { AtomicU32::new(0) }; 1024];
+        if SEEN[(hash ^ hash >> 16) as usize % 1024].fetch_add(1, Ordering::Relaxed) >= 100 { return; }
     }
-    super::write(2,p.cast(),len);
-    super::write(2,b"\n".as_ptr(),1);
+    complain(text);
+    complain(b"\n");
 }
-static DEPTH: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static DEPTH: AtomicUsize = AtomicUsize::new(0);
 unsafe extern "system" fn push_frame(env: *mut Env, capacity: i32) -> i32 {
-    if !threads::owner_env(env) || !(0..=128).contains(&capacity) || DEPTH.load(core::sync::atomic::Ordering::Relaxed) >= 8 { return -1; }
-    DEPTH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    if !threads::owner_env(env) || !(0..=128).contains(&capacity) || DEPTH.load(Ordering::Relaxed) >= 8 { return -1; }
+    DEPTH.fetch_add(1, Ordering::Relaxed);
     diag_text(b"push frame\0".as_ptr().cast());
     0
 }
 unsafe extern "system" fn pop_frame(env: *mut Env, result: Handle) -> Handle {
-    if !threads::owner_env(env) || DEPTH.load(core::sync::atomic::Ordering::Relaxed) == 0 { return null_mut(); }
-    let depth = DEPTH.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
+    if !threads::owner_env(env) || DEPTH.load(Ordering::Relaxed) == 0 { return null_mut(); }
+    let depth = DEPTH.fetch_sub(1, Ordering::Relaxed);
     arrays::expire_locals(depth as i32 - 1, result);
     result
 }
@@ -295,7 +291,7 @@ unsafe extern "system" fn diag_clear(env: *mut Env) {
     diag_text(b"exception clear\0".as_ptr().cast());
 }
 unsafe extern "system" fn diag_pending(env: *mut Env) -> Handle {
-    if diag_check(env) != 0 { report_fatal(env, b"pending bridge failure\0".as_ptr()); }
+    if diag_check(env) != 0 { report_fatal(env, c"pending bridge failure".as_ptr()); }
     null_mut()
 }
 unsafe extern "system" fn diag_check(env: *mut Env) -> u8 {
@@ -306,7 +302,7 @@ unsafe extern "system" fn diag_global(env: *mut Env, h: Handle) -> Handle {
     if input::event(h) || probe_object(h) { return h; }
     if diag_class(h) || literal(h) || eos_enum(h) { return h; }
     if let Some(s) = owner_state(env) {
-        if s.receiver_tokens[..ISSUED].iter().chain(s.argument_tokens[..ISSUED].iter()).any(|p| ptr::eq(p as *const _ as *const _, h.cast_const())) {
+        if s.receiver_tokens[..issued()].iter().chain(s.argument_tokens[..issued()].iter()).any(|p| ptr::eq(p as *const _ as *const _, h.cast_const())) {
             diag_text(b"probe: retained earlier reference\0".as_ptr().cast());
             return h;
         }
@@ -315,16 +311,19 @@ unsafe extern "system" fn diag_global(env: *mut Env, h: Handle) -> Handle {
             return h;
         }
     }
-    if !h.is_null() { if let Some(s) = owner_state(env) { { let msg = b"failure 129\n"; unsafe { super::write(2, msg.as_ptr(), msg.len()); } s.failed = true; } } }
+    if !h.is_null() { if let Some(s) = owner_state(env) { complain(b"failure 129\n"); s.failed = true; } }
     null_mut()
 }
 unsafe extern "system" fn diag_drop(env: *mut Env, h: Handle) {
     if arrays::extra(h).is_some() { arrays::release_global(h); return; }
     let _ = diag_global(env, h);
 }
-static mut INVOKE: Handle = null_mut();
-static mut PROXY: i64 = 0;
-static mut FRAME_STAGE: u8 = 0;
+/// JNIBridge.invoke, and the listener for messages.
+static INVOKE: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+static PROXY: AtomicI64 = AtomicI64::new(0);
+/// How far the setup of the display clock is.
+static FRAME_STAGE: AtomicU8 = AtomicU8::new(0);
+fn frame_stage() -> u8 { FRAME_STAGE.load(Ordering::Acquire) }
 static POST_FRAME: u8 = 1;
 static LONG_VALUE: u8 = 2;
 /// Play Core answers asset pack state queries asynchronously. Unity's
@@ -343,39 +342,41 @@ unsafe fn string_from_bytes(args: Handle) -> Handle {
     let Some(size) = arrays::extra(bytes) else { return null_mut(); };
     pool::intern_utf8(core::slice::from_raw_parts(bytes.cast(), size as usize)).unwrap_or(null_mut())
 }
-static mut PACK_RESULT: Handle = null_mut();
-static mut PACK_QUERIES: [Handle; 4] = [null_mut(); 4];
+/// An object that never expires, or none.
+#[derive(Clone, Copy)]
+struct Kept(Handle);
+// SAFETY: What it points at never changes.
+unsafe impl Send for Kept {}
+// SAFETY: As above.
+unsafe impl Sync for Kept {}
+impl Kept { const NONE: Self = Self(null_mut()); }
+static PACK_RESULT: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+static PACK_QUERIES: Mutex<[Kept; 4]> = Mutex::new([Kept::NONE; 4]);
 unsafe fn query_pack(args: Handle) {
     #[repr(C)] struct Va { stack:*const Handle, top:*const u8, fp:*const u8, offset:i32, v:i32 }
     let Some(a) = args.cast::<Va>().as_ref() else { return; };
     let name = if a.offset < 0 { *a.top.offset(a.offset as isize).cast::<Handle>() } else { *a.stack };
     if !literal(name) { return; }
     diag_text(b"asset pack state queued\0".as_ptr().cast());
-    for i in 0..4 {
-        if PACK_QUERIES[i].is_null() { PACK_QUERIES[i] = name; return; }
-    }
+    if let Some(free) = PACK_QUERIES.lock().iter_mut().find(|query| query.0.is_null()) { *free = Kept(name); return; }
     diag_text(b"asset pack state queue full\0".as_ptr().cast());
 }
 /// With a `verbose` file in the live directory, ask the EOS SDK to explain its
 /// requests. The game sets its own quieter level during startup.
 unsafe fn trace_eos(call: usize) {
-    unsafe extern "C" { fn access(path: *const c_char, mode: i32) -> i32; }
-    if !LIVE || call % 10 != 0 || access(b"/ddb-live/verbose\0".as_ptr().cast(), 0) != 0 { return; }
+    if !live() || call % 10 != 0 || !exists(c"/ddb-live/verbose") { return; }
     inspect::trace();
-    let sdk = dlopen(tag(17).cast(), 2);
-    if sdk.is_null() { return; }
-    let set = dlsym(sdk, b"EOS_Logging_SetLogLevel\0".as_ptr());
-    if set.is_null() { return; }
+    let Some(set) = Library::open(CStr::from_ptr(tag(17).cast())).and_then(|sdk| sdk.symbol(c"EOS_Logging_SetLogLevel")) else { return; };
     let set: unsafe extern "C" fn(i32, i32) -> i32 = core::mem::transmute(set);
     set(i32::MAX, 500);
 }
 unsafe fn deliver_packs(env: *mut Env) {
-    if PACK_RESULT.is_null() { return; }
-    let result: unsafe extern "system" fn(*mut Env, Handle, Handle, i32, i32) = core::mem::transmute(PACK_RESULT);
+    let result = PACK_RESULT.load(Ordering::Relaxed);
+    if result.is_null() { return; }
+    let result: unsafe extern "system" fn(*mut Env, Handle, Handle, i32, i32) = core::mem::transmute(result);
     for i in 0..4 {
-        let name = PACK_QUERIES[i];
+        let name = core::mem::replace(&mut PACK_QUERIES.lock()[i], Kept::NONE).0;
         if name.is_null() { continue; }
-        PACK_QUERIES[i] = null_mut();
         diag_text(b"asset pack state delivered\0".as_ptr().cast());
         diag_text(name.cast());
         result(env, tag(3), name, 0, PACK_UNAVAILABLE);
@@ -395,7 +396,7 @@ unsafe extern "system" fn probe_element(env: *mut Env, array: Handle, index: i32
         return path;
     }
     if let Some(h) = trust::element(array, index).or_else(|| play::element(array, index)) { return h; }
-    if FRAME_STAGE >= 2 && array == tag(3) && index == 0 { return tag(4); }
+    if frame_stage() >= 2 && array == tag(3) && index == 0 { return tag(4); }
     reflection::element(env, array, index)
 }
 unsafe extern "system" fn send_probe(env:*mut Env,_:Handle,m:Handle,args:Handle) {
@@ -405,14 +406,15 @@ unsafe extern "system" fn send_probe(env:*mut Env,_:Handle,m:Handle,args:Handle)
         return;
     }
     if softinput::call(m, args) || clipboard::call(m, args) || audio::call(m) { return; }
-    if m!=tag(4) || FRAME_STAGE!=1 || INVOKE.is_null() || PROXY==0 {return;}
-    FRAME_STAGE=2;
+    let (invoke, proxy) = (INVOKE.load(Ordering::Acquire), PROXY.load(Ordering::Acquire));
+    if m!=tag(4) || frame_stage()!=1 || invoke.is_null() || proxy==0 {return;}
+    FRAME_STAGE.store(2, Ordering::Release);
     diag_text(b"probe: dispatch handleMessage\0".as_ptr().cast());
     let cls = find_class(env, b"android/os/Handler$Callback\0".as_ptr().cast());
-    let invoke:unsafe extern "system" fn(*mut Env,Handle,i64,Handle,Handle,Handle)->Handle=core::mem::transmute(INVOKE);
-    invoke(env,tag(0),PROXY,cls,tag(4),tag(3));
+    let invoke:unsafe extern "system" fn(*mut Env,Handle,i64,Handle,Handle,Handle)->Handle=core::mem::transmute(invoke);
+    invoke(env,tag(0),proxy,cls,tag(4),tag(3));
     diag_text(b"probe: dispatch returned\0".as_ptr().cast());
-    FRAME_STAGE=3;
+    FRAME_STAGE.store(3, Ordering::Release);
     refresh::start(env);
 }
 unsafe extern "system" fn split_field(_: *mut Env, obj: Handle, field: Handle) -> Handle {
@@ -516,22 +518,22 @@ unsafe extern "system" fn diag_method(_: *mut Env, class: Handle, name: *const c
     if equals(name,b"getApplicationInfo\0") && equals(sig,b"()Landroid/content/pm/ApplicationInfo;\0") { return tag(11); }
     if equals(name,b"splitPublicSourceDirs\0") && equals(sig,b"[Ljava/lang/String;\0") { return tag(12); }
     if equals(name,b"newInterfaceProxy\0"){return tag(0);}
-    if FRAME_STAGE==1 {
+    if frame_stage() == 1 {
         if equals(name,b"sendToTarget\0"){return tag(4);}
         if equals(name,b"obtainMessage\0") || equals(name,b"getLooper\0") || equals(name,b"<init>\0"){return tag(3);}
     }
     diag_text(name);
     diag_text(sig);
-    if FRAME_STAGE >= 2 && equals(name,b"postFrameCallback\0") && equals(sig,b"(Landroid/view/Choreographer$FrameCallback;)V\0") {
+    if frame_stage() >= 2 && equals(name,b"postFrameCallback\0") && equals(sig,b"(Landroid/view/Choreographer$FrameCallback;)V\0") {
         return ptr::addr_of!(POST_FRAME) as Handle;
     }
-    if FRAME_STAGE >= 2 && equals(name,b"longValue\0") && equals(sig,b"()J\0") {
+    if frame_stage() >= 2 && equals(name,b"longValue\0") && equals(sig,b"()J\0") {
         return ptr::addr_of!(LONG_VALUE) as Handle;
     }
     if equals(name,b"getInstance\0") && equals(sig,b"()Landroid/view/Choreographer;\0") { return tag(3); }
     if equals(name,b"doFrame\0") && equals(sig,b"(J)V\0") { return tag(5); }
     if equals(name,b"handleMessage\0") && equals(sig,b"(Landroid/os/Message;)Z\0") { return tag(4); }
-    if equals(name,b"toString\0") && equals(sig,b"()Ljava/lang/String;\0") && FRAME_STAGE>=2 { return tag(10); }
+    if equals(name,b"toString\0") && equals(sig,b"()Ljava/lang/String;\0") && frame_stage() >= 2 { return tag(10); }
     if equals(sig,b"Ljava/lang/String;\0") && [b"MANUFACTURER\0".as_slice(),b"MODEL\0",b"DEVICE\0",b"BRAND\0",b"HARDWARE\0"].iter().any(|s| equals(name,s)) { return DIAG_LITERALS[9].as_ptr() as Handle; }
     if equals(name,b"getClass\0") && equals(sig,b"()Ljava/lang/Class;\0") { return DIAG_CLASSES[3].as_ptr() as Handle; }
     if equals(name,b"findLibrary\0") && equals(sig,b"(Ljava/lang/String;)Ljava/lang/String;\0") { return DIAG_LITERALS[8].as_ptr() as Handle; }
@@ -571,14 +573,14 @@ unsafe extern "system" fn diag_call(_: *mut Env, object: Handle, method: Handle,
     if let Some(copy) = input::copied(method, args) { return copy; }
     if let Some(text) = clipboard::get(method) { return text; }
     if method == tag(18) || method == tag(19) { return method; }
-    if method==EOS_METHODS[1].0.as_ptr() as Handle {return intern_ascii(b"15\0".as_ptr().cast()).unwrap_or(null_mut());}
-    if method==EOS_METHODS[2].0.as_ptr() as Handle {return intern_ascii(b"\0".as_ptr().cast()).unwrap_or(null_mut());}
+    if method==EOS_METHODS[1].0.as_ptr() as Handle {return pool::intern_bytes(b"15").unwrap_or(null_mut());}
+    if method==EOS_METHODS[2].0.as_ptr() as Handle {return pool::intern_bytes(b"").unwrap_or(null_mut());}
     if method == tag(11) { return tag(11); }
     if method==tag(3) {return tag(3);}
-    if method==tag(0) && FRAME_STAGE==1 && !args.is_null() {
+    if method==tag(0) && frame_stage() == 1 && !args.is_null() {
         #[repr(C)] struct Va { stack:*const i64, top:*const u8, fp:*const u8, offset:i32, v:i32 }
         let a=&*args.cast::<Va>();
-        PROXY=if a.offset<0 {*a.top.offset(a.offset as isize).cast::<i64>()}else{*a.stack};
+        PROXY.store(if a.offset<0 {*a.top.offset(a.offset as isize).cast::<i64>()}else{*a.stack}, Ordering::Release);
         diag_text(b"probe: frame proxy\0".as_ptr().cast());
         return tag(0);
     }
@@ -631,21 +633,20 @@ unsafe extern "system" fn build_field(_: *mut Env, _: Handle, field: Handle) -> 
     if field == DIAG_LITERALS[9].as_ptr() as Handle { return field; }
     null_mut()
 }
-static mut BYTE_COPY: [i8; g::MAX_ARRAY_VALUES] = [0; g::MAX_ARRAY_VALUES];
 unsafe extern "system" fn probe_bytes(env: *mut Env, h: Handle, copy: *mut u8) -> *mut i8 {
     if arrays::extra(h).is_some() {if !copy.is_null(){*copy=0;} return h.cast();}
     let Some(s) = owner_state(env) else {return null_mut()};
     let a = &mut s.arrays;
     if !a.live || a.output_kind != g::REF_BYTE_ARRAY || ptr::addr_of_mut!(a.output_token[s.call]).cast() != h {return null_mut();}
-    for i in 0..a.output_len { BYTE_COPY[i] = a.output[i] as i8; }
+    for i in 0..a.output_len { a.elements[i] = a.output[i] as i8; }
     if !copy.is_null() { *copy=1; }
-    ptr::addr_of_mut!(BYTE_COPY).cast()
+    a.elements.as_mut_ptr()
 }
 unsafe extern "system" fn release_bytes(env: *mut Env, h: Handle, p: *mut i8, mode: i32) {
     let Some(s) = owner_state(env) else {return};
     let a = &mut s.arrays;
-    if p != ptr::addr_of_mut!(BYTE_COPY).cast() || !a.live || a.output_kind != g::REF_BYTE_ARRAY || ptr::addr_of_mut!(a.output_token[s.call]).cast() != h {return;}
-    if mode == 0 || mode == 1 { for i in 0..a.output_len { a.output[i] = BYTE_COPY[i] as i32; } }
+    if p != a.elements.as_mut_ptr() || !a.live || a.output_kind != g::REF_BYTE_ARRAY || ptr::addr_of_mut!(a.output_token[s.call]).cast() != h {return;}
+    if mode == 0 || mode == 1 { for i in 0..a.output_len { a.output[i] = a.elements[i] as i32; } }
 }
 unsafe extern "system" fn probe_unregister(_: *mut Env, class: Handle) -> i32 {
     if diag_class(class) && equals(class.cast(),b"org/fmod/FMODAudioDevice\0") {
@@ -662,8 +663,8 @@ unsafe extern "system" fn probe_object_array(_: *mut Env, len: i32, class: Handl
     // Only the initial proxy interface list starts Choreographer setup.
     // A later String[] (e.g. EOS overlay domains) must not stop vsync.
     if len == 2 && diag_class(class) {
-        if FRAME_STAGE == 0 && equals(class.cast(), b"java/lang/Class\0") {
-            FRAME_STAGE = 1;
+        if frame_stage() == 0 && equals(class.cast(), b"java/lang/Class\0") {
+            FRAME_STAGE.store(1, Ordering::Release);
         }
         return tag(3);
     }
@@ -705,7 +706,7 @@ unsafe extern "system" fn find_class(env: *mut Env, name: *const c_char) -> Hand
         }
     }
     // No fabricated class references or ignored unsupported lookups.
-    { let msg = b"failure 169\n"; unsafe { super::write(2, msg.as_ptr(), msg.len()); } state.failed = true; }
+    complain(b"failure 169\n"); state.failed = true;
     null_mut()
 }
 
@@ -743,13 +744,13 @@ unsafe extern "system" fn register(
     if state.ready && diag_class(class) && !methods.is_null() && (1..=128).contains(&count) {
         for i in 0..count as usize {
             let m = &*methods.add(i);
-            if equals(class.cast(),b"bitter/jnibridge/JNIBridge\0") && equals(m.name,b"invoke\0") && equals(m.signature,b"(JLjava/lang/Class;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;\0") {INVOKE=m.function;}
+            if equals(class.cast(),b"bitter/jnibridge/JNIBridge\0") && equals(m.name,b"invoke\0") && equals(m.signature,b"(JLjava/lang/Class;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;\0") {INVOKE.store(m.function, Ordering::Release);}
             if equals(class.cast(),b"com/unity3d/player/UnityPlayer\0") && equals(m.name,b"nativeInjectEvent\0")
                 && equals(m.signature,b"(Landroid/view/InputEvent;I)Z\0") {input::capture(m.function);}
             audio::capture(class,m.name,m.function);
             if equals(class.cast(),b"com/unity3d/player/UnityPlayer\0") {softinput::capture(m.name,m.signature,m.function);}
             if equals(class.cast(),b"com/unity3d/player/UnityCoreAssetPacksStatusCallbacks\0") && equals(m.name,b"nativeStatusQueryResult\0")
-                && equals(m.signature,b"(Ljava/lang/String;II)V\0") {PACK_RESULT=m.function;}
+                && equals(m.signature,b"(Ljava/lang/String;II)V\0") {PACK_RESULT.store(m.function, Ordering::Relaxed);}
             if equals(class.cast(),b"com/unity3d/player/ReflectionHelper\0") && equals(m.name,b"nativeProxyInvoke\0")
                 && equals(m.signature,b"(JLjava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;\0") {play::capture(m.function);}
             diag_text(m.name);
@@ -777,7 +778,7 @@ unsafe extern "system" fn register(
         return 0;
     }
     if try_register(state, class, methods, count).is_some() { 0 }
-    else { { let msg = b"failure 223\n"; unsafe { super::write(2, msg.as_ptr(), msg.len()); } state.failed = true; } -1 }
+    else { complain(b"failure 223\n"); state.failed = true; -1 }
 }
 
 /// Class identity is grounded by the host's exact class checks, never by
@@ -832,8 +833,8 @@ unsafe extern "system" fn same_object(env: *mut Env, a: Handle, b: Handle) -> u8
     if reflection::active(state) { return reflection::same(state, a, b); }
     match (identity(state, a), identity(state, b)) {
         (Some(a), Some(b)) => u8::from(a == b),
-        _ if FRAME_STAGE >= 2 => u8::from(a == b),
-        _ => { { let msg = b"failure 278\n"; unsafe { super::write(2, msg.as_ptr(), msg.len()); } state.failed = true; } 0 },
+        _ if frame_stage() >= 2 => u8::from(a == b),
+        _ => { complain(b"failure 278\n"); state.failed = true; 0 },
     }
 }
 
@@ -847,7 +848,7 @@ unsafe extern "system" fn object_class(env: *mut Env, object: Handle) -> Handle 
         return DIAG_CLASSES[1].as_ptr() as Handle;
     }
     if reflection::active(state) { return reflection::class(state, object); }
-    let Some(method) = state.active_method else { { let msg = b"failure 289\n"; unsafe { super::write(2, msg.as_ptr(), msg.len()); } state.failed = true; } return null_mut(); };
+    let Some(method) = state.active_method else { complain(b"failure 289\n"); state.failed = true; return null_mut(); };
     if !state.plan.methods[method].is_static && state.receiver_live && !state.class_live
         && object == ptr::addr_of_mut!(state.receiver_tokens[state.call]).cast() {
         state.class_live = true;
@@ -873,7 +874,7 @@ unsafe extern "system" fn object_class(env: *mut Env, object: Handle) -> Handle 
         state.argument_class_live = true;
         return ptr::addr_of_mut!(state.argument_class_tokens[state.call]).cast();
     }
-    if state.receiver_tokens[..ISSUED].iter().any(|p| core::ptr::eq(p as *const _ as *const _, object.cast_const())) {
+    if state.receiver_tokens[..issued()].iter().any(|p| core::ptr::eq(p as *const _ as *const _, object.cast_const())) {
         diag_text(b"probe: previous player receiver\0".as_ptr().cast());
         return DIAG_CLASSES.iter().find(|n| **n == b"com/unity3d/player/UnityPlayer\0").map_or(null_mut(), |n| n.as_ptr() as Handle);
     }
@@ -889,7 +890,7 @@ unsafe extern "system" fn delete_local(env: *mut Env, reference: Handle) {
     if reflection::active(state) { return reflection::delete(state, reference); }
     if !state.ready {
         if let Some(owner) = class_owner(state, reference) { state.startup_live[owner] = false; }
-        else { { let msg = b"failure 326\n"; unsafe { super::write(2, msg.as_ptr(), msg.len()); } state.failed = true; } }
+        else { complain(b"failure 326\n"); state.failed = true; }
         return;
     }
     if state.active_method.is_some() {
@@ -927,7 +928,7 @@ unsafe extern "system" fn delete_local(env: *mut Env, reference: Handle) {
             state.argument_live = false; return;
         }
     }
-    { let msg = b"failure 364\n"; unsafe { super::write(2, msg.as_ptr(), msg.len()); } state.failed = true; }
+    complain(b"failure 364\n"); state.failed = true;
 }
 
 #[derive(Clone, Copy)]
@@ -940,16 +941,14 @@ unsafe fn string_location(state: &mut State, string: Handle) -> Option<StringLoc
         if state.second.live && string == ptr::addr_of_mut!(state.second.token[state.call]).cast() { return Some(StringLocation::Second); }
         if state.strings.live && string == ptr::addr_of_mut!(state.strings.token[state.call]).cast() { return Some(StringLocation::Created); }
     }
-    unsafe { super::write(2, b"DDB JNI String argument refused: stale or wrong local reference\n".as_ptr(), b"DDB JNI String argument refused: stale or wrong local reference\n".len()); }
-    { let msg = b"failure 378\n"; unsafe { super::write(2, msg.as_ptr(), msg.len()); } state.failed = true; }
+    complain(b"DDB JNI String argument refused: stale or wrong local reference\n");
+    complain(b"failure 378\n"); state.failed = true;
     None
 }
 
 unsafe extern "system" fn string_length(env: *mut Env, string: Handle) -> i32 {
     if literal(string) {
-        let Some((units, count)) = pool::units(string) else { return 0; };
-        pool::drop_units(units);
-        return count as i32;
+        return pool::units(string).map_or(0, |(_, count)| count as i32);
     }
     let Some(state) = owner_state(env) else { return -1; };
     match string_location(state, string) {
@@ -957,7 +956,7 @@ unsafe extern "system" fn string_length(env: *mut Env, string: Handle) -> i32 {
     }
 }
 unsafe extern "system" fn string_utf_length(env: *mut Env, string: Handle) -> i32 {
-    if literal(string) { return core::ffi::CStr::from_ptr(string.cast()).to_bytes().len() as i32; }
+    if literal(string) { return CStr::from_ptr(string.cast()).to_bytes().len() as i32; }
     let Some(state) = owner_state(env) else { return -1; };
     match string_location(state, string) {
         Some(StringLocation::First) => state.packet.utf8 as i32, Some(StringLocation::Second) => state.second.header.utf8 as i32, Some(StringLocation::Created) => state.strings.byte_len as i32, None => -1,
@@ -966,7 +965,7 @@ unsafe extern "system" fn string_utf_length(env: *mut Env, string: Handle) -> i3
 unsafe extern "system" fn string_chars(env: *mut Env, string: Handle, copy: *mut u8) -> *const u16 {
     if literal(string) {
         if !copy.is_null() { copy.write(1); }
-        return pool::units(string).map_or(ptr::null(), |(units, _)| units);
+        return pool::lend_units(string);
     }
     let Some(state) = owner_state(env) else { return ptr::null(); };
     let (borrowed, chars) = match string_location(state, string) {
@@ -975,7 +974,7 @@ unsafe extern "system" fn string_chars(env: *mut Env, string: Handle, copy: *mut
         Some(StringLocation::Created) => (&mut state.strings.chars_borrowed, state.strings.units.as_ptr()),
         None => return ptr::null(),
     };
-    if *borrowed { { let msg = b"failure 402\n"; unsafe { super::write(2, msg.as_ptr(), msg.len()); } state.failed = true; } return ptr::null(); }
+    if *borrowed { complain(b"failure 402\n"); state.failed = true; return ptr::null(); }
     *borrowed = true;
     if !copy.is_null() { copy.write(1); }
     chars
@@ -989,7 +988,7 @@ unsafe extern "system" fn string_utf_chars(env: *mut Env, string: Handle, copy: 
         Some(StringLocation::Created) => (&mut state.strings.utf_borrowed, state.strings.bytes.as_ptr()),
         None => return ptr::null(),
     };
-    if *borrowed { { let msg = b"failure 415\n"; unsafe { super::write(2, msg.as_ptr(), msg.len()); } state.failed = true; } return ptr::null(); }
+    if *borrowed { complain(b"failure 415\n"); state.failed = true; return ptr::null(); }
     *borrowed = true;
     if !copy.is_null() { copy.write(1); }
     chars.cast()
@@ -1020,9 +1019,8 @@ unsafe extern "system" fn release_utf_chars(env: *mut Env, string: Handle, chars
 }
 
 fn string_release_failure(state: &mut State) {
-    let message = b"DDB JNI String release refused: wrong reference or borrowed pointer\n";
-    unsafe { super::write(2, message.as_ptr(), message.len()); }
-    { let msg = b"failure 446\n"; unsafe { super::write(2, msg.as_ptr(), msg.len()); } state.failed = true; }
+    complain(b"DDB JNI String release refused: wrong reference or borrowed pointer\n");
+    complain(b"failure 446\n"); state.failed = true;
 }
 
 fn string_payload(units: &mut [u16; g::MAX_UTF16], bytes: &mut [u8; g::MAX_UTF8+1], unit_len: usize, byte_len: usize) -> Option<()> {
@@ -1112,16 +1110,10 @@ struct SurfaceScope {
 }
 
 unsafe fn surface_scope(persistent: bool) -> Option<SurfaceScope> {
-    let module = dlopen(b"/fixture/libandroid.so\0".as_ptr(), 2);
-    if module.is_null() { return None; }
-    let begin = dlsym(module, if persistent { b"ddb_surface_persistent_begin\0".as_ptr() } else { b"ddb_surface_scope_begin\0".as_ptr() });
-    let end = dlsym(module, if persistent { b"ddb_surface_persistent_end\0".as_ptr() } else { b"ddb_surface_scope_end\0".as_ptr() });
-    let finish = if persistent {
-        let symbol = dlsym(module, b"ddb_surface_persistent_finish\0".as_ptr());
-        if symbol.is_null() { return None; }
-        Some(core::mem::transmute(symbol))
-    } else { None };
-    if begin.is_null() || end.is_null() { return None; }
+    let module = Library::open(c"/fixture/libandroid.so")?;
+    let begin = module.symbol(if persistent { c"ddb_surface_persistent_begin" } else { c"ddb_surface_scope_begin" })?;
+    let end = module.symbol(if persistent { c"ddb_surface_persistent_end" } else { c"ddb_surface_scope_end" })?;
+    let finish = if persistent { Some(core::mem::transmute(module.symbol(c"ddb_surface_persistent_finish")?)) } else { None };
     Some(SurfaceScope { begin: core::mem::transmute(begin), end: core::mem::transmute(end), finish })
 }
 
@@ -1134,13 +1126,11 @@ struct AssetScope {
 /// Start only the explicitly inherited authenticated native broker peer.
 /// No manager is bound to the app before a checked Java argument arrives.
 unsafe fn asset_scope() -> Option<AssetScope> {
-    let module = dlopen(b"/fixture/libandroid.so\0".as_ptr(), 2);
-    if module.is_null() { return None; }
-    let start = dlsym(module, b"ddb_installed_asset_session_start\0".as_ptr());
-    let begin = dlsym(module, b"ddb_installed_asset_scope_begin\0".as_ptr());
-    let end = dlsym(module, b"ddb_installed_asset_scope_end\0".as_ptr());
-    let finish = dlsym(module, b"ddb_installed_asset_session_end\0".as_ptr());
-    if [start, begin, end, finish].iter().any(|p| p.is_null()) { return None; }
+    let module = Library::open(c"/fixture/libandroid.so")?;
+    let start = module.symbol(c"ddb_installed_asset_session_start")?;
+    let begin = module.symbol(c"ddb_installed_asset_scope_begin")?;
+    let end = module.symbol(c"ddb_installed_asset_scope_end")?;
+    let finish = module.symbol(c"ddb_installed_asset_session_end")?;
     let start: unsafe extern "C" fn() -> i32 = core::mem::transmute(start);
     if start() != 0 { return None; }
     Some(AssetScope { begin: core::mem::transmute(begin), end: core::mem::transmute(end), finish: core::mem::transmute(finish) })
@@ -1148,11 +1138,9 @@ unsafe fn asset_scope() -> Option<AssetScope> {
 
 type AudioFinish = unsafe extern "C" fn() -> i32;
 unsafe fn audio_session() -> Option<AudioFinish> {
-    let module = dlopen(b"/fixture/libOpenSLES.so\0".as_ptr(), 2);
-    if module.is_null() { return None; }
-    let start = dlsym(module, b"ddb_installed_audio_start\0".as_ptr());
-    let finish = dlsym(module, b"ddb_installed_audio_finish\0".as_ptr());
-    if start.is_null() || finish.is_null() { return None; }
+    let module = Library::open(c"/fixture/libOpenSLES.so")?;
+    let start = module.symbol(c"ddb_installed_audio_start")?;
+    let finish = module.symbol(c"ddb_installed_audio_finish")?;
     let start: unsafe extern "C" fn() -> i32 = core::mem::transmute(start);
     if start() != 0 { return None; }
     Some(core::mem::transmute(finish))
@@ -1171,7 +1159,8 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             }
             if threads::failed() || (thread_mode && threads::completed() == 0) { return None; }
             if let Some(assets) = assets {
-                if asset_calls == 0 || unsafe { (assets.finish)() } != 0 { return None; }
+                // A whole game may read all its assets by itself.
+                if (asset_calls == 0 && !live()) || unsafe { (assets.finish)() } != 0 { return None; }
                 if !emit(b"ASSET_END_ACK\n") { return None; }
             }
             if let Some(finish) = audio {
@@ -1179,9 +1168,9 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             }
             return (call_index > 0 && emit(b"GENERAL_END\n")).then_some(());
         }
-        if call_index >= MAX_CALLS && !unsafe { LIVE } { return None; }
+        if call_index >= MAX_CALLS && !live() { return None; }
         let slot = call_slot(call_index);
-        unsafe { ISSUED = call_index.min(MAX_CALLS); }
+        ISSUED.store(call_index.min(MAX_CALLS), Ordering::Relaxed);
         let mut fields = line.split(|&b| b == b' ');
         if fields.next()? != b"C" { return None; }
         let id = g::index(fields.next()?)?;
@@ -1267,13 +1256,13 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
             continue;
         }
         unsafe {
-            if FRAME_STAGE == 3 && signature == 3 {
+            if frame_stage() == 3 && signature == 3 {
                 let method = &(*env.cast::<State>()).plan.methods[id];
                 if &method.name[..method.len] == b"nativeRender" {
                     deliver_packs(env);
                     play::deliver(env);
                     trace_eos(call_index);
-                    if LIVE { patch::frame(); }
+                    if live() { patch::frame(); }
                     input::deliver(env);
                 }
             }
@@ -1294,14 +1283,11 @@ fn calls(env: *mut Env, scope: Option<&SurfaceScope>, assets: Option<&AssetScope
                 // Combined services already dedicate FD7/8 to graphics.
                 // The trusted lifetime boundary follows the same isolated
                 // channel; JNI stdout remains exclusively typed control.
-                let fd = if assets.is_some() && audio.is_some() { 7 } else { 1 };
-                if unsafe { super::write(fd, boundary.as_ptr(), boundary.len()) } != boundary.len() as isize {
-                    return None;
-                }
+                let to = if assets.is_some() && audio.is_some() { &GRAPHICS } else { &OUTPUT };
+                if !to.write_all(&boundary) { return None; }
             } else {
                 if disposition == -2 {
-                    let message = b"DDB installed Surface call refused: no completed native post\n";
-                    unsafe { super::write(2, message.as_ptr(), message.len()); }
+                    complain(b"DDB installed Surface call refused: no completed native post\n");
                 }
                 if disposition != 0 { return None; }
             }
@@ -1410,9 +1396,8 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread
         register_natives: Some(register), unregister_natives: Some(probe_unregister), slots217_218: [null_mut(); 2], get_java_vm: Some(threads::owner_vm), slots220_227: [null_mut(); 8],
         exception_check: Some(diag_check),
     };
-    unsafe extern "C" { fn access(path: *const c_char, mode: i32) -> i32; }
     let probe = persistent && asset_mode && !thread_mode
-        && unsafe { app::load() };
+        && app::load();
     if probe { workers::fill(&mut functions); }
     let mut state = State { prefix: Env { slots: &functions }, plan, native: [null_mut(); MAX_METHODS],
         class_tokens: [0; MAX_CLASSES], startup_live: [false; MAX_CLASSES], receiver_tokens: [0; MAX_CALLS],
@@ -1429,12 +1414,12 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread
         get_java_vm: Some(threads::worker_vm), ..Native::empty() };
     if probe {
         threads::enable_probe();
-        unsafe { LIVE = access(b"/ddb-live/gl\0".as_ptr().cast(), 0) == 0; }
+        LIVE.store(exists(c"/ddb-live/gl"), Ordering::Relaxed);
         // Unity's network thread asks java.net.ProxySelector for a proxy unless
         // this is set. Workers have no Java objects here, and an unchecked null
         // byte[] crashes them. An empty value selects a direct connection.
-        unsafe extern "C" { fn setenv(name: *const c_char, value: *const c_char, overwrite: i32) -> i32; }
-        if unsafe { setenv(b"UNITY_PROXYSERVER\0".as_ptr().cast(), b"\0".as_ptr().cast(), 0) } != 0 { return 20; }
+        // SAFETY: The app has not started, so there are no other threads.
+        if !unsafe { ddb_system::default_variable(c"UNITY_PROXYSERVER", c"") } { return 20; }
         worker_functions.exception_check = Some(threads::no_exception);
         workers::install(&mut worker_functions);
     }
@@ -1450,36 +1435,27 @@ pub(super) fn run(surface_mode: bool, asset_mode: bool, audio_mode: bool, thread
     let mut worker_envs: [Env; threads::MAX_ATTACH] = core::array::from_fn(|_| Env { slots: &worker_functions });
     threads::initialize(ptr::addr_of_mut!(vm.prefix), env, worker_envs.as_mut_ptr(), thread_mode);
     // This same fixed path is staged by the existing signed exact graph gate.
-    let trace = |msg: &[u8]| unsafe { super::write(2, msg.as_ptr(), msg.len()); };
-    trace(b"Probe: opening entry\n");
-    let library = unsafe { dlopen(b"/fixture/libddb_admitted_module.so\0".as_ptr(), 2) };
-    if library.is_null() { return 21; }
-    let symbol = unsafe { dlsym(library, b"JNI_OnLoad\0".as_ptr()) };
-    if symbol.is_null() { return 22; }
+    complain(b"Probe: opening entry\n");
+    let Some(library) = (unsafe { Library::open(c"/fixture/libddb_admitted_module.so") }) else { return 21; };
+    let Some(symbol) = library.symbol(c"JNI_OnLoad") else { return 22; };
     let on_load: OnLoadFn = unsafe { core::mem::transmute(symbol) };
-    trace(b"Probe: calling JNI_OnLoad\n");
+    complain(b"Probe: calling JNI_OnLoad\n");
     let version = unsafe { on_load(ptr::addr_of_mut!(vm.prefix), null_mut()) };
-    trace(b"Probe: JNI_OnLoad returned\n");
-    if version != abi::VERSION { trace(b"Probe: unexpected version\n"); }
-    if state.failed { trace(b"Probe: JNI operation failed\n"); }
-    if state.native[..state.plan.method_count].iter().any(|p| p.is_null()) { trace(b"Probe: missing registrations\n"); }
+    complain(b"Probe: JNI_OnLoad returned\n");
+    if version != abi::VERSION { complain(b"Probe: unexpected version\n"); }
+    if state.failed { complain(b"Probe: JNI operation failed\n"); }
+    if state.native[..state.plan.method_count].iter().any(|p| p.is_null()) { complain(b"Probe: missing registrations\n"); }
     if version != abi::VERSION
         || threads::failed() || state.failed || state.native[..state.plan.method_count].iter().enumerate().any(|(i,p)| p.is_null() && !matches!(state.plan.methods[i].signature, 0 | 3 | 4 | 12 | 35 | 37)) {
         return 23;
     }
     state.ready = true;
-    trace(b"Probe: registration accepted\n");
+    complain(b"Probe: registration accepted\n");
     if threads::probe_enabled() {
         unsafe {
-            let sdk = dlopen(tag(17).cast(), 2);
-            if !sdk.is_null() {
-                let init = dlsym(sdk, b"JNI_OnLoad\0".as_ptr());
-                if !init.is_null() {
-                    let load: OnLoadFn = core::mem::transmute(init);
-                    if load(ptr::addr_of_mut!(vm.prefix), null_mut()) > 0 {
-                        trace(b"Probe: EOS JNI_OnLoad returned successfully\n");
-                    }
-                }
+            if let Some(init) = Library::open(CStr::from_ptr(tag(17).cast())).and_then(|sdk| sdk.symbol(c"JNI_OnLoad")) {
+                let load: OnLoadFn = core::mem::transmute(init);
+                if load(ptr::addr_of_mut!(vm.prefix), null_mut()) > 0 { complain(b"Probe: EOS JNI_OnLoad returned successfully\n"); }
             }
         }
     }

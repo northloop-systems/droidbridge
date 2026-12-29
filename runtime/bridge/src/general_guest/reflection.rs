@@ -1,8 +1,7 @@
 //! Local tokens are unique per call. Only numeric slot IDs reach the host.
 use super::{emit, equals, g, owner_state, read_name, Env, Handle, State, MAX_CALLS};
+use super::super::complain;
 use core::{ffi::{c_char, c_void}, ptr};
-
-fn diagnostic(message: &[u8]) { unsafe { super::super::write(2, message.as_ptr(), message.len()); } }
 
 const HEX: &[u8; 16] = b"0123456789abcdef";
 const SLOTS: usize = g::REFLECTION_SLOTS;
@@ -110,7 +109,7 @@ pub(super) unsafe extern "system" fn method_id(
         let id = slot(s, class)?;
         if !s.reflection.method_classes[id] { return None; }
         let getter = g::METHOD_GETTERS.iter().position(|&(n, d)| equals(name, n) && equals(descriptor, d))
-            .or_else(|| { diagnostic(b"DDB JNI reflection refused: unsupported Method getter\n"); None })?;
+            .or_else(|| { complain(b"DDB JNI reflection refused: unsupported Method getter\n"); None })?;
         s.reflection.resolved[getter] = true;
         Some(ptr::addr_of_mut!(s.reflection.methods[s.call][getter]).cast())
     })
@@ -146,7 +145,7 @@ pub(super) unsafe fn finish(env: *mut Env, result: Handle) -> Option<()> {
     let s = owner_state(env)?;
     if s.failed || !active(s) { return None; }
     let id = slot(s, result).or_else(|| {
-        diagnostic(b"DDB JNI reflection refused: stale or foreign local return\n");
+        complain(b"DDB JNI reflection refused: stale or foreign local return\n");
         None
     })?;
     command(b'Z', id, 0)?;

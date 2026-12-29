@@ -1,18 +1,14 @@
 //! Diagnostics for a session with a `verbose` file: compare the game clock with
 //! real time through il2cpp's own exports. With a `dump` file, also list every
 //! C# method and field once, for reading disassembly.
-use super::{dlopen, dlsym, input, Handle};
-use core::ffi::{c_char, CStr};
+use super::Handle;
+use core::{ffi::{c_char, CStr}, fmt::Write, ptr, sync::atomic::{AtomicBool, Ordering}};
+use ddb_system::{exists, uptime, File, Library, Mutex, Writer, ERRORS};
 
-unsafe extern "C" {
-    fn dprintf(file: i32, format: *const c_char, ...) -> i32;
-    fn access(path: *const c_char, mode: i32) -> i32;
-    fn creat(path: *const c_char, mode: u32) -> i32;
-    fn close(file: i32) -> i32;
-}
+/// Text of the game.
+unsafe fn name<'a>(text: *const c_char) -> &'a str { CStr::from_ptr(text).to_str().unwrap_or("?") }
 pub(super) unsafe fn export(name: &CStr) -> Handle {
-    let module = dlopen(b"/fixture/libil2cpp.so\0".as_ptr(), 2);
-    if module.is_null() { module } else { dlsym(module, name.as_ptr().cast()) }
+    Library::open(c"/fixture/libil2cpp.so").and_then(|l| l.symbol(name)).map_or(ptr::null_mut(), ptr::NonNull::as_ptr)
 }
 unsafe fn icall(name: &CStr) -> Handle {
     let find = export(c"il2cpp_resolve_icall");
@@ -22,32 +18,33 @@ unsafe fn icall(name: &CStr) -> Handle {
 /// Call from Unity's main thread, between frames.
 pub(super) unsafe fn trace() {
     dump();
-    static mut LAST: (i64, f64, i32) = (0, 0.0, 0);
-    let now = input::uptime();
-    if now - LAST.0 < 5_000_000_000 { return; }
+    static LAST: Mutex<(i64, f64, i32)> = Mutex::new((0, 0.0, 0));
+    let mut last = LAST.lock();
+    let now = uptime();
+    if now - last.0 < 5_000_000_000 { return; }
     let (time, frames) = (icall(c"UnityEngine.Time::get_time()"), icall(c"UnityEngine.Time::get_frameCount()"));
     if time.is_null() || frames.is_null() { return; }
     let time = f64::from(core::mem::transmute::<Handle, unsafe extern "C" fn() -> f32>(time)());
     let frames = core::mem::transmute::<Handle, unsafe extern "C" fn() -> i32>(frames)();
-    let real = (now - LAST.0) as f64 / 1e9;
-    if LAST.0 != 0 {
-        dprintf(2, c"game clock: %.2f game seconds in %.2f real seconds, %.1f frames per second\n".as_ptr(),
-            time - LAST.1, real, f64::from(frames - LAST.2) / real);
+    let real = (now - last.0) as f64 / 1e9;
+    if last.0 != 0 {
+        let _ = writeln!(Writer::new(&ERRORS), "game clock: {:.2} game seconds in {real:.2} real seconds, {:.1} frames per second",
+            time - last.1, f64::from(frames - last.2) / real);
     }
-    LAST = (now, time, frames);
+    *last = (now, time, frames);
     let names = icall(c"UnityEngine.Input::GetJoystickNames()");
     if names.is_null() { return; }
     let names = core::mem::transmute::<Handle, unsafe extern "C" fn() -> Handle>(names)();
     // An il2cpp array keeps its length after the object header and bounds.
-    if !names.is_null() { dprintf(2, c"gamepads: %ld\n".as_ptr(), *names.cast::<usize>().add(3)); }
+    if !names.is_null() { let _ = writeln!(Writer::new(&ERRORS), "gamepads: {}", *names.cast::<usize>().add(3)); }
 }
 
 /// Write /tmp/il2cpp.txt: per class, methods with code addresses relative to
 /// `il2cpp_init`, and fields with offsets.
 unsafe fn dump() {
-    static mut DONE: bool = false;
-    if DONE || access(c"/ddb-live/dump".as_ptr(), 0) != 0 { return; }
-    DONE = true;
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.load(Ordering::Relaxed) || !exists(c"/ddb-live/dump") { return; }
+    DONE.store(true, Ordering::Relaxed);
     type Get = unsafe extern "C" fn(Handle) -> Handle;
     type Name = unsafe extern "C" fn(Handle) -> *const c_char;
     type Next = unsafe extern "C" fn(Handle, *mut Handle) -> Handle;
@@ -67,30 +64,28 @@ unsafe fn dump() {
     let (methods, method_name) = (api!(c"il2cpp_class_get_methods", Next), api!(c"il2cpp_method_get_name", Name));
     let (fields, field_name) = (api!(c"il2cpp_class_get_fields", Next), api!(c"il2cpp_field_get_name", Name));
     let offset = api!(c"il2cpp_field_get_offset", Count);
-    let file = creat(c"/tmp/il2cpp.txt".as_ptr(), 0o600);
-    if file < 0 { return; }
+    let Some(file) = File::create(c"/tmp/il2cpp.txt") else { return; };
+    let mut to = Writer::new(&file);
     for a in 0..count {
         let image = image(*assemblies.add(a));
-        dprintf(file, c"# %s\n".as_ptr(), image_name(image));
+        let _ = writeln!(to, "# {}", name(image_name(image)));
         for i in 0..classes(image) {
             let class = class(image, i);
             let outer = outer(class);
-            dprintf(file, c"C %s%s%s\n".as_ptr(), if outer.is_null() { c"".as_ptr() } else { class_name(outer) },
-                if outer.is_null() { c"".as_ptr() } else { c"/".as_ptr() }, class_name(class));
+            let _ = if outer.is_null() { writeln!(to, "C {}", name(class_name(class))) } else { writeln!(to, "C {}/{}", name(class_name(outer)), name(class_name(class))) };
             let mut at = core::ptr::null_mut();
             loop {
                 let method = methods(class, &mut at);
                 if method.is_null() { break; }
                 let code = *method.cast::<usize>();
-                if code != 0 { dprintf(file, c"M %ld %s\n".as_ptr(), code.wrapping_sub(base), method_name(method)); }
+                if code != 0 { let _ = writeln!(to, "M {} {}", code.wrapping_sub(base), name(method_name(method))); }
             }
             at = core::ptr::null_mut();
             loop {
                 let field = fields(class, &mut at);
                 if field.is_null() { break; }
-                dprintf(file, c"F %lx %s\n".as_ptr(), offset(field), field_name(field));
+                let _ = writeln!(to, "F {:x} {}", offset(field), name(field_name(field)));
             }
         }
     }
-    close(file);
 }

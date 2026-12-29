@@ -102,6 +102,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "ddb-assets"
+version = "0.1.0"
+
+[[package]]
+name = "ddb-configuration"
+version = "0.1.0"
+
+[[package]]
+name = "ddb-fixture-jni"
+version = "0.0.0"
+
+[[package]]
+name = "ddb-guest"
+version = "0.0.0"
+dependencies = [
+ "ddb-fixture-jni",
+ "ddb-system",
+ "tempfile",
+]
+
+[[package]]
+name = "ddb-liblog"
+version = "0.1.0"
+
+[[package]]
+name = "ddb-native-window"
+version = "0.1.0"
+
+[[package]]
+name = "ddb-opensles"
+version = "0.1.0"
+
+[[package]]
+name = "ddb-system"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
+name = "ddb-test-game"
+version = "0.0.0"
+dependencies = [
+ "ddb-fixture-jni",
+]
+
+[[package]]
 name = "derive_arbitrary"
 version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

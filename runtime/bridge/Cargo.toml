@@ -1,0 +1,41 @@
+# The release builds these sources for ARM64 with rustc directly. This package
+# is for the tests, which run the same code on this computer.
+[package]
+name = "ddb-guest"
+version = "0.0.0"
+edition = "2021"
+publish = false
+autotests = false
+
+[lib]
+name = "ddb_guest"
+path = "src/guest.rs"
+test = false
+doctest = false
+
+[features]
+default = ["host"]
+host = []
+
+[dependencies]
+ddb_fixture_jni = { package = "ddb-fixture-jni", path = "jni" }
+ddb_system = { package = "ddb-system", path = "../system" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "guest"
+path = "tests/harness.rs"
+test = false
+
+[[test]]
+name = "guest"
+path = "tests/guest/main.rs"
+
+[[test]]
+name = "worker_admission"
+path = "tests/worker_admission.rs"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(authored_assets)", "cfg(authored_interaction)"] }

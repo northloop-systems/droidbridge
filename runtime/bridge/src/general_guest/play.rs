@@ -3,8 +3,9 @@
 //! short-lived credentials for this app are in a file and are passed on.
 //! Otherwise this reports what a device without the service reports, so the game
 //! can offer its own account. Achievements and other services stay unavailable.
-use super::{diag_class, diag_text, equals, find_class, intern_ascii, Env, Handle, DIAG_CLASSES};
-use core::{ffi::{c_char, c_void, CStr}, ptr};
+use super::{diag_class, diag_text, equals, find_class, pool, Env, Handle, Kept, DIAG_CLASSES};
+use core::{ffi::{c_char, c_void, CStr}, ptr, sync::atomic::{AtomicPtr, Ordering}};
+use ddb_system::{File, Mutex};
 
 /// CommonStatusCodes.API_NOT_CONNECTED.
 const UNAVAILABLE: i32 = 17;
@@ -62,12 +63,21 @@ const ERROR: &[u8] = b"com/google/android/gms/common/api/ApiException\0";
 /// `Object[]` passed to a callback, one per waiting callback.
 const WAITS: usize = 16;
 #[derive(Clone, Copy)]
-struct Wait { key: i64, name: &'static [u8], value: Handle }
-static mut WAITING: [Wait; WAITS] = [Wait { key: 0, name: b"\0", value: ptr::null_mut() }; WAITS];
+struct Wait { key: i64, name: &'static [u8], value: Kept }
+static WAITING: Mutex<[Wait; WAITS]> = Mutex::new([Wait { key: 0, name: b"\0", value: Kept::NONE }; WAITS]);
+/// One object for each of them.
+static WAIT_TOKENS: [u8; WAITS] = [0; WAITS];
 const PROXIES: usize = 64;
-static mut PROXY: [(i64, Handle); PROXIES] = [(0, ptr::null_mut()); PROXIES];
-static mut MADE: usize = 0;
-static mut INVOKE: Handle = ptr::null_mut();
+/// The game's listeners: the key and the interface of each.
+struct Listeners { all: [(i64, Kept); PROXIES], made: usize }
+static LISTENERS: Mutex<Listeners> = Mutex::new(Listeners { all: [(0, Kept::NONE); PROXIES], made: 0 });
+/// One object for each of them.
+static PROXY_TOKENS: [u8; PROXIES] = [0; PROXIES];
+static INVOKE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+fn token(tokens: &'static [u8], i: usize) -> Handle { ptr::from_ref(&tokens[i]) as Handle }
+fn which(tokens: &'static [u8], h: Handle) -> Option<usize> {
+    (h as usize).checked_sub(tokens.as_ptr() as usize).filter(|i| *i < tokens.len())
+}
 
 const REFLECTION: &[u8] = b"com/unity3d/player/ReflectionHelper\0";
 #[derive(Clone, Copy, PartialEq)]
@@ -131,49 +141,32 @@ static GET_CLASS: (&[u8], &[u8], Get) = (b"\0", b"getClass\0", Get::Class);
 static NO_ADS: (&[u8], &[u8], Get) = (ADS, b"\0", Get::Nothing);
 
 /// `name=value` lines the host prepared for this app.
-static mut ACCOUNT: [u8; 1 << 16] = [0; 1 << 16];
-unsafe fn load_account() -> bool {
-    unsafe extern "C" {
-        fn open(path: *const u8, flags: i32, ...) -> i32;
-        fn read(fd: i32, out: *mut u8, size: usize) -> isize;
-        fn close(fd: i32) -> i32;
+struct Account { text: [u8; 1 << 16], size: usize }
+static ACCOUNT: Mutex<Account> = Mutex::new(Account { text: [0; 1 << 16], size: 0 });
+impl Account {
+    /// A value that is there and not empty.
+    fn value(&self, name: &[u8]) -> Option<&[u8]> {
+        self.text[..self.size].split(|&b| b == b'\n')
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(b"=")).filter(|v| !v.is_empty())
     }
-    let text = ptr::addr_of_mut!(ACCOUNT).cast::<u8>();
-    text.write_bytes(0, 1 << 16);
-    let fd = open(b"/ddb-live/google\0".as_ptr(), 0);
-    if fd < 0 { return false; }
-    let mut size = 0;
-    while size < (1 << 16) - 1 {
-        let n = read(fd, text.add(size), (1 << 16) - 1 - size);
-        if n <= 0 { break; }
-        size += n as usize;
-    }
-    close(fd);
-    value(b"id_token").is_some_and(|v| !v.is_empty())
 }
-unsafe fn value(name: &[u8]) -> Option<&'static [u8]> {
-    CStr::from_ptr(ptr::addr_of!(ACCOUNT).cast()).to_bytes().split(|&b| b == b'\n')
-        .find_map(|line| line.strip_prefix(name)?.strip_prefix(b"="))
+fn load_account() -> bool {
+    let account = &mut *ACCOUNT.lock();
+    account.size = File::open(c"/ddb-live/google").map_or(0, |file| file.read_all(&mut account.text));
+    account.value(b"id_token").is_some()
 }
-unsafe fn signed_in() -> bool { value(b"id_token").is_some_and(|v| !v.is_empty()) }
-unsafe fn text(bytes: &[u8]) -> Handle {
-    static mut COPY: [u8; 1 << 16] = [0; 1 << 16];
-    let copy = ptr::addr_of_mut!(COPY).cast::<u8>();
-    if bytes.len() >= 1 << 16 { return ptr::null_mut(); }
-    copy.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
-    copy.add(bytes.len()).write(0);
-    intern_ascii(copy.cast()).unwrap_or(ptr::null_mut())
-}
+fn signed_in() -> bool { ACCOUNT.lock().value(b"id_token").is_some() }
+fn text(bytes: &[u8]) -> Handle { pool::intern_bytes(bytes).unwrap_or(ptr::null_mut()) }
 
 fn give(is: Is) -> Handle {
     OBJECTS.iter().find(|o| o.0 == is).map_or(ptr::null_mut(), |o| ptr::from_ref(o) as Handle)
 }
 fn what(h: Handle) -> Option<Is> { OBJECTS.iter().find(|o| ptr::from_ref(*o) as Handle == h).map(|o| o.0) }
-unsafe fn arguments(h: Handle) -> Option<usize> {
-    (0..WAITS).find(|&i| ptr::addr_of_mut!(WAITING[i]).cast() == h)
-}
-unsafe fn proxy(h: Handle) -> Option<(i64, Handle)> {
-    (0..MADE.min(PROXIES)).find(|&i| ptr::addr_of_mut!(PROXY[i]).cast() == h).map(|i| PROXY[i])
+fn arguments(h: Handle) -> Option<usize> { which(&WAIT_TOKENS, h) }
+fn proxy(h: Handle) -> Option<(i64, Handle)> {
+    let i = which(&PROXY_TOKENS, h)?;
+    let listeners = LISTENERS.lock();
+    (i < listeners.made).then(|| (listeners.all[i].0, listeners.all[i].1.0))
 }
 fn getter(method: Handle) -> Option<Get> {
     METHODS.iter().chain([&GET_CLASS, &NO_ADS]).find(|m| ptr::from_ref(*m) as Handle == method).map(|m| m.2)
@@ -181,7 +174,7 @@ fn getter(method: Handle) -> Option<Get> {
 unsafe fn known(name: *const c_char) -> Option<Handle> {
     DIAG_CLASSES.iter().find(|n| equals(name, n)).map(|n| n.as_ptr() as Handle)
 }
-pub(super) unsafe fn object(h: Handle) -> bool {
+pub(super) fn object(h: Handle) -> bool {
     what(h).is_some() || proxy(h).is_some() || getter(h).is_some() || arguments(h).is_some()
 }
 pub(super) unsafe fn class(h: Handle) -> Option<Handle> {
@@ -189,12 +182,12 @@ pub(super) unsafe fn class(h: Handle) -> Option<Handle> {
     let is = what(h)?;
     known(OBJECTS.iter().find(|o| o.0 == is)?.1.as_ptr().cast())
 }
-pub(super) unsafe fn length(h: Handle) -> Option<i32> { arguments(h).map(|_| 1) }
-pub(super) unsafe fn element(h: Handle, index: i32) -> Option<Handle> {
+pub(super) fn length(h: Handle) -> Option<i32> { arguments(h).map(|_| 1) }
+pub(super) fn element(h: Handle, index: i32) -> Option<Handle> {
     let i = arguments(h)?;
-    Some(if index == 0 { WAITING[i].value } else { ptr::null_mut() })
+    Some(if index == 0 { WAITING.lock()[i].value.0 } else { ptr::null_mut() })
 }
-pub(super) unsafe fn capture(function: Handle) { INVOKE = function; }
+pub(super) fn capture(function: Handle) { INVOKE.store(function, Ordering::Relaxed); }
 
 pub(super) unsafe fn method(class: Handle, name: *const c_char) -> Option<Handle> {
     if !diag_class(class) || name.is_null() { return None; }
@@ -218,8 +211,8 @@ unsafe fn listen(task: Handle, name: &'static [u8], listener: Handle) {
         (_, b"onFailure\0") => return,
         _ => task,
     };
-    match (0..WAITS).find(|&i| WAITING[i].key == 0) {
-        Some(i) => WAITING[i] = Wait { key, name, value },
+    match WAITING.lock().iter_mut().find(|wait| wait.key == 0) {
+        Some(wait) => *wait = Wait { key, name, value: Kept(value) },
         None => diag_text(b"Play Games: too many callbacks\0".as_ptr().cast()),
     }
 }
@@ -239,7 +232,7 @@ pub(super) unsafe fn call(target: Handle, method: Handle, args: Args) -> Option<
         Get::Give(is) => give(is),
         Get::Listen(name) => { listen(target, name, args.get(0) as Handle); target }
         Get::Result => match what(target) { Some(Is::PlayerTask) => give(Is::Player), Some(Is::FlagTask) => give(Is::Flag), _ => none },
-        Get::Text(name) => value(name).filter(|v| !v.is_empty()).map_or(none, |v| text(v)),
+        Get::Text(name) => ACCOUNT.lock().value(name).map_or(none, text),
         Get::Message => text(b"com.google.android.gms.common.api.ApiException: 17: API_NOT_CONNECTED"),
         Get::Class => class(target).unwrap_or(DIAG_CLASSES[1].as_ptr() as Handle),
         Get::Name if diag_class(target) => {
@@ -247,17 +240,18 @@ pub(super) unsafe fn call(target: Handle, method: Handle, args: Args) -> Option<
             let bytes = CStr::from_ptr(target.cast()).to_bytes();
             if bytes.len() > 255 { return Some(none); }
             for (to, from) in name.iter_mut().zip(bytes) { *to = if *from == b'/' { b'.' } else { *from }; }
-            intern_ascii(name.as_ptr().cast()).unwrap_or(none)
+            text(&name[..bytes.len()])
         }
         // A reflected member is the same handle as its ID.
         Get::FindMethod | Get::FindField => self::method(args.get(0) as Handle, args.get(1) as *const c_char).unwrap_or(none),
         Get::FindNew => self::method(args.get(0) as Handle, b"<init>\0".as_ptr().cast()).unwrap_or(none),
         Get::FieldType => text(b"Landroid/app/Activity;"),
         Get::NewProxy => {
-            let i = MADE % PROXIES;
-            MADE += 1;
-            PROXY[i] = (args.get(1), args.get(2) as Handle);
-            ptr::addr_of_mut!(PROXY[i]).cast()
+            let mut listeners = LISTENERS.lock();
+            let i = listeners.made % PROXIES;
+            listeners.made += 1;
+            listeners.all[i] = (args.get(1), Kept(args.get(2) as Handle));
+            token(&PROXY_TOKENS, i)
         }
         _ => none,
     })
@@ -276,14 +270,16 @@ pub(super) unsafe fn call_void(target: Handle, method: Handle, args: Args) {
 }
 /// Callbacks run on the main thread after the request returned, as in Java.
 pub(super) unsafe fn deliver(env: *mut Env) {
-    if INVOKE.is_null() { return; }
+    let invoke = INVOKE.load(Ordering::Relaxed);
+    if invoke.is_null() { return; }
     type Invoke = unsafe extern "system" fn(*mut Env, Handle, i64, Handle, Handle) -> Handle;
-    let invoke: Invoke = core::mem::transmute(INVOKE);
+    let invoke: Invoke = core::mem::transmute(invoke);
     for i in 0..WAITS {
-        let wait = WAITING[i];
+        // The game may ask for more callbacks meanwhile, so do not keep the lock.
+        let wait = WAITING.lock()[i];
         if wait.key == 0 { continue; }
         diag_text(wait.name.as_ptr().cast());
-        invoke(env, find_class(env, REFLECTION.as_ptr().cast()), wait.key, text(&wait.name[..wait.name.len() - 1]), ptr::addr_of_mut!(WAITING[i]).cast());
-        WAITING[i].key = 0;
+        invoke(env, find_class(env, REFLECTION.as_ptr().cast()), wait.key, text(&wait.name[..wait.name.len() - 1]), token(&WAIT_TOKENS, i));
+        WAITING.lock()[i].key = 0;
     }
 }

@@ -1,7 +1,8 @@
 //! Unity's soft keyboard. A phone shows an edit field above the game and reports
 //! its text; here the viewer's keyboard edits that text directly, at its end.
 use super::{clipboard, equals, literal, patch, play::Args, pool, tag, Env, Handle};
-use core::{ffi::c_char, ptr};
+use core::{ffi::{c_char, c_void}, ptr, sync::atomic::{AtomicPtr, Ordering}};
+use ddb_system::Mutex;
 
 const LONGEST: usize = 1024;
 const ENTER: i32 = 66;
@@ -29,9 +30,8 @@ static METHODS: &[(&[u8], &[u8], Do)] = &[
 #[derive(Clone, Copy, PartialEq)]
 enum End { No, Done, Canceled }
 struct Field { open: bool, multiline: bool, /** A password. */ secret: bool, limit: usize, text: [u16; LONGEST], len: usize, changed: bool, shown: bool, enter: u8, end: End }
-static mut FIELD: Field = Field { open: false, multiline: false, secret: false, limit: LONGEST, text: [0; LONGEST], len: 0,
-    changed: false, shown: false, enter: 0, end: End::No };
-unsafe fn field() -> &'static mut Field { &mut *ptr::addr_of_mut!(FIELD) }
+static FIELD: Mutex<Field> = Mutex::new(Field { open: false, multiline: false, secret: false, limit: LONGEST, text: [0; LONGEST], len: 0,
+    changed: false, shown: false, enter: 0, end: End::No });
 
 /// Natives of UnityPlayer that report the field to the game.
 #[derive(Clone, Copy)]
@@ -43,13 +43,14 @@ static NATIVES: &[(&[u8], &[u8])] = &[
     (b"nativeSoftInputClosed\0", b"()V\0"),
     (b"nativeSoftInputCanceled\0", b"()V\0"),
 ];
-static mut FUNCTIONS: [Handle; 5] = [ptr::null_mut(); 5];
+static FUNCTIONS: [AtomicPtr<c_void>; 5] = [const { AtomicPtr::new(ptr::null_mut()) }; 5];
 pub(super) unsafe fn capture(name: *const c_char, sig: *const c_char, function: Handle) {
-    if let Some(i) = NATIVES.iter().position(|n| equals(name, n.0) && equals(sig, n.1)) { FUNCTIONS[i] = function; }
+    if let Some(i) = NATIVES.iter().position(|n| equals(name, n.0) && equals(sig, n.1)) { FUNCTIONS[i].store(function, Ordering::Relaxed); }
 }
-/// Call a native. Unused integer arguments are ignored by the callee.
+/// Call a native, which may use the field. Unused integer arguments are ignored
+/// by the callee.
 unsafe fn tell(env: *mut Env, what: Tell, a: usize, b: usize) {
-    let function = FUNCTIONS[what as usize];
+    let function = FUNCTIONS[what as usize].load(Ordering::Relaxed);
     if function.is_null() { return; }
     core::mem::transmute::<Handle, unsafe extern "system" fn(*mut Env, Handle, usize, usize)>(function)(env, tag(3), a, b);
 }
@@ -62,13 +63,12 @@ unsafe fn load(f: &mut Field, text: Handle) {
     if text.is_null() || !literal(text) { return; }
     let Some((units, count)) = pool::units(text) else { return; };
     f.len = count.min(LONGEST);
-    ptr::copy_nonoverlapping(units, f.text.as_mut_ptr(), f.len);
-    pool::drop_units(units);
+    f.text[..f.len].copy_from_slice(&units[..f.len]);
 }
 /// Answer a void call, or report that the method is not one of these.
 pub(super) unsafe fn call(method: Handle, args: Handle) -> bool {
     let Some(what) = METHODS.iter().find(|m| ptr::from_ref(*m) as Handle == method).map(|m| m.2) else { return false; };
-    let f = field();
+    let f = &mut *FIELD.lock();
     match what {
         Do::Show => {
             load(f, Args::List(args).get(0) as Handle);
@@ -88,7 +88,7 @@ pub(super) unsafe fn call(method: Handle, args: Handle) -> bool {
     true
 }
 
-pub(super) unsafe fn open() -> bool { field().open }
+pub(super) fn open() -> bool { FIELD.lock().open }
 impl Field {
     fn add(&mut self, c: char) {
         let mut units = [0; 2];
@@ -101,8 +101,8 @@ impl Field {
 }
 /// Give a key press, with Android's meta state in the upper half, to the open
 /// field. Returns false if there is none.
-pub(super) unsafe fn typed(code: u32, character: u32) -> bool {
-    let f = field();
+pub(super) fn typed(code: u32, character: u32) -> bool {
+    let f = &mut *FIELD.lock();
     if !f.open { return false; }
     let key = (code & 0xffff) as i32;
     match key {
@@ -110,14 +110,16 @@ pub(super) unsafe fn typed(code: u32, character: u32) -> bool {
             clipboard::copy(&f.text[..f.len]);
             if key == CUT { f.len = 0; f.changed = true; }
         },
-        PASTE if code >> 16 & CTRL != 0 => for c in clipboard::text().unwrap_or("").chars() {
-            match c {
-                '\n' if f.multiline => f.add(c),
-                '\n' | '\t' => f.add(' '),
-                _ if c.is_control() => {}
-                _ => f.add(c),
-            }
-        },
+        PASTE if code >> 16 & CTRL != 0 => {
+            clipboard::text(|text| for c in text.chars() {
+                match c {
+                    '\n' if f.multiline => f.add(c),
+                    '\n' | '\t' => f.add(' '),
+                    _ if c.is_control() => {}
+                    _ => f.add(c),
+                }
+            });
+        }
         // Give the game two frames to take over the text before it is submitted.
         ENTER | KEYPAD_ENTER if !f.multiline => { f.changed = true; f.enter = 3; }
         ESCAPE => { f.enter = 0; f.end = End::Canceled; f.open = false; }
@@ -139,26 +141,31 @@ pub(super) unsafe fn typed(code: u32, character: u32) -> bool {
 
 /// Report changes, as UnityPlayer does on its GL thread before a frame.
 pub(super) unsafe fn deliver(env: *mut Env) {
-    if field().open && field().enter > 0 {
-        field().enter -= 1;
-        // The game may replace the text or close the field while submitting.
-        if field().enter == 0 && !patch::submit() && field().open {
-            field().end = End::Done;
-            field().open = false;
-        }
+    let submitting = {
+        let mut f = FIELD.lock();
+        let waiting = f.open && f.enter > 0;
+        if waiting { f.enter -= 1; }
+        waiting && f.enter == 0
+    };
+    // The game may replace the text or close the field while submitting.
+    if submitting && !patch::submit() {
+        let mut f = FIELD.lock();
+        if f.open { f.end = End::Done; f.open = false; }
     }
-    let f = field();
-    let end = core::mem::replace(&mut f.end, End::No);
-    if core::mem::take(&mut f.changed) || end == End::Done {
-        if let Some(text) = pool::intern_units(&f.text[..f.len]) {
-            tell(env, Tell::Text, text as usize, 0);
-            tell(env, Tell::Selection, f.len, 0);
-        }
+    let (text, end, visible) = {
+        let mut f = FIELD.lock();
+        let end = core::mem::replace(&mut f.end, End::No);
+        let changed = core::mem::take(&mut f.changed) || end == End::Done;
+        let text = if changed { pool::intern_units(&f.text[..f.len]).map(|text| (text, f.len)) } else { None };
+        let visible = (f.shown != f.open).then_some(f.open);
+        f.shown = f.open;
+        (text, end, visible)
+    };
+    if let Some((text, length)) = text {
+        tell(env, Tell::Text, text as usize, 0);
+        tell(env, Tell::Selection, length, 0);
     }
     if end == End::Canceled { tell(env, Tell::Canceled, 0, 0); }
     if end != End::No { tell(env, Tell::Closed, 0, 0); }
-    if f.shown != f.open {
-        f.shown = f.open;
-        tell(env, Tell::Visible, usize::from(f.open), 0);
-    }
+    if let Some(open) = visible { tell(env, Tell::Visible, usize::from(open), 0); }
 }

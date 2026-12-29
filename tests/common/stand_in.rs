@@ -41,8 +41,9 @@ fn java(args: &[String]) {
 /// The four channels must be there, and nothing else.
 fn pipes() {
     for fd in 3..7 { assert!(fs::read_link(format!("/proc/self/fd/{fd}")).unwrap().to_str().unwrap().starts_with("pipe:")); }
-    // The eighth is the folder that this reads.
-    assert_eq!(fs::read_dir("/proc/self/fd").unwrap().count(), 8);
+    // The eighth is the folder that this reads. Whatever started the tests may have left more open.
+    let others: usize = env::var("ALREADY_OPEN").unwrap().parse().unwrap();
+    assert_eq!(fs::read_dir("/proc/self/fd").unwrap().count(), 8 + others);
 }
 
 fn block(rate: u32, channels: u32, samples: &[u8]) -> Vec<u8> {

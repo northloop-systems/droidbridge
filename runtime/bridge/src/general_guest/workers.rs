@@ -2,6 +2,7 @@
 //! arrays and interned strings. They have no Java classes or objects, so every
 //! other operation reports "unavailable" instead of jumping through a null slot.
 use super::{Native,arrays,trust, diag_class, equals, intern_ascii, literal, threads, Env, Handle, DIAG_LITERALS};
+use super::super::complain;
 use core::{ffi::c_char, ptr, sync::atomic::{AtomicI32, Ordering}};
 
 static DEPTHS: [AtomicI32; threads::MAX_ATTACH] = [const { AtomicI32::new(0) }; threads::MAX_ATTACH];
@@ -61,9 +62,9 @@ unsafe extern "system" fn bytes(_: *mut Env, h: Handle, copy: *mut u8) -> *mut i
 unsafe extern "system" fn release(_: *mut Env, h: Handle, _: *mut i8, _: i32) {
     let Some(size @ 1..=200) = arrays::extra(h) else { return; };
     if trust::encoded(h).is_some() { return; }
-    arrays::diagnostic(b"Probe: worker string ");
-    arrays::diagnostic(core::slice::from_raw_parts(h.cast(), size as usize));
-    arrays::diagnostic(b"\n");
+    complain(b"Probe: worker string ");
+    complain(core::slice::from_raw_parts(h.cast(), size as usize));
+    complain(b"\n");
 }
 unsafe fn span(h: Handle, start: i32, count: i32) -> Option<*mut i8> {
     let size = arrays::extra(h)?;
