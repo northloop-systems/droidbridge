@@ -17,13 +17,7 @@ const MAX_PATH: usize = 1017;
 const MAX_PATH_PARTS: usize = 32;
 const MAX_ASSET_ENTRIES: usize = 16_384;
 const MAX_INDEX_WORK: usize = 8 * 1024 * 1024;
-const MAX_SPLITS: usize = 8;
 const MAX_BULK_READ: usize = 128 * 1024;
-
-/// Admits an explicitly verified base/split set without guessing overlay precedence.
-pub struct AssetSet<R> {
-    archives: Vec<AssetArchive<R>>,
-}
 
 pub struct AssetArchive<R> {
     source: Arc<Mutex<R>>,
@@ -153,55 +147,6 @@ impl<R: Read + Seek> AssetArchive<R> {
             AssetView::Stored(StoredView::verified(source, span)?)
         };
         Ok(AssetFile { len: span.size, view })
-    }
-}
-
-impl<R: Read + Seek> AssetSet<R> {
-    /// All archives must have been separately signed, identity-checked and
-    /// selected for the same install. No implicit overlays or package mounts.
-    pub fn new(archives: Vec<AssetArchive<R>>) -> io::Result<Self> {
-        if archives.is_empty() || archives.len() > MAX_SPLITS {
-            return Err(invalid("verified asset archive count exceeds bounds"));
-        }
-        let mut files = BTreeSet::new();
-        let mut dirs = BTreeSet::new();
-        for archive in &archives {
-            for file in archive.files.keys() {
-                if dirs.contains(file.as_str()) || !files.insert(file.as_str()) {
-                    return Err(invalid("conflicting asset path across signed splits"));
-                }
-            }
-            for dir in archive.dirs.keys() {
-                if files.contains(dir.as_str()) {
-                    return Err(invalid("asset file and directory conflict across signed splits"));
-                }
-                dirs.insert(dir.as_str());
-            }
-        }
-        Ok(Self { archives })
-    }
-
-    pub fn list(&self, directory: &str) -> io::Result<Vec<String>> {
-        let mut children = BTreeSet::new();
-        let mut found = false;
-        for archive in &self.archives {
-            match archive.list(directory) {
-                Ok(names) => {
-                    found = true;
-                    children.extend(names);
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-        }
-        if !found { return Err(io::Error::new(io::ErrorKind::NotFound, "no such installed APK asset directory")); }
-        Ok(children.into_iter().collect())
-    }
-
-    pub fn open(&self, path: &str) -> io::Result<AssetFile<R>> {
-        relative(path)?;
-        self.archives.iter().find(|archive| archive.files.contains_key(path))
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such asset in verified APK set"))?.open(path)
     }
 }
 

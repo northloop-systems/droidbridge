@@ -1,3 +1,4 @@
+use crate::invalid;
 use std::{
     collections::BTreeMap,
     io::{self, Read, Seek, SeekFrom},
@@ -17,10 +18,6 @@ const DESCRIPTOR: u16 = 8;
 pub(crate) const MAX_PACKAGE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub(crate) const MAX_PACKAGE_READ: u64 = 192 * 1024 * 1024;
 pub(crate) const MAX_INNER_READ: u64 = 32 * 1024 * 1024;
-
-fn invalid(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.into())
-}
 
 fn le16(bytes: &[u8]) -> u16 {
     u16::from_le_bytes([bytes[0], bytes[1]])
@@ -107,7 +104,6 @@ pub(crate) struct Entry {
     pub(crate) deflated: bool,
 }
 
-#[cfg(feature = "nested-apk-stream")]
 #[derive(Clone, Copy)]
 pub(crate) struct EntrySpan {
     pub(crate) offset: u64,
@@ -117,7 +113,6 @@ pub(crate) struct EntrySpan {
     pub(crate) deflated: bool,
 }
 
-#[cfg(feature = "nested-apk-stream")]
 impl Entry {
     pub(crate) fn span(&self) -> EntrySpan {
         EntrySpan {
@@ -241,7 +236,7 @@ impl<R: Read + Seek> Archive<R> {
             if names.insert(name.trim_end_matches('/').to_owned(), directory).is_some() {
                 return Err(invalid("duplicate ZIP entry name"));
             }
-            let kind = le32(&h[38..]) >> 16 & 0o170000;
+            let kind = (le32(&h[38..]) >> 16) & 0o170000;
             let expected_kind = if directory { 0o040000 } else { 0o100000 };
             if kind != 0 && kind != expected_kind {
                 return Err(invalid("symlink ZIP entry or inconsistent/special ZIP type"));
@@ -322,15 +317,13 @@ impl<R: Read + Seek> Archive<R> {
         Ok(Self { reader, entries })
     }
 
-    #[cfg(feature = "nested-apk-stream")]
-    pub(crate) fn into_entry(self, path: &str) -> io::Result<(R, EntrySpan)> {
+        pub(crate) fn into_entry(self, path: &str) -> io::Result<(R, EntrySpan)> {
         let entry = self.entries.iter().find(|entry| !entry.directory && entry.name == path)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "exact APK member not found"))?;
         Ok((self.reader.inner, entry.span()))
     }
 
-    #[cfg(feature = "nested-apk-stream")]
-    pub(crate) fn into_parts(self) -> (R, Vec<Entry>) {
+        pub(crate) fn into_parts(self) -> (R, Vec<Entry>) {
         (self.reader.inner, self.entries)
     }
 

@@ -1,20 +1,14 @@
 # Signed nested APK range access
 
-The optional Linux `nested-apk-stream` feature gives DDB a bounded,
-seekable view of one exact APK entry in a local bundle. A source can be
-stored or raw-deflated. This feature uses the installed zlib ABI (tested
-with zlib 1.3.1) and the existing bounded ZIP directory parser. The
-default inspector still builds without the optional zlib link.
+`src/nested_apk.rs` gives DDB a bounded, seekable view of one exact APK entry
+in a local bundle. A source can be stored or raw-deflated. It uses the
+`miniz_oxide` crate and the existing bounded ZIP directory parser.
 
 - Before publishing the view, validate the exact expanded length,
   compressed end and CRC across the entire declared ZIP member.
-- For raw Deflate, record restart checkpoints only at real nonfinal
-  block boundaries, including the logical compressed offset, leftover
-  bits, expanded offset and at most 32 KiB of decoder window. The
-  [zlib block/restart API](https://www.zlib.net/manual.html) is the
-  source of these semantics.
-- Cap indexing at 513 checkpoints, require a restart within 64 MiB,
-  use two checkpoint-aligned pages capped at 8 MiB each, and cap
+- For raw Deflate, record a restart checkpoint every 4 MiB: both offsets
+  and a copy of the decoder as it was there (about 43 KiB).
+- Cap indexing at 513 checkpoints, use two checkpoint-aligned pages capped at 8 MiB each, and cap
   decompressed replay to 5 × entry length plus 128 MiB. A straight
   single pass does not reopen the previous checkpoint for every page.
 - The [official Android APK verifier](https://android.googlesource.com/platform/tools/apksig/)
@@ -52,9 +46,9 @@ anything. Select pinned Build-Tools 35.0.0 and Android platform 35
 from the [integrated fixture tooling](../../tools/integrated-boot/README.md).
 
 ```sh
-cargo test --locked --offline --features nested-apk-stream \\
+cargo test --locked --offline \\
   --test nested_apk --test packaged_assets
-cargo build --locked --offline --features nested-apk-stream \\
+cargo build --locked --offline \\
   --bin ddb-nested-apk-reader
 bash runtime/packages/run-authored.sh target/debug/ddb-nested-apk-reader \\
   "$sdk/build-tools/35.0.0" "$sdk/platforms/android-35/android.jar"
@@ -154,7 +148,7 @@ standalone host ABI fixture tests only a scoped witness identity.
 
 Standalone authored package regression (not a real Android Activity launch):
 
-    cargo build --locked --features nested-apk-stream --bin ddb-nested-apk-reader
+    cargo build --locked --bin ddb-nested-apk-reader
     runtime/packages/run-signed-asset-service.sh \
       target/debug/ddb-nested-apk-reader "$SDK" "$ANDROID_JAR"
 

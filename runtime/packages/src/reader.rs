@@ -1,4 +1,5 @@
 //! Private read-only protocol for feeding the official APK Signature verifier.
+#![forbid(unsafe_code)]
 use droidbridge::{install_metadata::{InstallMetadata, asset_only_extent}, nested_apk::NestedApk, packaged_assets::{AssetArchive, AssetFile}};
 use std::{
     collections::BTreeMap,
@@ -11,27 +12,9 @@ const MAX_REQUEST: usize = 128 * 1024;
 const MAX_ASSET_HANDLES: usize = 4;
 const MAX_PATH_BYTES: usize = 1024;
 
+/// These errors never contain a path or anything from the package.
 fn private_issue(stage: &'static str, error: io::Error) -> io::Error {
-    // Only fixed diagnostics are emitted; local paths and payload are never shown.
-    let message = error.to_string();
-    let reason = match message.as_str() {
-        "nested APK Deflate checkpoints exceed replay span limit" => "checkpoint span limit",
-        "nested APK checkpoint count limit" => "checkpoint count limit",
-        "nested APK index replay budget exceeded" => "replay work limit",
-        "raw Deflate decoder made no progress" => "Deflate made no progress",
-        "truncated or invalid raw Deflate stream" => "invalid Deflate stream",
-        "nested APK expanded size, Deflate end, or CRC does not match" => "length/end/CRC mismatch",
-        "nested APK compressed extent is truncated" => "truncated compressed extent",
-        "nested APK exceeds its declared expanded extent" => "expanded extent mismatch",
-        "indexed nested APK finished early" => "indexed stream ended early",
-        "indexed nested APK read produced wrong extent" => "indexed read size mismatch",
-        "could not apply raw Deflate restart bits" => "restart bit state unusable",
-        "could not apply raw Deflate restart window" => "restart window unusable",
-        "could not capture raw Deflate restart window" => "restart window unavailable",
-        "requested APK range exceeds bounds" => "request exceeds indexed extent",
-        _ => "integrity, bounds, or I/O",
-    };
-    io::Error::new(error.kind(), format!("{stage}: {reason}"))
+    io::Error::new(error.kind(), format!("{stage}: {error}"))
 }
 
 fn value_error() -> io::Error {

@@ -1,14 +1,10 @@
+#![forbid(unsafe_code)]
 mod archive;
-#[cfg(feature = "nested-apk-stream")]
 pub mod install_metadata;
-#[cfg(feature = "nested-apk-stream")]
 mod seekable_deflate;
-#[cfg(feature = "nested-apk-stream")]
 pub mod nested_apk;
-#[cfg(feature = "nested-apk-stream")]
 pub mod packaged_assets;
-pub mod jni;
-pub mod translation;
+pub mod runtime_session;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -17,6 +13,8 @@ use std::{
     os::{fd::AsRawFd, unix::fs::{MetadataExt, OpenOptionsExt}},
     path::Path,
 };
+
+use rustix::fs::OFlags;
 
 use archive::{Archive, Entry, MAX_INNER_READ, MAX_PACKAGE_READ};
 
@@ -81,7 +79,8 @@ pub struct Report {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeRequirement {
     NativeX86_64,
-    Translate(translation::TranslationTarget),
+    /// ARM64 code, which QEMU translates.
+    TranslatedArm64,
     ManagedAndroid,
 }
 
@@ -96,10 +95,10 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-// Linux O_PATH | O_NOFOLLOW: pin the inode and inspect its type without
-// opening a device or blocking on a FIFO. Reopen the same regular file by fd.
+// Pin the inode and look at its type without opening a device or blocking on a
+// FIFO. Then open the same regular file through that descriptor.
 fn open_regular(path: &Path) -> io::Result<std::fs::File> {
-    let handle = OpenOptions::new().read(true).custom_flags(0o10000000 | 0o400000).open(path)?;
+    let handle = OpenOptions::new().read(true).custom_flags((OFlags::PATH | OFlags::NOFOLLOW).bits() as i32).open(path)?;
     let expected = handle.metadata()?;
     if !expected.is_file() {
         return Err(invalid("expected a regular local file"));
@@ -260,7 +259,7 @@ pub fn plan(report: &Report) -> Plan {
     let requirement = if covers_all(Abi::X86_64) {
         RuntimeRequirement::NativeX86_64
     } else if covers_all(Abi::Arm64) {
-        RuntimeRequirement::Translate(translation::X86_64_TO_ARM64)
+        RuntimeRequirement::TranslatedArm64
     } else {
         return Plan::Refused("no supported ABI covers the observed native library names");
     };
@@ -270,9 +269,3 @@ pub fn plan(report: &Report) -> Plan {
         Plan::ReviewRequired(requirement)
     }
 }
-
-// Reusable package execution state; independent of the selected managed/native backends.
-pub mod runtime_session;
-
-// Read-only application eligibility; authored regressions never admit an unknown package.
-pub mod launch;

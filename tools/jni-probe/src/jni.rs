@@ -22,3 +22,11 @@ pub struct NativeInterfacePrefix {
 pub struct JniEnv {
     pub functions: *const NativeInterfacePrefix,
 }
+
+// The layout that JNI gives them, checked whenever this is built.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    let pointer = size_of::<*const c_void>();
+    assert!(offset_of!(JniEnv, functions) == 0 && size_of::<JniEnv>() == pointer);
+    assert!(offset_of!(NativeInterfacePrefix, get_version) == 4 * pointer && size_of::<NativeInterfacePrefix>() == 5 * pointer);
+};

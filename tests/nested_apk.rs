@@ -1,44 +1,23 @@
-#![cfg(feature = "nested-apk-stream")]
-
 use droidbridge::nested_apk::NestedApk;
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
 };
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
-struct Fixture(PathBuf);
+struct Fixture(tempfile::TempDir);
 
 impl Fixture {
-    fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        loop {
-            let path = std::env::temp_dir().join(format!(
-                "ddb-nested-apk-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            match fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(err) => panic!("test scratch: {err}"),
-            }
-        }
-    }
+    fn new() -> Self { Self(tempfile::tempdir().unwrap()) }
 
     fn bundle(&self, method: CompressionMethod, name: &str, bytes: &[u8]) -> PathBuf {
-        let path = self.0.join("authored.apkm");
+        let path = self.0.path().join("authored.apkm");
         let mut zip = ZipWriter::new(File::create(&path).unwrap());
         zip.start_file(name, SimpleFileOptions::default().compression_method(method)).unwrap();
         zip.write_all(bytes).unwrap();
         zip.finish().unwrap();
         path
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -84,7 +63,7 @@ fn verified_deflate_restarts_match_original_at_nonsequential_boundaries() {
     assert_eq!(tail, expanded[expanded.len() - 19..]);
     assert_eq!(view.budget().expanded_disk_bytes, 0);
     assert!(view.budget().retained_payload_bytes < 9 * 1024 * 1024);
-    assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(fixture.0.path()).unwrap().count(), 1);
 }
 
 #[test]

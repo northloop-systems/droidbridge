@@ -4,6 +4,7 @@
 mod audio;
 mod patch;
 mod prepare;
+mod pulse;
 mod run;
 
 use std::{env, fs, io::{self, Read}, os::unix::fs::{DirBuilderExt, PermissionsExt}, path::{Path, PathBuf}, process::Command};
@@ -34,7 +35,7 @@ Making a file patch:
        droidbridge extract APKS FOLDER        copy all files of the unpacked APKs to a new folder, to change there
        droidbridge diff APKS FOLDER PATCH     write the changes in that folder as a patch
 Only looking at a file, without running anything:
-       droidbridge inspect|plan|readiness FILE
+       droidbridge inspect|plan FILE
 With DDB_HIDDEN set there is no window and no sound.
 Exit status: 0 closed by the user, 3 the app crashed, 1 anything else.";
 
@@ -52,7 +53,7 @@ fn runtime() -> Result<PathBuf> {
 fn requirements() -> Result<()> {
     let path = env::var_os("PATH").unwrap_or_default();
     let has = |name: &str| env::split_paths(&path).any(|d| fs::metadata(d.join(name)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0));
-    for (name, package) in [("bwrap", "bubblewrap"), ("prlimit", "util-linux")] { if !has(name) { return Err(format!("Please install {package}.").into()); } }
+    for (name, package) in [("bwrap", "bubblewrap"), ("prlimit", "util-linux"), ("setpriv", "util-linux"), ("timeout", "coreutils")] { if !has(name) { return Err(format!("Please install {package}.").into()); } }
     let test = Command::new("bwrap").args(["--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "true"]).output()?;
     if !test.status.success() { return Err(format!("This system does not allow sandboxes: {}", String::from_utf8_lossy(&test.stderr).trim()).into()); }
     Ok(())
@@ -152,14 +153,4 @@ pub(crate) fn command(args: &[String]) -> Result<u8> {
 pub(crate) fn graphics_host() -> ! { eprintln!("{}", run::graphics_host()); std::process::exit(1); }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn options_are_checked() {
-        let parse = |words: &[&str]| options(words.iter().map(|w| w.to_string()));
-        let good = parse(&["--size", "800x600", "--host", "a.example", "--host", "b.example", "--option", "x"]).unwrap();
-        assert_eq!((good.size, good.hosts.len(), good.options.len()), ((800, 600), 2, 1));
-        for bad in [&["--size", "9x9"][..], &["--host", "a b"], &["--option", "../x"], &["--host"], &["--nothing", "x"]] { assert!(parse(bad).is_err()); }
-    }
-}
+mod tests;

@@ -24,9 +24,9 @@ This takes an `.apk`, `.apkm`, `.apks` or `.xapk` file, checks its signatures,
 prepares it once and starts it. An app has no network unless you name its servers
 with `--host`. `bin/droidbridge --help` lists everything, including the separate
 steps `unpack`, `prepare` and `run` for programs that use DroidBridge. It needs
-`bwrap` (bubblewrap) and `prlimit` (util-linux).
+`bwrap` (bubblewrap), `prlimit` and `setpriv` (util-linux).
 
-`droidbridge inspect|plan|readiness FILE` only look at a file and report which
+`droidbridge inspect|plan FILE` only look at a file and report which
 kinds of code it contains.
 
 ## License
@@ -50,6 +50,6 @@ under [their own licenses](THIRD_PARTY.md). None of this covers the apps you run
 runs an authored test app ([requirements](tools/bootstrap/)). After that,
 `tools/runtime-release` builds the archive; its `src/main.rs` names what it needs.
 
-    cargo test --locked --features nested-apk-stream
+    cargo test --locked
 
 No app, game file or account data belongs in this repository.

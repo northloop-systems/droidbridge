@@ -441,42 +441,4 @@ pub fn prepare(runtime: &Path, apks: &Path, out: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A constant pool with one call to OWNER.loadLibrary(String).
-    fn class(owner: &[u8]) -> Vec<u8> {
-        let mut out = b"\xca\xfe\xba\xbe\0\0\x004\0\x07".to_vec();
-        for text in [owner, b"loadLibrary", b"(Ljava/lang/String;)V"] { out.push(1); out.extend((text.len() as u16).to_be_bytes()); out.extend(text); }
-        out.extend([7, 0, 1, 12, 0, 2, 0, 3, 10, 0, 4, 0, 5]);
-        out.extend(b"BODY");
-        out
-    }
-
-    #[test]
-    fn relinks_only_system_loads() {
-        let before = class(b"java/lang/System");
-        let after = relink(&before).unwrap().unwrap();
-        assert_eq!(after[8..10], [0, 9]);
-        assert!(after.ends_with(b"\x01\0\x16ddb/runtime/NativeLoad\x07\0\x07BODY"));
-        assert!(after.windows(5).any(|w| w == [10, 0, 8, 0, 5]));
-        assert!(relink(&class(b"com/example/Other")).unwrap().is_none());
-        assert!(relink(&class(b"java/lang/Runtime")).is_err());
-        for end in 0..before.len() - 4 { assert!(relink(&before[..end]).is_err()); }
-    }
-
-    #[test]
-    fn picks_the_needed_parts() {
-        for name in ["base.apk", "com.example.game.apk", "split_config.arm64_v8a.apk", "config.arm64_v8a.apk", "split_UnityDataAssetPack.apk"] { assert!(needed(name), "{name}"); }
-        for name in ["config.en.apk", "split_config.xxhdpi.apk", "split_config.x86_64.apk", "icon.png", "split_extra.config.de.apk"] { assert!(!needed(name), "{name}"); }
-    }
-
-    #[test]
-    fn damaged_dex_is_an_error() {
-        let mut dex = vec![0xff; 200];
-        dex[..8].copy_from_slice(b"dex\n035\0");
-        dex[32..36].copy_from_slice(&200u32.to_le_bytes());
-        dex[40..44].copy_from_slice(&0x12345678u32.to_le_bytes());
-        assert!(Dex(&dex).read(&mut BTreeSet::new(), &mut Vec::new()).is_err());
-    }
-}
+mod tests;

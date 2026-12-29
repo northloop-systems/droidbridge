@@ -28,7 +28,7 @@ check_sha256 "$stdlib/libcore-6f8b00eca5564f3a.rlib" a1ede75c46a413b0aab47407ba3
 
 common=(--target=aarch64-linux-android --edition=2021 -C panic=abort -C relocation-model=pic -C opt-level=2 -D warnings)
 unshare -Urn -- "$rustc" "${common[@]}" --crate-name=ddb_jni --crate-type=rlib \
-    "$repo/src/jni.rs" --out-dir "$fixture"
+    "$source_dir/src/jni.rs" --out-dir "$fixture"
 unshare -Urn -- "$rustc" "${common[@]}" --crate-name=ddb_guest --crate-type=lib --emit=obj \
     --extern "ddb_jni=$fixture/libddb_jni.rlib" "$source_dir/src/guest.rs" -o "$fixture/guest.o"
 unshare -Urn -- "$rustc" "${common[@]}" --crate-name=ddb_driver --crate-type=lib --emit=obj \

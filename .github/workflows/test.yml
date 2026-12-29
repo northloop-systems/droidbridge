@@ -1,0 +1,17 @@
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # The tests run real sandboxes, which Ubuntu does not allow by itself.
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap libegl-mesa0
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          rustup toolchain install 1.85.0 --profile minimal
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo +1.85.0 test --locked --no-fail-fast

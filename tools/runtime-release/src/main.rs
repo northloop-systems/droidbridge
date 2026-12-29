@@ -181,7 +181,7 @@ fn main() {
     copy(&qemu, p.join("bin/qemu-aarch64"));
     run(java("jar").arg("--extract").arg("--file").arg(&aapt2).args(["aapt2", "NOTICE"]).current_dir(p.join("aapt")));
     fs::set_permissions(p.join("aapt/aapt2"), fs::Permissions::from_mode(0o755)).unwrap();
-    run(Command::new(b.join("rust/bin/cargo")).env("RUSTC", &rustc).env("CARGO_ENCODED_RUSTFLAGS", hide_paths().join("\x1f")).args(["build", "--quiet", "--release", "--locked", "--offline", "--features", "nested-apk-stream", "--bins", "--manifest-path"])
+    run(Command::new(b.join("rust/bin/cargo")).env("RUSTC", &rustc).env("CARGO_ENCODED_RUSTFLAGS", hide_paths().join("\x1f")).args(["build", "--quiet", "--release", "--locked", "--offline", "--bins", "--manifest-path"])
         .arg(repo.join("Cargo.toml")).arg("--target-dir").arg(work.join("reader")));
     for name in ["ddb-nested-apk-reader", "droidbridge"] { copy(work.join("reader/release").join(name), p.join("bin").join(name)); }
     run(Command::new("strip").arg(p.join("bin/droidbridge")));

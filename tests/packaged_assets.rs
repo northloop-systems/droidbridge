@@ -1,6 +1,4 @@
-#![cfg(feature = "nested-apk-stream")]
-
-use droidbridge::packaged_assets::{AssetArchive, AssetSet};
+use droidbridge::packaged_assets::AssetArchive;
 use std::io::{Cursor, ErrorKind, Write};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
@@ -23,18 +21,15 @@ const D: CompressionMethod = CompressionMethod::Deflated;
 
 #[test]
 fn shared_package_exact_paths_lists_and_independent_offset_streams() {
-    let base = apk(&[
+    let set = apk(&[
         ("AndroidManifest.xml", b"container-only test", S),
         ("assets/fixture/third", b"0123456789", S),
         ("assets/fixture/first", b"deflated bytes", D),
         ("assets/root", b"", S),
-    ], &["assets/explicit/"]);
-    let split = apk(&[
         ("assets/fixture/second", b"split content", D),
         ("assets/own/data", b"one more", S),
-    ], &[]);
-    assert_eq!(base.file_count(), 3);
-    let set = AssetSet::new(vec![base, split]).unwrap();
+    ], &["assets/explicit/"]);
+    assert_eq!(set.file_count(), 5);
     assert_eq!(set.list("").unwrap(), ["explicit", "fixture", "own", "root"]);
     assert_eq!(set.list("fixture").unwrap(), ["first", "second", "third"]);
     assert_eq!(set.list("own").unwrap(), ["data"]);
@@ -62,16 +57,4 @@ fn shared_package_exact_paths_lists_and_independent_offset_streams() {
         let Err(error) = set.open(invalid) else { panic!("unsafe path admitted: {invalid:?}"); };
         assert_eq!(error.kind(), ErrorKind::InvalidData);
     }
-}
-
-#[test]
-fn rejects_ambiguous_assets_across_individually_admitted_splits() {
-    let first = || apk(&[("assets/shared/path", b"only", S)], &[]);
-    let duplicate = apk(&[("assets/shared/path", b"different", D)], &[]);
-    let directory = apk(&[("assets/shared/path/child", b"nested", S)], &[]);
-    let file = apk(&[("assets/shared", b"not a directory", S)], &[]);
-    assert!(AssetSet::new(vec![first(), duplicate]).is_err());
-    assert!(AssetSet::new(vec![first(), directory]).is_err());
-    assert!(AssetSet::new(vec![first(), file]).is_err());
-    assert!(AssetSet::<Cursor<Vec<u8>>>::new(Vec::new()).is_err());
 }

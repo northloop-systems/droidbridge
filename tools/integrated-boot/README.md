@@ -104,7 +104,7 @@ conversion census is distinct and does not prove host JVM linkage.
 
 ```sh
 cargo build --locked --offline --manifest-path runtime/managed-fixture/Cargo.toml
-cargo build --locked --offline --features nested-apk-stream --bin ddb-nested-apk-reader
+cargo build --locked --offline --bin ddb-nested-apk-reader
 
 DDB_SIGNED_ASSET_READER="$PWD/target/debug/ddb-nested-apk-reader" bash tools/integrated-boot/run-fixture.sh \
   runtime/managed-fixture/target/debug/ddb-managed-fixture \

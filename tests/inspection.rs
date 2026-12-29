@@ -3,43 +3,23 @@ use std::{
     io::{Cursor, Write},
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use droidbridge::{
     inspect, plan,
-    translation::{CpuBackend, QemuUserProof, TranslationTarget, Workload, X86_64_TO_ARM64},
     Abi, Plan, RuntimeRequirement,
 };
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
-struct TempDir(PathBuf);
+struct TempDir(tempfile::TempDir);
 
 impl TempDir {
-    fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        loop {
-            let path = std::env::temp_dir().join(format!(
-                "droidbridge-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            match fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => panic!("create synthetic fixture directory: {e}"),
-            }
-        }
-    }
+    fn new() -> Self { Self(tempfile::tempdir().unwrap()) }
 
     fn save(&self, name: &str, bytes: &[u8]) -> PathBuf {
-        let path = self.0.join(name);
+        let path = self.0.path().join(name);
         fs::write(&path, bytes).unwrap();
         path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -120,21 +100,10 @@ fn xapk_arm64_reports_translation_requirement_without_a_launcher() {
     assert!(report.deferred_apks.is_empty());
     assert!(report.has_dex);
     assert_eq!(report.libraries[&Abi::Arm64].iter().collect::<Vec<_>>(), ["libfixture.so"]);
-    assert_eq!(plan(&report), Plan::Candidate(RuntimeRequirement::Translate(X86_64_TO_ARM64)));
+    assert_eq!(plan(&report), Plan::Candidate(RuntimeRequirement::TranslatedArm64));
     let output = app(&[Path::new("plan"), &path]);
-    assert_eq!(output.status.code(), Some(2));
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("Required: arm64-v8a to x86_64 CPU translation"));
-    assert!(stdout.contains("No Android application translation backend is available in DDB."));
-}
-
-#[test]
-fn qemu_cpu_proof_cannot_claim_android_app_support() {
-    let backend = QemuUserProof;
-    assert!(backend.supports(X86_64_TO_ARM64, Workload::SyntheticLinuxElf));
-    assert!(!backend.supports(X86_64_TO_ARM64, Workload::AndroidApplication));
-    let wrong = TranslationTarget { host: Abi::Arm64, guest: Abi::X86_64 };
-    assert!(!backend.supports(wrong, Workload::SyntheticLinuxElf));
+    assert!(output.status.success());
+    assert!(String::from_utf8(output.stdout).unwrap().contains("Required: arm64-v8a to x86_64 CPU translation"));
 }
 
 #[test]
@@ -148,14 +117,14 @@ fn native_plan_only_when_one_abi_covers_observed_libraries() {
     let output = app(&[Path::new("plan"), &full]);
     assert!(output.status.success());
     assert!(String::from_utf8(output.stdout).unwrap()
-        .contains("This classifies CPU requirements only."));
+        .contains("This says nothing about which Android services the app needs."));
 
     let partial = dir.save("partial.apk", &apk(&[
         ("lib/x86_64/liba.so", &elf(2, 62)),
         ("lib/arm64-v8a/liba.so", &elf(2, 183)),
         ("lib/arm64-v8a/libb.so", &elf(2, 183)),
     ]));
-    assert_eq!(plan(&inspect(&partial).unwrap()), Plan::Candidate(RuntimeRequirement::Translate(X86_64_TO_ARM64)));
+    assert_eq!(plan(&inspect(&partial).unwrap()), Plan::Candidate(RuntimeRequirement::TranslatedArm64));
 
     let incompatible = dir.save("incompatible.apk", &apk(&[
         ("lib/x86_64/liba.so", &elf(2, 62)),
@@ -220,11 +189,11 @@ fn paths_and_non_regular_inputs_are_rejected() {
     require_error(&dup, "duplicate ZIP entry");
 
     let target = dir.save("regular.apk", &apk(&[]));
-    let symlink = dir.0.join("link.apk");
+    let symlink = dir.0.path().join("link.apk");
     std::os::unix::fs::symlink(&target, &symlink).unwrap();
     assert!(inspect(&symlink).is_err());
 
-    let child = dir.0.join("directory.apk");
+    let child = dir.0.path().join("directory.apk");
     fs::create_dir(&child).unwrap();
     require_error(&child, "regular local file");
 
@@ -416,7 +385,7 @@ fn classic_data_descriptors_are_checked_before_looking_at_members() {
 #[test]
 fn refuses_a_fifo_without_blocking_or_reading_it() {
     let dir = TempDir::new();
-    let fifo = dir.0.join("pipe.apk");
+    let fifo = dir.0.path().join("pipe.apk");
     assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
     require_error(&fifo, "regular local file");
 }
@@ -429,7 +398,7 @@ fn nested_apk_extensions_are_ascii_case_insensitive() {
     let bundle = archive(&[("base.apk", &base), ("feature.APK", &native)], CompressionMethod::Stored);
     let report = inspect(&dir.save("fixture.XAPK", &bundle)).unwrap();
     assert!(report.libraries.contains_key(&Abi::Arm64));
-    assert!(matches!(plan(&report), Plan::Candidate(RuntimeRequirement::Translate(_))));
+    assert!(matches!(plan(&report), Plan::Candidate(RuntimeRequirement::TranslatedArm64)));
     let dup = archive(&[("base.apk", &base), ("sub/BASE.APK", &native)], CompressionMethod::Stored);
     require_error(&dir.save("duplicate.XAPK", &dup), "duplicate bundle APK basename");
 }
@@ -450,4 +419,64 @@ fn zip_path_override_and_unsupported_format_extra_fields_are_refused() {
         zip[central_size_at..central_size_at + 4].copy_from_slice(&new_size.to_le_bytes());
         require_error(&dir.save("extra.apk", &zip), "ZIP64, alternate Unicode path, or AES extra field");
     }
+}
+
+#[test]
+fn every_processor_has_its_name_and_its_elf_kind() {
+    let dir = TempDir::new();
+    let kinds = [("x86_64", 2, 62), ("arm64-v8a", 2, 183), ("x86", 1, 3), ("armeabi-v7a", 1, 40), ("riscv64", 2, 243)];
+    let files: Vec<_> = kinds.iter().map(|(name, class, machine)| (format!("lib/{name}/liba.so"), elf(*class, *machine))).collect();
+    let path = dir.save("all.apk", &apk(&files.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect::<Vec<_>>()));
+    let output = app(&[Path::new("inspect"), &path]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    for (name, ..) in kinds { assert!(stdout.contains(&format!("Observed native library: {name} \"liba.so\"")), "{stdout}"); }
+    assert!(output.status.success() && !stdout.contains("Target host"));
+}
+
+#[test]
+fn what_cannot_be_planned_is_said() {
+    let dir = TempDir::new();
+    let managed = dir.save("managed.apk", &apk(&[("classes.dex", b"dex")]));
+    let unknown = dir.save("unknown.apk", &apk(&[("lib/mips/liba.so", &elf(1, 8))]));
+    let plan = |path: &Path| { let output = app(&[Path::new("plan"), path]); (output.status.code(), String::from_utf8(output.stdout).unwrap()) };
+    let (code, said) = plan(&managed);
+    assert!(code == Some(0) && said.contains("Android managed runtime"));
+    let (code, said) = plan(&unknown);
+    assert!(code == Some(2) && said.contains("Unrecognized native ABI: \"mips\"") && said.contains("Refused: "));
+}
+
+#[test]
+fn too_much_is_refused() {
+    let dir = TempDir::new();
+    let library = elf(2, 183);
+    let names: Vec<_> = (0..257).map(|i| format!("lib/arm64-v8a/lib{i}.so")).collect();
+    require_error(&dir.save("many.apk", &apk(&names.iter().map(|n| (n.as_str(), library.as_slice())).collect::<Vec<_>>())), "too many native libraries");
+    require_error(&dir.save("none.apks", &archive(&[("a.txt", b"")], CompressionMethod::Stored)), "bundle APK count");
+    let names: Vec<_> = (0..49).map(|i| format!("{i}.apk")).collect();
+    require_error(&dir.save("many.apks", &archive(&names.iter().map(|n| (n.as_str(), b"".as_slice())).collect::<Vec<_>>(), CompressionMethod::Stored)), "bundle APK count");
+    let mut large = archive(&[("a.apk", b"x")], CompressionMethod::Deflated);
+    let central = central_entries(&large)[0];
+    for at in [22, central + 24] { large[at..at + 4].copy_from_slice(&(65u32 << 20).to_le_bytes()); }
+    require_error(&dir.save("large.apks", &large), "no APK could be inspected");
+}
+
+#[test]
+fn archives_that_hide_something_are_refused() {
+    let dir = TempDir::new();
+    let good = apk(&[("classes.dex", b"dex")]);
+    let end = good.len() - 22;
+    // Something before the archive, with every position corrected.
+    let mut before = [b"MZxx".as_slice(), &good].concat();
+    for at in central_entries(&good).into_iter().map(|c| c + 42).chain([end + 16]) {
+        let value = u32::from_le_bytes(good[at..at + 4].try_into().unwrap()) + 4;
+        before[at + 4..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    require_error(&dir.save("before.apk", &before), "prefixed ZIP");
+    // Two entries at one place.
+    let mut twice = archive(&[("a", b"1"), ("b", b"1")], CompressionMethod::Stored);
+    let second = central_entries(&twice)[1];
+    let local = u32::from_le_bytes(twice[second + 42..second + 46].try_into().unwrap()) as usize;
+    twice[local - 1] = b'P';
+    twice[second + 42..second + 46].copy_from_slice(&0u32.to_le_bytes());
+    require_error(&dir.save("twice.apk", &twice), "disagrees");
 }

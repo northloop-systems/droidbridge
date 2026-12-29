@@ -102,7 +102,7 @@ prefix=$cache/install
 export PATH="$prefix/rust/bin:$PATH" RUSTC="$prefix/rust/bin/rustc"
 export CARGO_HOME="$cache/cargo" CARGO_TARGET_DIR="$cache/target"
 cargo build --locked --manifest-path runtime/managed-fixture/Cargo.toml
-cargo build --locked --features nested-apk-stream --bin ddb-nested-apk-reader
+cargo build --locked --bin ddb-nested-apk-reader
 export DDB_SIGNED_ASSET_READER="$CARGO_TARGET_DIR/debug/ddb-nested-apk-reader"
 lib=$prefix/usr/lib/x86_64-linux-gnu
 export LD_LIBRARY_PATH="$lib"

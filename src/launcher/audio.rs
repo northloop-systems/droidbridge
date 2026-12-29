@@ -2,8 +2,9 @@
 //! samples, both checked here. A block is three little-endian 32-bit numbers
 //! (rate, channels, bytes) and 16-bit samples. Files that appear in the live
 //! folder are requests from the window.
-use super::Result;
-use std::{ffi::{c_char, c_int, c_void, CString}, fs, io::{Read, Write}, os::{fd::AsRawFd, unix::fs::OpenOptionsExt}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, ptr, time::{Duration, Instant}};
+use super::{pulse, Result};
+use rustix::{event::{poll, PollFd, PollFlags, Timespec}, fs::OFlags, pipe::fcntl_setpipe_size};
+use std::{fs, io::{Read, Write}, os::unix::fs::OpenOptionsExt, path::{Path, PathBuf}, process::{Child, Command, Stdio}, time::{Duration, Instant}};
 
 const LONGEST: usize = 1 << 16;
 const QUIET: u32 = 20; // Percent of full volume, until the user changes it.
@@ -22,59 +23,36 @@ fn save(name: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-#[repr(C)]
-struct Format { format: c_int, rate: u32, channels: u8 }
-#[repr(C)]
-struct Buffering { maximum: u32, target: u32, prebuffer: u32, request: u32, fragment: u32 }
-type New = unsafe extern "C" fn(*const c_char, *const c_char, c_int, *const c_char, *const c_char, *const Format, *const c_void, *const Buffering, *mut c_int) -> *mut c_void;
-type Play = unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int;
-type Free = unsafe extern "C" fn(*mut c_void);
-
-/// A PulseAudio or PipeWire stream.
-struct Speaker { title: CString, new: New, play: Play, free: Free, stream: *mut c_void, key: (u32, u32, String), retry: Instant }
+/// Plays on the chosen device. If that fails, it is tried again later.
+struct Speaker { title: String, library: pulse::Library, stream: Option<pulse::Stream>, key: (u32, u32, String), retry: Instant }
 
 impl Speaker {
     fn load(title: &str) -> Option<Self> {
-        // SAFETY: the types are those of pulse/simple.h.
-        unsafe {
-            let library = libc::dlopen(c"libpulse-simple.so.0".as_ptr(), libc::RTLD_NOW);
-            if library.is_null() { return None; }
-            let [new, play, free] = [c"pa_simple_new", c"pa_simple_write", c"pa_simple_free"].map(|n| libc::dlsym(library, n.as_ptr()));
-            if new.is_null() || play.is_null() || free.is_null() { return None; }
-            Some(Self { title: CString::new(title).unwrap_or_default(), new: std::mem::transmute::<*mut c_void, New>(new), play: std::mem::transmute::<*mut c_void, Play>(play), free: std::mem::transmute::<*mut c_void, Free>(free),
-                stream: ptr::null_mut(), key: Default::default(), retry: Instant::now() })
-        }
-    }
-
-    fn close(&mut self) {
-        if !self.stream.is_null() { unsafe { (self.free)(self.stream) } }
-        self.stream = ptr::null_mut();
+        Some(Self { title: title.into(), library: pulse::Library::load()?, stream: None, key: Default::default(), retry: Instant::now() })
     }
 
     fn open(&mut self, log: &mut fs::File) {
         let (rate, channels, device) = &self.key;
-        let format = Format { format: 3, rate: *rate, channels: *channels as u8 };
-        const KEEP: u32 = u32::MAX;
-        let buffering = Buffering { maximum: KEEP, target: rate / 20 * channels * 2, prebuffer: KEEP, request: KEEP, fragment: KEEP };
-        for name in [device.as_str(), ""] {
-            let Ok(target) = CString::new(name) else { continue };
-            let target = if name.is_empty() { ptr::null() } else { target.as_ptr() };
-            let mut error = 0;
-            self.stream = unsafe { (self.new)(ptr::null(), self.title.as_ptr(), 1, target, c"Game".as_ptr(), &format, ptr::null(), &buffering, &mut error) };
-            let name = if name.is_empty() { "the default device" } else { name };
-            if !self.stream.is_null() { let _ = writeln!(log, "playing {rate} Hz, {channels} channels on {name}"); return; }
-            let _ = writeln!(log, "cannot open {name}: error {error}");
+        for name in [Some(device.as_str()).filter(|d| !d.is_empty()), None] {
+            let opened = self.library.open(&self.title, name, *rate, *channels as u8);
+            let name = name.unwrap_or("the default device");
+            match opened {
+                Ok(stream) => { let _ = writeln!(log, "playing {rate} Hz, {channels} channels on {name}"); self.stream = Some(stream); return; }
+                Err(error) => { let _ = writeln!(log, "cannot open {name}: error {error}"); }
+            }
         }
         self.retry = Instant::now() + Duration::from_secs(2);
     }
 
     fn play(&mut self, key: (u32, u32, String), data: &[u8], log: &mut fs::File) {
-        if self.key != key { self.close(); self.key = key; self.retry = Instant::now(); }
-        if self.stream.is_null() && Instant::now() >= self.retry { self.open(log); }
-        if self.stream.is_null() { std::thread::sleep(length(self.key.0, self.key.1, data.len())); }
-        else if unsafe { (self.play)(self.stream, data.as_ptr().cast(), data.len(), ptr::null_mut()) } < 0 {
-            let _ = writeln!(log, "the audio server ended the stream");
-            self.close();
+        if self.key != key { self.stream = None; self.key = key; self.retry = Instant::now(); }
+        if self.stream.is_none() && Instant::now() >= self.retry { self.open(log); }
+        match &mut self.stream {
+            None => std::thread::sleep(length(self.key.0, self.key.1, data.len())),
+            Some(stream) => if !stream.play(data) {
+                let _ = writeln!(log, "the audio server ended the stream");
+                self.stream = None;
+            }
         }
     }
 }
@@ -122,8 +100,8 @@ fn work(live: &Path, title: &str, log: &mut fs::File) -> Result<()> {
     let hidden = super::run::hidden();
     let mut speaker = if hidden { None } else { Speaker::load(title) };
     if speaker.is_none() { writeln!(log, "no sound: {}", if hidden { "hidden" } else { "libpulse-simple is missing" })?; }
-    let mut pipe = fs::File::options().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(live.join("audio"))?;
-    unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETPIPE_SZ, 8192); } // A short queue keeps the delay short.
+    let mut pipe = fs::File::options().read(true).write(true).custom_flags(OFlags::NONBLOCK.bits() as i32).open(live.join("audio"))?;
+    let _ = fcntl_setpipe_size(&pipe, 8192); // A short queue keeps the delay short.
     let requested = |name: &str| fs::remove_file(live.join(name)).is_ok();
     let (mut data, mut buffer) = (Vec::new(), vec![0; LONGEST]);
     let (mut dialog, mut device, mut level, mut checked): (Option<Child>, _, _, Option<Instant>) = (None, String::new(), QUIET, None);
@@ -145,8 +123,8 @@ fn work(live: &Path, title: &str, log: &mut fs::File) -> Result<()> {
                 if status.success() && !name.is_empty() { save("audio-device", if name == "default" { "" } else { name })?; }
             }
         }
-        let mut wait = libc::pollfd { fd: pipe.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        if unsafe { libc::poll(&mut wait, 1, 200) } <= 0 { continue; }
+        let wait = Timespec { tv_sec: 0, tv_nsec: 200_000_000 };
+        if !poll(&mut [PollFd::new(&pipe, PollFlags::IN)], Some(&wait)).is_ok_and(|ready| ready > 0) { continue; }
         let n = match pipe.read(&mut buffer) { Ok(n) => n, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue, Err(e) => return Err(e.into()) };
         data.extend_from_slice(&buffer[..n]);
         while let Some((rate, channels, size)) = block(&data)? {
@@ -170,22 +148,4 @@ pub fn start(live: &Path, title: &str, mut log: fs::File) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn blocks_are_checked() {
-        let make = |rate: u32, channels: u32, size: u32, have: usize| { let mut v: Vec<u8> = [rate, channels, size].iter().flat_map(|n| n.to_le_bytes()).collect(); v.resize(12 + have, 0); v };
-        assert_eq!(block(&make(24000, 2, 8, 8)).unwrap(), Some((24000, 2, 8)));
-        assert_eq!(block(&make(24000, 2, 8, 7)).unwrap(), None);
-        for (rate, channels, size) in [(0, 2, 8), (24000, 0, 8), (24000, 9, 18), (24000, 2, 6), (24000, 2, 0), (24000, 1, 1 << 17)] { assert!(block(&make(rate, channels, size, 0)).is_err()); }
-    }
-
-    #[test]
-    fn volume_is_squared() {
-        let mut data = 1000i16.to_le_bytes().to_vec();
-        data.extend((-1000i16).to_le_bytes());
-        scale(&mut data, 50);
-        assert_eq!(data, [250i16.to_le_bytes(), (-250i16).to_le_bytes()].concat());
-    }
-}
+mod tests;
