@@ -4,7 +4,7 @@ use super::{audio, prepare::{App, ASSET_BUDGET}, Result};
 use command_fds::{CommandFdExt, FdMapping};
 use rustix::{fs::{mknodat, FileType, Mode, CWD}, pipe::{pipe_with, PipeFlags}, process::{kill_process_group, Pid, Signal}};
 use signal_hook::{consts::{SIGHUP, SIGINT, SIGTERM}, flag};
-use std::{ffi::{OsStr, OsString}, fs, io::{BufRead, BufReader, IsTerminal, Read, Write}, net::ToSocketAddrs, os::{fd::OwnedFd, unix::{fs::{symlink, OpenOptionsExt, PermissionsExt}, process::CommandExt}},
+use std::{ffi::{OsStr, OsString}, fs, io::{BufRead, BufReader, IsTerminal, Read, Write}, net::ToSocketAddrs, os::{fd::OwnedFd, unix::{fs::{OpenOptionsExt, PermissionsExt}, process::CommandExt}},
     path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::{Duration, Instant}};
 
 const SANDBOX: [&str; 15] = ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--new-session", "--die-with-parent", "--clearenv",
@@ -70,20 +70,6 @@ fn guest(runtime: &Path, app: &Path, live: &Path, save: &Path, hosts: Option<&Pa
         .args(["--symlink", &format!("{APEX}/bin/linker64"), "/system/bin/linker64", "--dir", "/data", "--dev", "/dev", "--chdir", "/fixture",
             "/qemu-aarch64", "-L", "/", "-s", "1048576", "/fixture/bionic_jni_harness"]);
     command
-}
-
-/// The bridge starts this for a picture of the app's first surface, as
-/// `graphics-host EXECUTABLE FRAMES WIDTH HEIGHT`.
-pub fn graphics_host() -> String {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.len() != 4 { return "bad graphics host request".into(); }
-    let error = Command::new("timeout").args(["--foreground", "--signal=KILL", "15", "prlimit", "--as=1610612736", "--data=536870912", "--cpu=10", "--nofile=128", "--core=0", "bwrap", "--unshare-net"]).args(SANDBOX).args(LIBRARIES)
-        .args(["--setenv", "EGL_PLATFORM", "surfaceless", "--setenv", "LIBGL_ALWAYS_SOFTWARE", "true", "--setenv", "GALLIUM_DRIVER", "llvmpipe",
-            "--setenv", "LP_NUM_THREADS", "1", "--setenv", "MESA_SHADER_CACHE_DISABLE", "true",
-            "--ro-bind", "/usr/share/glvnd/egl_vendor.d", "/usr/share/glvnd/egl_vendor.d", "--ro-bind"])
-        .arg(&args[0]).args(["/fixture/host-egl", "--dev", "/dev", "--size", "16777216", "--tmpfs", "/tmp", "--chdir", "/fixture", "/fixture/host-egl", "--installed-window"])
-        .args(&args[1..]).exec();
-    error.to_string()
 }
 
 /// The user's X cookie, for the window's sandbox.
@@ -245,8 +231,6 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
     BufReader::new(service.0.stdout.take().ok_or("no output")?).read_line(&mut ready)?;
 
     let status = if ready == "DDB signed asset service ready\n" {
-        let host = dir.join("graphics-host");
-        symlink(std::env::current_exe()?, &host)?;
         let mut java = jvm(&runtime.join("jre"), &folder.join("boot"), &dir.join("out"), PLAY);
         java.args(["-Xverify:all", "-Dddb.dataRoot=/out/data"]).arg(format!("-Dddb.display={}x{}", options.size.0, options.size.1));
         if let Some(activity) = &options.activity { java.arg(format!("-Dddb.activity={activity}")); }
@@ -256,7 +240,7 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
         let mut bridge = tied(runtime.join("runtime/supervisor"));
         bridge.arg(java.get_program()).args(java.get_args())
             .arg("--").arg(guest.get_program()).args(guest.get_args())
-            .arg("--").arg(host).arg(runtime.join("ndk/host-egl")).arg(dir.join("frame")).arg(dir.join("sound.wav"))
+            .arg("--").arg(dir.join("sound.wav"))
             .env("DDB_LIVE", &live).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log("app.log")?);
         channels(&mut bridge, [java_request, java_response, native_request, native_response])?;
         let mut bridge = Group::start(bridge)?;

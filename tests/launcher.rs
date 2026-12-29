@@ -1,6 +1,6 @@
 //! Runs the real `droidbridge` with a stand-in for each program around it.
 use common::{class, dex, elf, zip, Apk, NATIVE};
-use std::{fs, io::{BufRead, BufReader, Read}, os::unix::fs::{symlink, PermissionsExt}, path::{Path, PathBuf}, process::{Command, Output, Stdio}, thread::sleep, time::{Duration, Instant}};
+use std::{fs, io::Read, os::unix::fs::{symlink, PermissionsExt}, path::{Path, PathBuf}, process::{Command, Output, Stdio}, thread::sleep, time::{Duration, Instant}};
 use zip::ZipArchive;
 
 struct Place(tempfile::TempDir);
@@ -11,7 +11,7 @@ impl Place {
         let stand_in = env!("CARGO_BIN_EXE_stand-in");
         for folder in ["rt/bin", "rt/jre/bin", "rt/runtime", "rt/java/broker", "rt/aapt", "rt/ndk", "rt/bionic/bin", "rt/bionic/lib64/bionic", "tmp", "tools"] { fs::create_dir_all(place.at(folder)).unwrap(); }
         fs::copy(program, place.at("rt/bin/droidbridge")).unwrap();
-        for name in ["rt/bin/viewer", "rt/jre/bin/java", "rt/jre/bin/keytool", "rt/runtime/supervisor", "rt/aapt/aapt2", "rt/ndk/host-egl"] { fs::copy(stand_in, place.at(name)).unwrap(); }
+        for name in ["rt/bin/viewer", "rt/jre/bin/java", "rt/jre/bin/keytool", "rt/runtime/supervisor", "rt/aapt/aapt2"] { fs::copy(stand_in, place.at(name)).unwrap(); }
         for name in ["rt/java/compat.jar", "rt/java/dex2jvm.jar", "rt/java/apksig.jar", "rt/runtime/libddb_live_jni.so", "rt/runtime/bionic_jni_harness", "rt/ndk/liblog.so", "rt/ndk/libGLESv2.so"] { fs::write(place.at(name), name).unwrap(); }
         place
     }
@@ -406,17 +406,4 @@ fn requests_are_checked() {
     for args in [&[][..], &["nothing"], &["inspect"], &["prepare", "one"]] { place.bad(args, "Usage: "); }
     let odd = Command::new(place.at("rt/bin/droidbridge")).arg(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"\xff")).output().unwrap();
     assert!(String::from_utf8_lossy(&odd.stderr).contains("must be UTF-8"));
-}
-
-#[test]
-fn the_bridge_can_ask_for_a_picture() {
-    let place = Place::new();
-    symlink(place.at("rt/bin/droidbridge"), place.at("graphics-host")).unwrap();
-    let ask = |args: &[&str]| Command::new(place.at("graphics-host")).args(args).output().unwrap();
-    let mut run = Command::new(place.at("graphics-host")).args([place.at("rt/ndk/host-egl").to_str().unwrap(), "3", "640", "480"]).stdout(Stdio::piped()).spawn().unwrap();
-    let mut line = String::new();
-    BufReader::new(run.stdout.take().unwrap()).read_line(&mut line).unwrap();
-    assert!(run.wait().unwrap().success());
-    assert_eq!(line, "picture: --installed-window 3 640 480\n");
-    assert!(!ask(&["one"]).status.success());
 }

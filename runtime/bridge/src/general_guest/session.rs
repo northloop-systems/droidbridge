@@ -1,7 +1,7 @@
 //! The calls that the Java side asks for, one after another.
 use super::{arrays, eos, input, live, owner_state, packs, patch, play, references::Ref, reflection, refresh, strings::{self, Holder, Text}, threads, wire, g, Env, Handle, State};
 use core::{ffi::CStr, mem::{transmute, transmute_copy}, ptr::null_mut};
-use ddb_system::{Library, GRAPHICS};
+use ddb_system::Library;
 
 const NO_WINDOWS: i32 = 26;
 const NO_ASSETS: i32 = 27;
@@ -157,9 +157,6 @@ impl Target {
                 let result = self.call(env);
                 let kept = (services.surface_end)(env.cast(), self.argument);
                 if !matches!(kept, 0 | 1) { return None; }
-                // The graphics have a channel of their own.
-                let words = [15, kept as u32, generation as u32, width as u32, height as u32, 0].map(u32::to_le_bytes);
-                if !GRAPHICS.write_all(words.as_flattened()) { return None; }
                 result
             }
             g::REF_ASSET => {

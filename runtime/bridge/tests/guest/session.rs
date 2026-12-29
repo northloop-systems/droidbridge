@@ -32,10 +32,8 @@ impl Setup {
     /// Only starts the program and says these lines.
     pub fn raw(self, lines: &str) -> Session {
         let program = env!("CARGO_BIN_EXE_guest");
-        let mut command = Command::new("sh");
-        // The bridge gives file 7 to the graphics.
-        command.args(["-c", "out=$1; shift; exec \"$@\" 7>\"$out\"", "sh"]).arg(self.at("frames"));
-        command.args(["bwrap", "--unshare-all", "--die-with-parent", "--proc", "/proc", "--dev", "/dev"]);
+        let mut command = Command::new("bwrap");
+        command.args(["--unshare-all", "--die-with-parent", "--proc", "/proc", "--dev", "/dev"]);
         for folder in ["/usr", "/lib", "/lib64"] {
             match fs::read_link(folder) {
                 Ok(to) => { command.arg("--symlink").arg(to).arg(folder); }

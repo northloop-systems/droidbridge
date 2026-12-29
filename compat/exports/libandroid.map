@@ -65,13 +65,9 @@
     ddb_installed_asset_scope_end;
     ddb_installed_asset_session_end;
     ddb_installed_asset_session_start;
-    ddb_surface_egl_acquire;
-    ddb_surface_egl_post;
-    ddb_surface_egl_release;
     ddb_surface_persistent_begin;
     ddb_surface_persistent_end;
     ddb_surface_persistent_finish;
-    ddb_surface_scope_active;
     ddb_window_resize;
   local: *;
 };

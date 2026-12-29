@@ -1,19 +1,8 @@
 //! One call-scoped native window backed by an actual managed Surface receipt.
-//! Host owns generation/dimensions and independently gates renderer records.
 #![no_std]
 use core::{cell::UnsafeCell, ffi::c_void, hint::spin_loop, ptr, sync::atomic::{AtomicBool, Ordering}};
 
 type Handle = *mut c_void;
-
-#[repr(C)]
-struct Buffer {
-    width: i32,
-    height: i32,
-    stride: i32,
-    format: i32,
-    bits: Handle,
-    reserved: [u32; 6],
-}
 
 extern "C" {
     fn ddb_window_create(width: i32, height: i32) -> Handle;
@@ -23,12 +12,6 @@ extern "C" {
     fn ddb_window_resume(window: Handle) -> i32;
     fn ddb_window_scope_active(window: Handle) -> i32;
     fn ANativeWindow_acquire(window: Handle);
-    fn ANativeWindow_release(window: Handle);
-    fn ANativeWindow_getWidth(window: Handle) -> i32;
-    fn ANativeWindow_getHeight(window: Handle) -> i32;
-    fn ANativeWindow_lock(window: Handle, out: *mut Buffer, dirty: Handle) -> i32;
-    fn ANativeWindow_unlockAndPost(window: Handle) -> i32;
-    fn ddb_window_copy_posted(window: Handle, dest: *mut u8, cap: usize) -> i32;
 }
 
 #[derive(Clone, Copy)]
@@ -70,74 +53,6 @@ pub extern "C" fn ANativeWindow_fromSurface(env: Handle, surface: Handle) -> Han
     })
 }
 
-/// Installed headless EGL takes its own ANativeWindow reference. Its dimensions
-/// and generation come from the scoped managed receipt, not from guest args.
-/// # Safety
-/// out must be valid writable storage for three u32 words.
-#[no_mangle]
-pub unsafe extern "C" fn ddb_surface_egl_acquire(window: Handle, out: *mut u32) -> i32 {
-    if out.is_null() || !out.is_aligned() { return -1; }
-    scoped(|s| {
-        if s.window == 0 || s.env == 0 || window.addr() != s.window
-            || ANativeWindow_getWidth(window) != s.width || ANativeWindow_getHeight(window) != s.height {
-            return -1;
-        }
-        ANativeWindow_acquire(window);
-        out.write(s.generation);
-        out.add(1).write(s.width as u32);
-        out.add(2).write(s.height as u32);
-        0
-    })
-}
-
-/// The opposite of `ddb_surface_egl_acquire`.
-///
-/// # Safety
-/// The window must be the one that it gave.
-#[no_mangle]
-pub unsafe extern "C" fn ddb_surface_egl_release(window: Handle) {
-    scoped(|s| {
-        if s.window != 0 && s.env != 0 && window.addr() == s.window {
-            ANativeWindow_release(window);
-        }
-    });
-}
-
-/// Copy the real host Mesa readback into the backed native window and replace
-/// the caller's buffer with the actual posted tight pixels. The supervisor
-/// compares that byte sequence to the independently retained Mesa frame.
-/// # Safety
-/// pixels must be exclusively valid writable memory for length bytes.
-#[no_mangle]
-pub unsafe extern "C" fn ddb_surface_egl_post(window: Handle, pixels: *mut u8, length: usize) -> i32 {
-    if pixels.is_null() { return -1; }
-    scoped(|s| {
-        if s.window == 0 || s.env == 0 || window.addr() != s.window
-            || ANativeWindow_getWidth(window) != s.width || ANativeWindow_getHeight(window) != s.height {
-            return -1;
-        }
-        let width = s.width as usize;
-        let height = s.height as usize;
-        let tight = width * 4;
-        if length != tight * height { return -1; }
-        let mut out = core::mem::MaybeUninit::<Buffer>::uninit();
-        if ANativeWindow_lock(window, out.as_mut_ptr(), ptr::null_mut()) != 0 { return -1; }
-        let out = out.assume_init();
-        if out.width != s.width || out.height != s.height || out.format != 1 || out.bits.is_null()
-            || out.stride < out.width || out.stride > 128 {
-            // The guest must abort, not expose a partially posted frame.
-            return -1;
-        }
-        for row in 0..height {
-            ptr::copy_nonoverlapping(pixels.add(row * tight),
-                out.bits.cast::<u8>().add(row * out.stride as usize * 4), tight);
-        }
-        if ANativeWindow_unlockAndPost(window) != 0 { return -1; }
-        if ddb_window_copy_posted(window, pixels, length) != length as i32 { return -1; }
-        0
-    })
-}
-
 /// Called before the app gets a Surface: a new one, or the one that it still has.
 /// The reference is only valid during the call, the generation and size say which it is.
 #[no_mangle]
@@ -169,9 +84,8 @@ pub extern "C" fn ddb_surface_persistent_begin(
     })
 }
 
-/// 0 = live lease suspended, 1 = all app/EGL references actually released,
-/// negative = invalid/locked owner. The host independently checks matching
-/// retained/retired EGL lifecycle. All local references expire here.
+/// 0 = the app still holds the window, 1 = it has let go of it, negative = an
+/// error. The reference to the Surface ends here.
 #[no_mangle]
 pub extern "C" fn ddb_surface_persistent_end(env: Handle, surface: Handle) -> i32 {
     scoped(|s| {
@@ -192,12 +106,4 @@ pub extern "C" fn ddb_surface_persistent_end(env: Handle, surface: Handle) -> i3
 #[no_mangle]
 pub extern "C" fn ddb_surface_persistent_finish() -> i32 {
     scoped(|s| if s.window == 0 { 0 } else { -1 })
-}
-
-#[no_mangle]
-pub extern "C" fn ddb_surface_scope_active() -> i32 {
-    scoped(|s| {
-        if s.window == 0 || s.env == 0 { return 0; }
-        unsafe { ddb_window_scope_active(ptr::without_provenance_mut(s.window)) }
-    })
 }

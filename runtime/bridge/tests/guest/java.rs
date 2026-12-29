@@ -69,7 +69,5 @@ fn a_surface_reaches_the_game() {
     game.surface(1280, 720);
     game.surface(800, 600);
     assert_eq!(game.seen(), ["window 1 1280x720", "surface 5 true", "window 2 800x600", "surface 5 true"]);
-    let frames: Vec<u32> = std::fs::read(game.at("frames")).unwrap().chunks(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect();
-    assert_eq!(frames, [15, 1, 1, 1280, 720, 0, 15, 1, 2, 800, 600, 0]);
     game.end();
 }

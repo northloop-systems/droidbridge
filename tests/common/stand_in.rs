@@ -107,7 +107,6 @@ fn main() {
                 _ => sleep(Duration::from_secs(60)),
             }
         }
-        "host-egl" => println!("picture: {}", args.join(" ")),
         other => panic!("unknown part {other}"),
     }
 }

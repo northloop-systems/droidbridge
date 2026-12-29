@@ -51,15 +51,12 @@ offline "$rustc" --edition=2021 --target=aarch64-linux-android --crate-type stat
 library libandroid -rpath '$ORIGIN' "$work"/{ddb_native_window,ddb_configuration,ddb_installed_surface,ddb_installed_looper,ddb_installed_sensors}.o \
     --whole-archive "$work/assets.a" --no-whole-archive
 
-# The window's own calls come first, then the common ones.
-rust ddb_egl_guest runtime/graphics/src/egl_guest.rs
 c live_egl runtime/graphics/live-egl.c
-library libEGL --allow-multiple-definition "$work/live_egl.o" "$work/ddb_egl_guest.o" "$out/libandroid.so" "$bionic/lib64/bionic/libdl.so"
-rust ddb_gles_guest runtime/graphics/src/gles_guest.rs
-library libGLESv3 -rpath '$ORIGIN' "$work/ddb_gles_guest.o" "$out/libEGL.so"
+library libEGL "$work/live_egl.o" "$out/libandroid.so" "$bionic/lib64/bionic/libdl.so"
 c capture runtime/graphics/capture.c -O2
 library libGLESv2 "$work/capture.o"
-offline "$rustc" --edition=2021 -D warnings -C panic=abort --crate-name host "$repo/runtime/graphics/src/host.rs" -o "$out/host-egl"
+# As in Android, both versions of OpenGL ES are the same library.
+library libGLESv3 -rpath '$ORIGIN' "$out/libGLESv2.so"
 
 rust ddb_installed_audio compat/opensles/src/lib.rs
 library libOpenSLES -rpath '$ORIGIN' "$work/ddb_installed_audio.o"

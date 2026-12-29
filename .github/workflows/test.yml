@@ -10,7 +10,7 @@ jobs:
       # The tests run real sandboxes, which Ubuntu does not allow by itself.
       - run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap libegl-mesa0
+          sudo apt-get install -y bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           rustup toolchain install 1.85.0 --profile minimal
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings

@@ -39,8 +39,6 @@ pub struct File(c_int);
 pub static INPUT: File = File(0);
 pub static OUTPUT: File = File(1);
 pub static ERRORS: File = File(2);
-/// Open for the graphics when they have a channel of their own.
-pub static GRAPHICS: File = File(7);
 
 const CLOSE_ON_EXEC: c_int = 0o2000000;
 impl File {

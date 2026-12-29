@@ -1,7 +1,7 @@
 #![deny(unsafe_code)] // Except in launcher/pulse.rs.
 mod launcher;
 
-use std::{ffi::OsString, io::Write, path::{Path, PathBuf}, process::ExitCode};
+use std::{ffi::OsString, io::Write, path::PathBuf, process::ExitCode};
 
 use droidbridge::{inspect, plan, Plan, RuntimeRequirement};
 
@@ -59,7 +59,6 @@ fn run(args: Vec<OsString>, out: &mut impl Write) -> Result<bool, Box<dyn std::e
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
-    if args.first().is_some_and(|name| Path::new(name).file_name() == Some("graphics-host".as_ref())) { launcher::graphics_host(); }
     let args = args.get(1..).unwrap_or_default();
     let result = if args.first().is_some_and(|a| a == "inspect" || a == "plan") {
         run(args.to_vec(), &mut std::io::stdout().lock()).map(|complete| if complete { 0 } else { 2 })

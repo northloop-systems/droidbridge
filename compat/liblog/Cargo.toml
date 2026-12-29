@@ -1,9 +1,0 @@
-[package]
-name = "ddb-liblog"
-version = "0.1.0"
-edition = "2021"
-rust-version = "1.85"
-publish = false
-
-[lib]
-path = "src/lib.rs"

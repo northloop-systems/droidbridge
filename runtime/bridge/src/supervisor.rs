@@ -4,8 +4,6 @@ use std::{env, ffi::OsString, io::{self, BufRead, Read}, path::Path, process::{C
 mod asset_pipes;
 mod audio_transport;
 mod general_supervisor;
-mod graphics_transport;
-mod persistent_graphics;
 
 /// A program that ends with this one.
 struct Peer(Child);
@@ -37,13 +35,13 @@ fn read(reader: &mut impl BufRead, expected: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// JAVA ... -- APP ... -- GRAPHICS_HOST RENDERER FRAMES SOUND
+/// JAVA ... -- APP ... -- SOUND
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
     let mut parts = arguments.split(|argument| argument == "--");
-    let (Some(java), Some(guest), Some([host, renderer, frames, sound]), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
-        return Err("Usage: supervisor JAVA ... -- APP ... -- GRAPHICS_HOST RENDERER FRAMES SOUND".into());
+    let (Some(java), Some(guest), Some([sound]), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return Err("Usage: supervisor JAVA ... -- APP ... -- SOUND".into());
     };
     let endpoints = asset_pipes::take_inherited()?;
-    general_supervisor::run(java, guest, endpoints, &[host.clone(), renderer.clone()], Path::new(frames), Path::new(sound))
+    general_supervisor::run(java, guest, endpoints, Path::new(sound))
 }

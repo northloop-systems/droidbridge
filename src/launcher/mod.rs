@@ -149,8 +149,6 @@ pub(crate) fn command(args: &[String]) -> Result<u8> {
         _ => Err(HELP.into()),
     }
 }
-/// The bridge starts this program by this name to draw one picture.
-pub(crate) fn graphics_host() -> ! { eprintln!("{}", run::graphics_host()); std::process::exit(1); }
 
 #[cfg(test)]
 mod tests;

@@ -94,9 +94,9 @@ impl Drop for AudioWorker {
 /// The rest of the app's life, until its window closes.
 pub(super) fn run(
     java: &[OsString], guest: &[OsString], (jvm_assets, native_assets): (Endpoints, Endpoints),
-    renderer: &[OsString; 2], frames: &Path, sound: &Path,
+    sound: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if frames.try_exists()? || sound.try_exists()? { return Err("the output already exists".into()); }
+    if sound.try_exists()? { return Err("the output already exists".into()); }
     let mut java = command(java)?;
     jvm_assets.install(&mut java);
     let mut jvm = Peer::start(java)?;
@@ -108,12 +108,9 @@ pub(super) fn run(
     let mut audio_worker = AudioWorker(Some(std::thread::Builder::new().name("installed-audio".into()).spawn(
         move || super::audio_transport::capture_installed(request, reply)
     )?));
-    let (graphics, request, mut graphics_out) = super::asset_pipes::create_service()?;
-    let mut graphics_in = BufReader::new(request);
     let mut guest = command(guest)?;
     native_assets.install(&mut guest);
     audio.install_at(&mut guest, 5, 6);
-    graphics.install_at(&mut guest, 7, 8);
     let mut guest = Peer::start(guest)?;
     let mut gr = BufReader::new(guest.0.stdout.take().ok_or("guest output")?);
     let mut gw = guest.0.stdin.take().ok_or("guest input")?;
@@ -126,9 +123,6 @@ pub(super) fn run(
     gw.write_all(b"START\n")?;
     jw.write_all(b"GENERAL_ACK\n")?;
     eprintln!("DDB installed native declaration set: {} classes / {} methods", plan.class_count, plan.method_count);
-    let mut persistent_graphics = super::persistent_graphics::PersistentGraphics::new();
-    const MAX_PRESENTS: usize = 8;
-    let mut presented: Vec<([u32; 3], Vec<u8>)> = Vec::new();
     let mut native_asset_calls = 0;
     // A live session lasts until its viewer window closes.
     let max_calls = if std::env::var_os("DDB_LIVE").is_some() { usize::MAX } else { MAX_CALLS };
@@ -138,9 +132,6 @@ pub(super) fn run(
         let line = &buf[..length];
         if line == b"JVM_DONE" {
             if count == 0 { return Err("no multi-class native call executed".into()); }
-            if !persistent_graphics.is_retired() { return Err("persistent Surface retained at session termination".into()); }
-            if presented.is_empty() { return Err("no native Surface frame completed".into()); }
-            if native_asset_calls == 0 { return Err("no admitted native asset scope completed".into()); }
             gw.write_all(b"END\n")?;
             read(&mut gr, "ASSET_END_ACK\n")?;
             eprintln!("DDB installed native asset scopes: {native_asset_calls} calls, authenticated broker END acknowledged");
@@ -151,7 +142,6 @@ pub(super) fn run(
             if gr.read(&mut extra)? != 0 || !guest.0.wait()?.success() {
                 return Err("multi-class ARM64 process did not finish cleanly".into());
             }
-            if graphics_in.read(&mut extra)? != 0 { return Err("unexpected graphics bytes outside authorized scope".into()); }
             let audio = audio_worker.0.take().ok_or("installed audio worker missing")?.join().map_err(|_| "installed audio worker panicked")??;
             jw.write_all(b"INSTALLED_ACK\n")?;
             drop(jw);
@@ -160,24 +150,6 @@ pub(super) fn run(
             if frame.is_empty() || frame.len() > 4096 || !jvm.0.wait()?.success() {
                 return Err("multi-class JVM did not complete bounded managed frame".into());
             }
-            // A successful renderer/post receipt alone is insufficient:
-            // the guest scope must end, host rechecks Surface validity,
-            // JNI result returns to app, and managed lifecycle ends cleanly.
-            fs::create_dir(frames)?;
-            let open = |name: &str| fs::File::create_new(frames.join(name));
-            let mut manifest = open("frames.txt")?;
-            for (i, ([generation, width, height], pixels)) in presented.iter().enumerate() {
-                if pixels.len() != (*width * *height * 4) as usize {
-                    return Err("installed Surface frame byte count".into());
-                }
-                let index = i + 1;
-                open(&format!("frame-{index}.rgba"))?.write_all(pixels)?;
-                writeln!(manifest, "{index} {generation} {width} {height}")?;
-            }
-            let ([generation, width, height], pixels) = presented.last().ok_or("no native frame completed")?;
-            open("frame.rgba")?.write_all(pixels)?;
-            writeln!(open("surface.txt")?, "{generation} {width} {height}")?;
-            eprintln!("DDB {} actual installed native Surface frames retained after clean managed and ARM64 completion", presented.len());
             audio.write_wav(&mut fs::File::create_new(sound)?)?;
             eprintln!("DDB installed OpenSL audio: {} captured PCM frames, worker teardown and END acknowledged", audio.frames());
             eprintln!("DDB installed multi-class native session: {count} completed ARM64 calls; managed Canvas output");
@@ -248,11 +220,6 @@ pub(super) fn run(
                 array_payload(&mut gr, &mut jw, output, receipt.result_len)?;
             }
             continue;
-        }
-        if packet.kind == g::REF_SURFACE {
-            let geometry = packet.args.map(|value| value as u32);
-            let frames = persistent_graphics.call(&mut graphics_in, &mut graphics_out, renderer, geometry, MAX_PRESENTS - presented.len())?;
-            presented.extend(frames.into_iter().map(|pixels| (geometry, pixels)));
         }
         let length = line_into(&mut gr, &mut buf).ok_or("invalid general JNI result line")?;
         let value = buf[..length].strip_prefix(b"GENERAL_RESULT ").and_then(g::integer)

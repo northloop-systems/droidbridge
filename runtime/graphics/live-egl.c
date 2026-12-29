@@ -31,6 +31,7 @@ unsigned eglInitialize(H d,int *major,int *minor){
     if(minor)*minor=5;
     return 1;
 }
+unsigned eglTerminate(H d){return d==(H)1;}
 unsigned eglChooseConfig(H d,const int *attrs,H *out,int max,int *count){
     if(d!=(H)1||!count)return 0;
     *count=1;

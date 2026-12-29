@@ -102,10 +102,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ddb-assets"
-version = "0.1.0"
-
-[[package]]
 name = "ddb-configuration"
 version = "0.1.0"
 
@@ -128,10 +124,6 @@ version = "0.0.0"
 dependencies = [
  "ddb-native-window",
 ]
-
-[[package]]
-name = "ddb-liblog"
-version = "0.1.0"
 
 [[package]]
 name = "ddb-native-window"
