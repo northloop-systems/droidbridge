@@ -49,13 +49,40 @@ pub(super) unsafe fn intern(p: *const c_char) -> Option<Handle> {
 pub(super) fn contains(h: Handle) -> bool {
     (h as usize).wrapping_sub(ptr::addr_of!(TEXT) as usize) < BYTES
 }
+/// Like Android and unlike desktop Java, write a surrogate pair as four bytes of
+/// ordinary UTF-8. Unity takes a text with the other form for empty.
+fn encode(units: &[u16], out: &mut [u8]) -> Option<usize> {
+    let (mut from, mut to) = (0, 0);
+    while from < units.len() {
+        let pair = units.get(from..from + 2).and_then(|p| char::decode_utf16(p.iter().copied()).next()?.ok()).filter(|c| c.len_utf16() == 2);
+        to += match pair {
+            Some(c) => { let place = out.get_mut(to..to + 4)?; from += 2; c.encode_utf8(place).len() }
+            None => { from += 1; g::encode_mutf8(&units[from - 1..from], &mut out[to..])? }
+        };
+    }
+    Some(to)
+}
+/// The opposite, which takes both forms.
+fn decode(mut bytes: &[u8], out: &mut [u16]) -> Option<usize> {
+    let mut count = 0;
+    while !bytes.is_empty() {
+        let plain = bytes.iter().position(|b| *b >= 0xf0).unwrap_or(bytes.len());
+        count += g::decode_mutf8(&bytes[..plain], &mut out[count..])?;
+        bytes = &bytes[plain..];
+        if bytes.is_empty() { break; }
+        let c = core::str::from_utf8(bytes.get(..4)?).ok()?.chars().next()?;
+        count += c.encode_utf16(out.get_mut(count..count + 2)?).len();
+        bytes = &bytes[4..];
+    }
+    Some(count)
+}
 /// Decode an interned string to UTF-16 on the heap. `drop_units` frees it.
 pub(super) unsafe fn units(h: Handle) -> Option<(*mut u16, usize)> {
     let bytes = CStr::from_ptr(h.cast()).to_bytes();
     let out = malloc(2 * (bytes.len() + 1)).cast::<u16>();
     if out.is_null() { return None; }
     out.write_bytes(0, bytes.len() + 1);
-    match g::decode_mutf8(bytes, core::slice::from_raw_parts_mut(out, bytes.len() + 1)) {
+    match decode(bytes, core::slice::from_raw_parts_mut(out, bytes.len() + 1)) {
         Some(count) => Some((out, count)),
         None => { free(out.cast()); None }
     }
@@ -67,7 +94,7 @@ pub(super) unsafe fn intern_units(units: &[u16]) -> Option<Handle> {
     let out = malloc(size).cast::<u8>();
     if out.is_null() { return None; }
     out.write_bytes(0, size);
-    let known = g::encode_mutf8(units, core::slice::from_raw_parts_mut(out, size - 1))
+    let known = encode(units, core::slice::from_raw_parts_mut(out, size - 1))
         .and_then(|_| intern(out.cast()));
     free(out.cast());
     known

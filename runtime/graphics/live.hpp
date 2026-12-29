@@ -4,6 +4,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
+#include "clipboard.hpp"
 #include "keys.hpp"
 #include <X11/XKBlib.h>
 #include <X11/Xlib.h>
@@ -19,6 +20,7 @@
 #include <ctime>
 #include <fcntl.h>
 #include <iostream>
+#include <optional>
 #include <poll.h>
 #include <stdexcept>
 #include <string>
@@ -36,6 +38,7 @@ class Live {
     Display *x=nullptr;
     Window win=0;
     Atom closing=0;
+    std::optional<Clipboard> clipboard;
     EGLDisplay egl=nullptr;
     EGLSurface surface=nullptr;
     GLuint screenBuffer=0;
@@ -109,6 +112,7 @@ class Live {
         while(XPending(x)){
             XEvent e;
             XNextEvent(x,&e);
+            clipboard->see(e);
             if(e.type==ClientMessage&&Atom(e.xclient.data.l[0])==closing)std::exit(0);
             if(e.type==ConfigureNotify){
                 outWidth=std::max(1,e.xconfigure.width);
@@ -216,8 +220,11 @@ class Live {
         while(true){
             events();
             if(wantShot){wantShot=0;shot();}
-            pollfd fds[]={{commands,POLLIN,0},{ConnectionNumber(x),POLLIN,0}};
-            if(poll(fds,2,-1)<0){if(errno==EINTR)continue;return false;}
+            clipboard->work();
+            // The answer to that may be there already.
+            if(XPending(x))continue;
+            pollfd fds[]={{commands,POLLIN,0},{ConnectionNumber(x),POLLIN,0},{clipboard->descriptor(),POLLIN,0}};
+            if(poll(fds,3,-1)<0){if(errno==EINTR)continue;return false;}
             if(fds[1].revents&(POLLERR|POLLHUP))return false;
             if(fds[0].revents&POLLIN){
                 ssize_t n=read(commands,data.data()+end,data.size()-end);
@@ -262,6 +269,7 @@ public:
         XClassHint hint{const_cast<char*>("droidbridge"),const_cast<char*>("DroidBridge")};
         XSetClassHint(x,win,&hint);
         XStoreName(x,win,(title+" - loading...").c_str());
+        clipboard.emplace(dir,x,win);
         if(!getenv("DDB_HIDDEN"))XMapWindow(x,win);
         surface=eglCreateWindowSurface(egl,config,win,nullptr);
         EGLint version[]={EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};

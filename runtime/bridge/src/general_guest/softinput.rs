@@ -1,6 +1,6 @@
 //! Unity's soft keyboard. A phone shows an edit field above the game and reports
 //! its text; here the viewer's keyboard edits that text directly, at its end.
-use super::{equals, literal, patch, play::Args, pool, tag, Env, Handle};
+use super::{clipboard, equals, literal, patch, play::Args, pool, tag, Env, Handle};
 use core::{ffi::c_char, ptr};
 
 const LONGEST: usize = 1024;
@@ -8,6 +8,11 @@ const ENTER: i32 = 66;
 const KEYPAD_ENTER: i32 = 160;
 const BACKSPACE: i32 = 67;
 const ESCAPE: i32 = 111;
+// With Ctrl. There is no selection, so copying takes the whole text.
+const COPY: i32 = 31;
+const CUT: i32 = 52;
+const PASTE: i32 = 50;
+const CTRL: u32 = 0x1000;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Do { Show, Hide, SetText, Ignore }
@@ -23,8 +28,8 @@ static METHODS: &[(&[u8], &[u8], Do)] = &[
 
 #[derive(Clone, Copy, PartialEq)]
 enum End { No, Done, Canceled }
-struct Field { open: bool, multiline: bool, limit: usize, text: [u16; LONGEST], len: usize, changed: bool, shown: bool, enter: u8, end: End }
-static mut FIELD: Field = Field { open: false, multiline: false, limit: LONGEST, text: [0; LONGEST], len: 0,
+struct Field { open: bool, multiline: bool, /** A password. */ secret: bool, limit: usize, text: [u16; LONGEST], len: usize, changed: bool, shown: bool, enter: u8, end: End }
+static mut FIELD: Field = Field { open: false, multiline: false, secret: false, limit: LONGEST, text: [0; LONGEST], len: 0,
     changed: false, shown: false, enter: 0, end: End::No };
 unsafe fn field() -> &'static mut Field { &mut *ptr::addr_of_mut!(FIELD) }
 
@@ -68,6 +73,7 @@ pub(super) unsafe fn call(method: Handle, args: Handle) -> bool {
         Do::Show => {
             load(f, Args::List(args).get(0) as Handle);
             f.multiline = Args::List(args).get(3) as u8 != 0;
+            f.secret = Args::List(args).get(4) as u8 != 0;
             let limit = Args::List(args).get(7) as i32;
             f.limit = if limit > 0 { (limit as usize).min(LONGEST) } else { LONGEST };
             f.end = End::No;
@@ -83,11 +89,35 @@ pub(super) unsafe fn call(method: Handle, args: Handle) -> bool {
 }
 
 pub(super) unsafe fn open() -> bool { field().open }
-/// Give a key press to the open field. Returns false if there is none.
-pub(super) unsafe fn typed(key: i32, character: u32) -> bool {
+impl Field {
+    fn add(&mut self, c: char) {
+        let mut units = [0; 2];
+        let units = c.encode_utf16(&mut units);
+        if self.len + units.len() > self.limit { return; }
+        self.text[self.len..][..units.len()].copy_from_slice(units);
+        self.len += units.len();
+        self.changed = true;
+    }
+}
+/// Give a key press, with Android's meta state in the upper half, to the open
+/// field. Returns false if there is none.
+pub(super) unsafe fn typed(code: u32, character: u32) -> bool {
     let f = field();
     if !f.open { return false; }
+    let key = (code & 0xffff) as i32;
     match key {
+        COPY | CUT if code >> 16 & CTRL != 0 => if !f.secret && f.len > 0 {
+            clipboard::copy(&f.text[..f.len]);
+            if key == CUT { f.len = 0; f.changed = true; }
+        },
+        PASTE if code >> 16 & CTRL != 0 => for c in clipboard::text().unwrap_or("").chars() {
+            match c {
+                '\n' if f.multiline => f.add(c),
+                '\n' | '\t' => f.add(' '),
+                _ if c.is_control() => {}
+                _ => f.add(c),
+            }
+        },
         // Give the game two frames to take over the text before it is submitted.
         ENTER | KEYPAD_ENTER if !f.multiline => { f.changed = true; f.enter = 3; }
         ESCAPE => { f.enter = 0; f.end = End::Canceled; f.open = false; }
@@ -99,12 +129,7 @@ pub(super) unsafe fn typed(key: i32, character: u32) -> bool {
         _ => {
             let character = if key == ENTER || key == KEYPAD_ENTER { Some('\n') } else { char::from_u32(character).filter(|c| !c.is_control()) };
             if let Some(c) = character {
-                let mut units = [0; 2];
-                let units = c.encode_utf16(&mut units);
-                if f.len + units.len() <= f.limit {
-                    f.text[f.len..][..units.len()].copy_from_slice(units);
-                    f.len += units.len();
-                }
+                f.add(c);
                 f.changed = true;
             }
         }

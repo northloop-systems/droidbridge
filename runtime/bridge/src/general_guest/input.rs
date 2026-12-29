@@ -215,12 +215,12 @@ pub(super) unsafe fn deliver(env: *mut Env) {
             let code = x.to_bits();
             if action == KEY_DOWN && !held(code) && patch::key((code & 0xffff) as i32, (code >> 16) as i32, softinput::open()) {
                 // The patch dealt with what the field was for.
-                if code & 0xffff == ESCAPE { softinput::typed(ESCAPE as i32, 0); }
+                if code & 0xffff == ESCAPE { softinput::typed(ESCAPE, 0); }
                 let _ = key(action, x.to_bits(), 0, time); // Its repeats are not new presses.
                 continue;
             }
             // A key held since before the field opened does not type into it.
-            if action == KEY_DOWN && !held(x.to_bits()) && softinput::typed((x.to_bits() & 0xffff) as i32, y.to_bits()) { continue; }
+            if action == KEY_DOWN && !held(x.to_bits()) && softinput::typed(x.to_bits(), y.to_bits()) { continue; }
             let Some(event) = key(action, x.to_bits(), y.to_bits(), time) else { continue; };
             event
         } else {

@@ -12,6 +12,7 @@ mod reflection;
 mod workers;
 mod input;
 mod softinput;
+mod clipboard;
 mod inspect;
 mod app;
 mod patch;
@@ -403,7 +404,7 @@ unsafe extern "system" fn send_probe(env:*mut Env,_:Handle,m:Handle,args:Handle)
         refresh::request();
         return;
     }
-    if softinput::call(m, args) || audio::call(m) { return; }
+    if softinput::call(m, args) || clipboard::call(m, args) || audio::call(m) { return; }
     if m!=tag(4) || FRAME_STAGE!=1 || INVOKE.is_null() || PROXY==0 {return;}
     FRAME_STAGE=2;
     diag_text(b"probe: dispatch handleMessage\0".as_ptr().cast());
@@ -477,7 +478,7 @@ unsafe extern "system" fn offline_void(_: *mut Env, _: Handle, _: Handle) {}
 unsafe extern "system" fn diag_method(_: *mut Env, class: Handle, name: *const c_char, sig: *const c_char) -> Handle {
     if threads::probe_enabled() {
         if let Some(method) = input::method(class, name, sig).or_else(|| trust::method(name, sig))
-            .or_else(|| softinput::method(name, sig)).or_else(|| audio::method(class, name, sig)).or_else(|| play::method(class, name)) { return method; }
+            .or_else(|| softinput::method(name, sig)).or_else(|| clipboard::method(name, sig)).or_else(|| audio::method(class, name, sig)).or_else(|| play::method(class, name)) { return method; }
         // Keep guest writes in the per-run tmpfs, away from /fixture.
         if (equals(name,b"getCacheDir\0") || equals(name,b"getFilesDir\0"))
             && equals(sig,b"()Ljava/io/File;\0") { return tag(18); }
@@ -568,6 +569,7 @@ unsafe extern "system" fn diag_call(_: *mut Env, object: Handle, method: Handle,
         return if literal(object) { object } else { null_mut() };
     }
     if let Some(copy) = input::copied(method, args) { return copy; }
+    if let Some(text) = clipboard::get(method) { return text; }
     if method == tag(18) || method == tag(19) { return method; }
     if method==EOS_METHODS[1].0.as_ptr() as Handle {return intern_ascii(b"15\0".as_ptr().cast()).unwrap_or(null_mut());}
     if method==EOS_METHODS[2].0.as_ptr() as Handle {return intern_ascii(b"\0".as_ptr().cast()).unwrap_or(null_mut());}

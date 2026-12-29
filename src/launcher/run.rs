@@ -221,7 +221,7 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
     let dir = &temporary.0;
     let live = dir.join("live");
     for path in [&live, &dir.join("out")] { super::private_dir(path)?; }
-    for name in ["gl", "input", "audio", "output"] {
+    for name in ["gl", "input", "audio", "output", "clipboard", "clipboard-answer"] {
         let path = CString::new(live.join(name).into_os_string().into_encoded_bytes())?;
         if unsafe { libc::mkfifo(path.as_ptr(), 0o600) } != 0 { return Err(std::io::Error::last_os_error().into()); }
     }

@@ -4,7 +4,8 @@ DroidBridge runs Android apps on x86-64 Linux, without a virtual machine or an
 Android system image. It converts the app's Java code for a normal Java runtime,
 runs its ARM64 code with QEMU's user-mode emulation, and implements the Android
 services in between: activities, resources, graphics (OpenGL ES), sound, input
-and assets. The Java side, the ARM64 side and the window each run in a sandbox.
+assets and the clipboard. The Java side, the ARM64 side and the window each run in a sandbox.
+An app gets the clipboard, or changes it, only in the seconds after you clicked or typed in its window.
 
 The aim is to run any app. **Today it starts games made with Unity (IL2CPP, ARM64)**,
 and even those may need something it does not have yet; it then says what is
