@@ -295,7 +295,8 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
         };
         // The app notices that its window is gone, and finishes writing.
         if status.is_none() { drop(viewer); bridge.wait(5); }
-        status
+        // It may also have failed over that, before the loop saw the window end.
+        status.filter(|_| !live.join("closed").exists())
     } else { Some(false) };
     drop(service.0.stdin.take());
     service.wait(3);

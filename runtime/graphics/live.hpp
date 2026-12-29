@@ -113,7 +113,11 @@ class Live {
             XEvent e;
             XNextEvent(x,&e);
             clipboard->see(e);
-            if(e.type==ClientMessage&&Atom(e.xclient.data.l[0])==closing)std::exit(0);
+            if(e.type==ClientMessage&&Atom(e.xclient.data.l[0])==closing){
+                // Before the pipes close, since the app may end because of that.
+                close(open((dir+"/closed").c_str(),O_WRONLY|O_CREAT|O_CLOEXEC,0600));
+                std::exit(0);
+            }
             if(e.type==ConfigureNotify){
                 outWidth=std::max(1,e.xconfigure.width);
                 outHeight=std::max(1,e.xconfigure.height);
