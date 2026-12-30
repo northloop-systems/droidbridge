@@ -1,26 +1,24 @@
 # The source code of the GPL and LGPL programs in a DroidBridge release: QEMU with
-# the libraries that Debian built into it (its Built-Using list), and Java.
-# release.sh publishes these files next to the releases. SHA-256 and address.
+# the libraries built into it, and Java. DroidBridge's changes to QEMU, and how it is
+# built, are in tools/qemu. release.sh publishes all of it next to the releases.
+# SHA-256 and address.
 a426c892e5369058c3423816c8625bc8010bb5a58ece57261f62b64ee4d765ad https://deb.debian.org/debian/pool/main/q/qemu/qemu_10.0.13+ds-0+deb13u1.dsc
 6a0888e806c2ffc0c5f0733e974f9aea55491950d3c47c98669c8b236dde59ae https://deb.debian.org/debian/pool/main/q/qemu/qemu_10.0.13+ds.orig.tar.xz
 da73c092f5684c551b0334d675eb16a3dec91e1edea94759cfb1102fa4a0364e https://deb.debian.org/debian/pool/main/q/qemu/qemu_10.0.13+ds-0+deb13u1.debian.tar.xz
-22844f8817501adb232ebe3f28e09758b34e5a94214b8f8f3a92127f89e0084c https://deb.debian.org/debian/pool/main/c/capstone/capstone_5.0.7-1~deb13u1.dsc
-6427a724726d161d1e05fb49fff8cd0064f67836c04ffca3c11d6d859e719caa https://deb.debian.org/debian/pool/main/c/capstone/capstone_5.0.7.orig.tar.gz
-efe249701a9041028cc73d79bc5485f154f50082153eb59914d9c810d153faef https://deb.debian.org/debian/pool/main/c/capstone/capstone_5.0.7-1~deb13u1.debian.tar.xz
 2587beb2f5b90511d0c88a7595c1d3b3ea7a5b7e6582713ecae3713864012858 https://deb.debian.org/debian/pool/main/g/glib2.0/glib2.0_2.84.4-3~deb13u5.dsc
 c1742461e8c0e9673a3453a3127671169de9cb0138493e5c916f1b989530efcd https://deb.debian.org/debian/pool/main/g/glib2.0/glib2.0_2.84.4.orig-unicode-data.tar.xz
 8a9ea10943c36fc117e253f80c91e477b673525ae45762942858aef57631bb90 https://deb.debian.org/debian/pool/main/g/glib2.0/glib2.0_2.84.4.orig.tar.xz
 d8e3603c3780d2cc883d762cf81db9199d8c4c492a82a1a791c117a6d402dbeb https://deb.debian.org/debian/pool/main/g/glib2.0/glib2.0_2.84.4-3~deb13u5.debian.tar.xz
-aa1ab10010fcf169454a5c6a123094a3997392922593d86a3a5adc180a07ca40 https://deb.debian.org/debian/pool/main/g/glibc/glibc_2.41-12+deb13u3.dsc
+eba607a62d96947f8b7dbef8606d2e0c87f115393105bcf0f5bc1cee882a1e63 https://snapshot.debian.org/archive/debian/20261230T000000Z/pool/main/g/glibc/glibc_2.41-12+deb13u5.dsc
 f24aa441021121a79266f0d75242706cab8843a47901fefe74527491807f1998 https://deb.debian.org/debian/pool/main/g/glibc/glibc_2.41.orig.tar.xz
-de7d715bf7e559b78baebac4115122641842f65faf0a5080a55954877a55cebe https://deb.debian.org/debian/pool/main/g/glibc/glibc_2.41-12+deb13u3.debian.tar.xz
+9f2cc9eaafec40954c7120e593376d6c964f531d596005529409dbaffdba16a6 https://snapshot.debian.org/archive/debian/20261230T000000Z/pool/main/g/glibc/glibc_2.41-12+deb13u5.debian.tar.xz
 7db1e202cce66617e9134a662c877a3a773de5b612fd52179815877e0ecfb847 https://deb.debian.org/debian/pool/main/g/gcc-14/gcc-14_14.2.0-19.dsc
 e162a5ef3f0077ecae598c6556908d2ab80841532df3398072a96a6df6e6aa29 https://deb.debian.org/debian/pool/main/g/gcc-14/gcc-14_14.2.0.orig.tar.gz
 31cbab4bafa48aa1c540497bd8098cbcf98e673778f927651ed944709f687781 https://deb.debian.org/debian/pool/main/g/gcc-14/gcc-14_14.2.0-19.debian.tar.xz
 8e67bfd77ba5d6405dd373625553fedb2d2147aa29268c5639e459727a787e8e https://deb.debian.org/debian/pool/main/s/sysprof/sysprof_48.0-2.dsc
 1b0f0380f2f30708ba87829321a06fee1db36dfa87797bbf07f0a7acf4498d18 https://deb.debian.org/debian/pool/main/s/sysprof/sysprof_48.0.orig.tar.xz
 212e0fb593e6d23ae74ebeca99d73bb9cc5c4bc23607dd384b7e5552a9cd6da6 https://deb.debian.org/debian/pool/main/s/sysprof/sysprof_48.0-2.debian.tar.xz
-ede2791e29c1d3b422f9208bdd7edf040c20445ea1e7453a72037576e64fa197 https://deb.debian.org/debian/pool/main/z/zlib/zlib_1.3.dfsg+really1.3.1-1.dsc
+7954224611bd043d62c094abf81cefcf9d97276479fc495767fcbc92cc6552f2 https://snapshot.debian.org/archive/debian/20261230T000000Z/pool/main/z/zlib/zlib_1.3.dfsg+really1.3.1-1+deb13u1.dsc
 60dd315c07f616887caa029408308a018ace66e3d142726a97db164b3b8f69fb https://deb.debian.org/debian/pool/main/z/zlib/zlib_1.3.dfsg+really1.3.1.orig.tar.gz
-9ed525955ce9fb0c1b39be8ff98f73450dbfc6305a9a27e6149c8972d38a0a9e https://deb.debian.org/debian/pool/main/z/zlib/zlib_1.3.dfsg+really1.3.1-1.debian.tar.xz
+4e99de80447700cf16ecf8ed3e77fabb39f085a5fffc66713466ccf07397cc04 https://snapshot.debian.org/archive/debian/20261230T000000Z/pool/main/z/zlib/zlib_1.3.dfsg+really1.3.1-1+deb13u1.debian.tar.xz
 427e3eaec042f61c93258b5a42c86f3ddbad45a2ba95132dd4a3e3c07414bc8c https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk-sources_21.0.13.1_2.tar.gz

@@ -58,5 +58,5 @@ run_program() {
         --ro-bind "$bionic/lib64/bionic" /apex/com.android.runtime/lib64/bionic \
         --symlink /apex/com.android.runtime/bin/linker64 /system/bin/linker64 \
         --ro-bind "$2" /fixture --dir /data --proc /proc --dev /dev --tmpfs /tmp --chdir /fixture \
-        /qemu-aarch64 -L / -s 1048576 "/fixture/$3"
+        /qemu-aarch64 -L / -s 1048576 -cpu cortex-a76 "/fixture/$3"
 }

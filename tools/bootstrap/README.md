@@ -13,7 +13,7 @@ It changes nothing outside `target`. Use the Google downloads only under their
 ## What it needs
 
 - Bash, coreutils, findutils, curl, tar, xz, unzip, gzip, dpkg-deb, debugfs (e2fsprogs)
-  and util-linux.
+  util-linux, bubblewrap and clang.
 - Permission to make user and network namespaces with `unshare`. Some steps run
   without a network.
 - OpenJDK 21 with javac and jar, in `/usr/lib/jvm/java-21-openjdk-amd64` or the folder
@@ -30,7 +30,8 @@ before extraction. Only listed inputs enter the staging directory.
   provides the xz checksums for rustc (including rust-lld), Cargo and the
   x86_64-unknown-linux-gnu and aarch64-linux-android standard libraries.
   The component installers use a private prefix with ldconfig disabled.
-- Debian's official pool supplies QEMU, which is only extracted.
+- [QEMU](../qemu/) is built from Debian's source code, with Debian's compiler and
+  libraries. The first time downloads about 130 MiB for that.
 - The [Bionic preparer](../bionic/) extracts and verifies the Android 14
   runtime and retains its notice. Gitiles checksums in the lock cover decoded
   APEX and NDK r26 API 34 startup objects.

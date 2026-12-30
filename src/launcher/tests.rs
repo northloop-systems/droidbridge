@@ -19,3 +19,19 @@ fn a_patch_is_known_by_its_content() {
     assert!(parse(&[&library, &library]).err().unwrap().to_string().contains("only one patch"));
     assert!(parse(&[&other]).err().unwrap().to_string().contains("is not a patch"));
 }
+
+#[test]
+fn an_app_gets_the_fast_cores() {
+    let computer = |fast: Option<&str>, allowed: &str| {
+        let root = tempfile::tempdir().unwrap();
+        let save = |name: &str, text: &str| { let path = root.path().join(name); fs::create_dir_all(path.parent().unwrap()).unwrap(); fs::write(path, text).unwrap(); };
+        if let Some(fast) = fast { save("sys/devices/cpu_core/cpus", &format!("{fast}\n")); }
+        save("sys/devices/system/cpu/online", "0-31\n");
+        save("proc/self/status", &format!("Name:\tx\nCpus_allowed:\tffff\nCpus_allowed_list:\t{allowed}\n"));
+        run::fast_cores(root.path())
+    };
+    assert_eq!(computer(Some("0-15"), "0-31").as_deref(), Some("0-15"));
+    assert_eq!(computer(Some("0,2,4-5"), "0-31").as_deref(), Some("0,2,4-5"));
+    // Only one kind of core, too few fast ones, the user's own choice, and nonsense.
+    for (fast, allowed) in [(None, "0-31"), (Some("0-2"), "0-31"), (Some("0-15"), "0-7"), (Some("x"), "0-31"), (Some("9-2"), "0-31"), (Some(""), "0-31")] { assert_eq!(computer(fast, allowed), None); }
+}

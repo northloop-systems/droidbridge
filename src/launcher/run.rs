@@ -56,10 +56,32 @@ pub fn jvm(jre: &Path, input: &Path, out: &Path, kind: Java, more: &[(&str, &Pat
     command
 }
 
+/// The fast cores, on a computer that also has slow ones. A game's main thread needs one, but
+/// Linux often moves it to a slow one. None if there are few, or if the user has chosen cores.
+pub fn fast_cores(root: &Path) -> Option<String> {
+    let read = |file: &str| Some(fs::read_to_string(root.join(file)).ok()?.trim().to_owned());
+    let count = |list: &str| list.split(',').map(|part| {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        Some((last.parse::<usize>().ok()?.checked_sub(first.parse().ok()?)?) + 1)
+    }).sum::<Option<usize>>();
+    let fast = read("sys/devices/cpu_core/cpus")?;
+    let allowed = read("proc/self/status")?.lines().find_map(|line| Some(line.strip_prefix("Cpus_allowed_list:")?.trim().to_owned()))?;
+    (count(&fast)? >= 4 && allowed == read("sys/devices/system/cpu/online")?).then_some(fast)
+}
+/// How many MiB of translated ARM64 code QEMU may keep. Once that is full, it throws all of
+/// it away. Unity games need its usual 128 before they have even started.
+const TRANSLATED: &str = "512";
+/// The processor that apps see: one of a phone. QEMU's usual one can do everything, and spends
+/// much time on protections, such as checking where jumps end, that few apps use.
+const CPU: &str = "cortex-a76";
 /// The app's ARM64 side. It only gets the internet when `hosts` is given.
 fn guest(runtime: &Path, app: &Path, live: &Path, save: &Path, hosts: Option<&Path>, program: &str) -> Command {
     const APEX: &str = "/apex/com.android.runtime";
     let mut command = Command::new("prlimit");
+    if let Some(cores) = fast_cores(Path::new("/")) {
+        command = Command::new("taskset");
+        command.args(["--cpu-list", &cores, "prlimit"]);
+    }
     // Android's allocator and Unity reserve far more address space than they use.
     sandbox(command.args(["--as=68719476736", "--data=4294967296", "--nofile=128", "--core=0", "bwrap"]));
     let mut bind = |kind: &str, from: &Path, to: &str| { command.arg(kind).arg(from).arg(to); };
@@ -80,7 +102,7 @@ fn guest(runtime: &Path, app: &Path, live: &Path, save: &Path, hosts: Option<&Pa
     if hosts.is_none() { command.arg("--unshare-net"); }
     command.args(["--setenv", "ANDROID_ROOT", "/system", "--setenv", "ANDROID_DATA", "/data", "--setenv", "LD_LIBRARY_PATH"]).arg(format!("{APEX}/lib64/bionic:/fixture"))
         .args(["--symlink", &format!("{APEX}/bin/linker64"), "/system/bin/linker64", "--dir", "/data", "--dir", "/tmp", "--dev", "/dev", "--chdir", "/fixture",
-            "/qemu-aarch64", "-L", "/", "-s", "1048576"]);
+            "/qemu-aarch64", "-L", "/", "-s", "1048576", "-tb-size", TRANSLATED, "-cpu", CPU]);
     command.arg(Path::new("/fixture").join(program));
     command
 }

@@ -16,7 +16,7 @@ git fetch -q origin
 [[ -n $(git branch -r --contains "$commit") ]] || { echo "Push this commit first" >&2; exit 1; }
 # QEMU's and Java's licenses ask for their source code next to the programs. It
 # only changes with them, so it has a release of its own.
-sources=sources-$(sha256sum sources.lock | cut -c1-8)
+sources=sources-$(cat sources.lock ../qemu/* | sha256sum | cut -c1-8)
 out=$(mktemp -d); trap 'rm -rf -- "${out:?}"' EXIT
 if ! gh release view "$sources" -R $repo > /dev/null 2>&1; then
     mkdir "$out/$sources"
@@ -25,7 +25,7 @@ if ! gh release view "$sources" -R $repo > /dev/null 2>&1; then
         curl -fL --proto =https -o "$out/$sources/${url##*/}" "$url"
         echo "$sum  $out/$sources/${url##*/}" | sha256sum -c --quiet
     done < sources.lock
-    cp sources.lock "$out/$sources/"
+    cp -r sources.lock ../qemu "$out/$sources/"
     tar -cf "$out/droidbridge-$sources.tar" -C "$out" "$sources"
     # Never the latest release: programs look there for DroidBridge itself.
     gh release create "$sources" -R $repo --target "$commit" --latest=false --title "Source code of QEMU and Java" \

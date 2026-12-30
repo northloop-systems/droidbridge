@@ -1,0 +1,208 @@
+Makes QEMU's user-mode emulation of ARM64 faster for games. By the DroidBridge
+contributors, under the licenses of the files that it changes.
+
+- Translated code looks up the target of an indirect jump by itself. It called
+  helper_lookup_tb_ptr for each, which took a third of a game's main thread.
+  gdb's breakpoints do not work reliably with this.
+- The table for that is 16 times larger and uses all its places: ARM64 code is
+  at multiples of 4, which the hash ignored.
+- Multiplying by zero does not take the slow way.
+- Small helpers do not clear registers before they return.
+
+--- a/accel/tcg/tb-hash.h
++++ b/accel/tcg/tb-hash.h
+@@ -56,7 +56,7 @@
+ /* In user-mode we can get better hashing because we do not have a TLB */
+ static inline unsigned int tb_jmp_cache_hash_func(vaddr pc)
+ {
+-    return (pc ^ (pc >> TB_JMP_CACHE_BITS)) & (TB_JMP_CACHE_SIZE - 1);
++    return ((pc >> 2) ^ (pc >> (2 + TB_JMP_CACHE_BITS))) & (TB_JMP_CACHE_SIZE - 1);
+ }
+ 
+ #endif /* CONFIG_SOFTMMU */
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -12,7 +12,7 @@
+ #include "qemu/rcu.h"
+ #include "exec/cpu-common.h"
+ 
+-#define TB_JMP_CACHE_BITS 12
++#define TB_JMP_CACHE_BITS 16
+ #define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
+ 
+ /*
+--- a/fpu/softfloat.c
++++ b/fpu/softfloat.c
+@@ -1968,6 +1968,12 @@
+     return a - b;
+ }
+ 
++/* A zero times a number is an exact zero, so there is no underflow to look for. */
++static bool f32_mul_post(union_float32 a, union_float32 b)
++{
++    return !(float32_is_zero(a.s) || float32_is_zero(b.s));
++}
++
+ static bool f32_addsubmul_post(union_float32 a, union_float32 b)
+ {
+     if (QEMU_HARDFLOAT_2F32_USE_FP) {
+@@ -1976,6 +1982,12 @@
+     return !(float32_is_zero(a.s) && float32_is_zero(b.s));
+ }
+ 
++/* A zero times a number is an exact zero, so there is no underflow to look for. */
++static bool f64_mul_post(union_float64 a, union_float64 b)
++{
++    return !(float64_is_zero(a.s) || float64_is_zero(b.s));
++}
++
+ static bool f64_addsubmul_post(union_float64 a, union_float64 b)
+ {
+     if (QEMU_HARDFLOAT_2F64_USE_FP) {
+@@ -2166,14 +2178,14 @@
+ float32_mul(float32 a, float32 b, float_status *s)
+ {
+     return float32_gen2(a, b, s, hard_f32_mul, soft_f32_mul,
+-                        f32_is_zon2, f32_addsubmul_post);
++                        f32_is_zon2, f32_mul_post);
+ }
+ 
+ float64 QEMU_FLATTEN
+ float64_mul(float64 a, float64 b, float_status *s)
+ {
+     return float64_gen2(a, b, s, hard_f64_mul, soft_f64_mul,
+-                        f64_is_zon2, f64_addsubmul_post);
++                        f64_is_zon2, f64_mul_post);
+ }
+ 
+ float64 float64r32_mul(float64 a, float64 b, float_status *status)
+--- a/include/tcg/tcg-op-common.h
++++ b/include/tcg/tcg-op-common.h
+@@ -73,6 +73,7 @@
+  * this op is equivalent to calling tcg_gen_exit_tb() with 0 as the argument.
+  */
+ void tcg_gen_lookup_and_goto_ptr(void);
++void tcg_gen_goto_ptr(TCGv_ptr code);
+ 
+ void tcg_gen_plugin_cb(unsigned from);
+ void tcg_gen_plugin_mem_cb(TCGv_i64 addr, unsigned meminfo);
+--- a/meson.build
++++ b/meson.build
+@@ -713,12 +713,6 @@
+ #
+ # NB2: This clashes with the "retguard" extension of OpenBSD's Clang
+ # https://gitlab.com/qemu-project/qemu/-/issues/2278
+-if host_os != 'openbsd' and \
+-   cc.compiles('extern struct { void (*cb)(void); } s; void f(void) { s.cb(); }',
+-               name: '-fzero-call-used-regs=used-gpr',
+-               args: ['-O2', '-fzero-call-used-regs=used-gpr'])
+-    hardening_flags += '-fzero-call-used-regs=used-gpr'
+-endif
+ 
+ qemu_common_flags += cc.get_supported_arguments(hardening_flags)
+ 
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -25,6 +25,8 @@
+ #include "arm_ldst.h"
+ #include "semihosting/semihost.h"
+ #include "cpregs.h"
++#include "../../../accel/tcg/tb-jmp-cache.h"
++#include "../../../accel/tcg/tb-hash.h"
+ 
+ static TCGv_i64 cpu_X[32];
+ static TCGv_i64 cpu_pc;
+@@ -478,6 +480,60 @@
+     return translator_use_goto_tb(&s->base, dest);
+ }
+ 
++/*
++ * What helper_lookup_tb_ptr does when the jump cache knows the place, without
++ * calling it. Anything unusual is left to the helper.
++ */
++static void gen_lookup_and_goto_ptr(DisasContext *s)
++{
++#if defined(CONFIG_USER_ONLY) && !HOST_BIG_ENDIAN
++    const uint32_t special = CF_COUNT_MASK | CF_NO_GOTO_TB | CF_NO_GOTO_PTR |
++                             CF_SINGLE_STEP | CF_INVALID | CF_PCREL | CF_BP_PAGE;
++    uint32_t cflags = tb_cflags(s->base.tb);
++
++    /* With BTI, the flags also depend on the kind of jump. */
++    if (!(cflags & special) && !s->ss_active && !dc_isar_feature(aa64_bti, s)) {
++        const intptr_t cpu = -(intptr_t)sizeof(CPUState);
++        const intptr_t entries = offsetof(CPUJumpCache, array);
++        TCGLabel *slow = gen_new_label();
++        TCGv_i64 t = tcg_temp_new_i64(), u = tcg_temp_new_i64();
++        TCGv_ptr entry = tcg_temp_new_ptr(), tb = tcg_temp_new_ptr();
++
++        /* The place that tb_jmp_cache_hash_func gives. */
++        tcg_gen_shri_i64(t, cpu_pc, 2);
++        tcg_gen_shri_i64(u, cpu_pc, 2 + TB_JMP_CACHE_BITS);
++        tcg_gen_xor_i64(t, t, u);
++        tcg_gen_andi_i64(t, t, TB_JMP_CACHE_SIZE - 1);
++        QEMU_BUILD_BUG_ON(sizeof(((CPUJumpCache *)0)->array[0]) != 16);
++        tcg_gen_shli_i64(t, t, 4);
++        tcg_gen_ld_ptr(entry, tcg_env, cpu + offsetof(CPUState, tb_jmp_cache));
++        tcg_gen_trunc_i64_ptr(tb, t);
++        tcg_gen_add_ptr(entry, entry, tb);
++
++        tcg_gen_ld_ptr(tb, entry, entries + offsetof(typeof(((CPUJumpCache *)0)->array[0]), tb));
++        tcg_gen_brcondi_ptr(TCG_COND_EQ, tb, 0, slow);
++        tcg_gen_ld_i64(t, entry, entries + offsetof(typeof(((CPUJumpCache *)0)->array[0]), pc));
++        tcg_gen_brcond_i64(TCG_COND_NE, t, cpu_pc, slow);
++
++        /* Compare the two kinds of flags at once. */
++        QEMU_BUILD_BUG_ON(offsetof(TranslationBlock, cflags) !=
++                          offsetof(TranslationBlock, flags) + 4);
++        tcg_gen_ld_i64(t, tb, offsetof(TranslationBlock, flags));
++        tcg_gen_ld32u_i64(u, tcg_env, offsetof(CPUARMState, hflags.flags));
++        tcg_gen_xor_i64(t, t, u);
++        tcg_gen_brcondi_i64(TCG_COND_NE, t, (uint64_t)cflags << 32, slow);
++        tcg_gen_ld_i64(t, tb, offsetof(TranslationBlock, cs_base));
++        tcg_gen_ld_i64(u, tcg_env, offsetof(CPUARMState, hflags.flags2));
++        tcg_gen_brcond_i64(TCG_COND_NE, t, u, slow);
++
++        tcg_gen_ld_ptr(tb, tb, offsetof(TranslationBlock, tc.ptr));
++        tcg_gen_goto_ptr(tb);
++        gen_set_label(slow);
++    }
++#endif
++    tcg_gen_lookup_and_goto_ptr();
++}
++
+ static void gen_goto_tb(DisasContext *s, int n, int64_t diff)
+ {
+     if (use_goto_tb(s, s->pc_curr + diff)) {
+@@ -503,7 +559,7 @@
+         if (s->ss_active) {
+             gen_step_complete_exception(s);
+         } else {
+-            tcg_gen_lookup_and_goto_ptr();
++            gen_lookup_and_goto_ptr(s);
+             s->base.is_jmp = DISAS_NORETURN;
+         }
+     }
+@@ -10369,7 +10425,7 @@
+             gen_a64_update_pc(dc, 4);
+             /* fall through */
+         case DISAS_JUMP:
+-            tcg_gen_lookup_and_goto_ptr();
++            gen_lookup_and_goto_ptr(dc);
+             break;
+         case DISAS_NORETURN:
+         case DISAS_SWI:
+--- a/tcg/tcg-op.c
++++ b/tcg/tcg-op.c
+@@ -3367,6 +3367,12 @@
+     tcg_gen_op1i(INDEX_op_goto_tb, 0, idx);
+ }
+ 
++/* Go to the code of a translation block. */
++void tcg_gen_goto_ptr(TCGv_ptr code)
++{
++    tcg_gen_op1i(INDEX_op_goto_ptr, TCG_TYPE_PTR, tcgv_ptr_arg(code));
++}
++
+ void tcg_gen_lookup_and_goto_ptr(void)
+ {
+     TCGv_ptr ptr;

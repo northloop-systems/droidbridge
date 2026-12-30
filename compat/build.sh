@@ -9,7 +9,7 @@ repo=$(cd -- "$here/.." && pwd)
 source "$repo/tools/bionic/support.sh"
 use_rust "$1" "$2"
 qemu=$(realpath -- "$3")
-check_sha256 "$qemu" 73cc2584f119f9e74c85c0a8549dbb6fd104ae3897a06a7500797f9e5b4d0943
+check_sha256 "$qemu" ef295f5f65ac8e1f90e85ffa6e827c3be544c5c5d2977479b42c894c4d737b68
 use_bionic "$4"
 mkdir -- "$5"
 out=$(realpath -- "$5")

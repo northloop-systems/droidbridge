@@ -54,7 +54,7 @@ fn runtime() -> Result<PathBuf> {
 fn requirements() -> Result<()> {
     let path = env::var_os("PATH").unwrap_or_default();
     let has = |name: &str| env::split_paths(&path).any(|d| fs::metadata(d.join(name)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0));
-    for (name, package) in [("bwrap", "bubblewrap"), ("prlimit", "util-linux"), ("setpriv", "util-linux"), ("timeout", "coreutils")] { if !has(name) { return Err(format!("Please install {package}.").into()); } }
+    for (name, package) in [("bwrap", "bubblewrap"), ("prlimit", "util-linux"), ("setpriv", "util-linux"), ("taskset", "util-linux"), ("timeout", "coreutils")] { if !has(name) { return Err(format!("Please install {package}.").into()); } }
     let test = Command::new("bwrap").args(["--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "true"]).output()?;
     if !test.status.success() { return Err(format!("This system does not allow sandboxes: {}", String::from_utf8_lossy(&test.stderr).trim()).into()); }
     Ok(())

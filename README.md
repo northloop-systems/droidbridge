@@ -24,7 +24,7 @@ This takes an `.apk`, `.apkm`, `.apks` or `.xapk` file, checks its signatures,
 prepares it once and starts it. An app has no network unless you name its servers
 with `--host`. `bin/droidbridge --help` lists everything, including the separate
 steps `unpack`, `prepare` and `run` for programs that use DroidBridge. It needs
-`bwrap` (bubblewrap), `prlimit` and `setpriv` (util-linux).
+`bwrap` (bubblewrap), `prlimit`, `setpriv` and `taskset` (util-linux).
 
 `droidbridge inspect|plan FILE` only look at a file and report which
 kinds of code it contains.

@@ -373,7 +373,7 @@ impl Place {
     fn path_without(&self, missing: &str) -> PathBuf {
         let folder = self.at(&format!("without-{missing}"));
         fs::create_dir(&folder).unwrap();
-        for name in ["bwrap", "prlimit", "setpriv", "timeout", "sh", "true"] {
+        for name in ["bwrap", "prlimit", "setpriv", "taskset", "timeout", "sh", "true"] {
             if name == missing { continue; }
             let real = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|p| p.join(name)).find(|p| p.exists()).unwrap();
             symlink(real, folder.join(name)).unwrap();

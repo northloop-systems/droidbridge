@@ -12,7 +12,7 @@ export JAVA_HOME=${DDB_JDK:-/usr/lib/jvm/java-21-openjdk-amd64}
 [[ $JAVA_HOME == /* ]] || die "DDB_JDK must be an absolute JDK directory"
 export PATH="$JAVA_HOME/bin:$PATH:/usr/sbin"
 unset JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS _JAVA_OPTIONS RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
-for tool in curl flock tar xz dpkg-deb unzip gzip debugfs unshare sha256sum stat; do
+for tool in curl flock tar xz dpkg-deb unzip gzip debugfs unshare bwrap prlimit clang sha256sum stat; do
     command -v "$tool" >/dev/null || die "Missing host tool: $tool"
 done
 for tool in javac jar; do
@@ -27,7 +27,7 @@ prepare_bootstrap_cache "$root"
 while read -r hash url; do
     file=$(cache_download_path "$url")
     private_cache_file_if_present "$file"
-done < tools/bootstrap/sha256.lock
+done < <(cat tools/bootstrap/sha256.lock tools/qemu/inputs.lock)
 stage=$(mktemp -d "$cache/build.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 source tools/bionic/support.sh
@@ -52,13 +52,19 @@ fetch() {
         check_sha256 "$file" "$hash"
     fi
 }
-mkdir "$stage/inputs"
-while read -r hash url; do
-    fetch "$hash" "$url"
-    file=$(cache_download_path "$url")
-    private_cache_file_if_present "$file"
-    ln -- "$file" "$stage/inputs/${file##*/}"
-done < tools/bootstrap/sha256.lock
+mkdir "$stage/inputs" "$stage/qemu"
+# fetch_all LIST FOLDER
+fetch_all() {
+    local hash url file
+    while read -r hash url; do
+        fetch "$hash" "$url"
+        file=$(cache_download_path "$url")
+        private_cache_file_if_present "$file"
+        ln -- "$file" "$2/${file##*/}"
+    done < "$1"
+}
+fetch_all tools/bootstrap/sha256.lock "$stage/inputs"
+fetch_all tools/qemu/inputs.lock "$stage/qemu"
 
 inputs=$stage/inputs
 prefix=$stage/install
@@ -68,11 +74,12 @@ for archive in "$inputs"/*.tar.xz; do
     dir=${archive##*/}
     bash "$stage/${dir%.tar.xz}/install.sh" --prefix="$prefix/rust" --disable-ldconfig
 done
-for package in "$inputs"/*.deb; do
-    dpkg-deb -x "$package" "$prefix"
-done
 bash tools/bionic/prepare.sh "$inputs/com.android.runtime-arm64.apex" \
     "$inputs/crtbegin_dynamic.o" "$inputs/crtend_android.o" "$(command -v debugfs)" "$prefix/bionic"
+mkdir -p "$prefix/usr/bin"
+bash tools/qemu/build.sh "$stage/qemu" "$prefix/usr/bin/qemu-aarch64"
+bash tools/qemu/check.sh "$prefix/rust/bin/rustc" "$prefix/rust/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld" \
+    "$prefix/usr/bin/qemu-aarch64" "$prefix/bionic"
 
 mkdir "$stage/source" "$stage/classes"
 tar -xzf "$inputs/6041373e6403cf4f742fd3198b8328c1bcc53b9b" --strip-components=1 -C "$stage/source"
