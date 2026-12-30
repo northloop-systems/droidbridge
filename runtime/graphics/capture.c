@@ -119,16 +119,21 @@ static void blob(const void *p,long n){
     }
     if(usage_suffix)dprintf(2," %u\n",usage_suffix);else write(2,"\n",1);
 }
-static long pixels(int w,int h,unsigned fmt,unsigned type){
-    if(w<=0||h<=0||w>4096||h>4096)return -1;
-    long n=(long)w*h;
-    if(type==0x8363||type==0x8033||type==0x8034)return n*2;
-    int channels=fmt==0x1908?4:fmt==0x1907?3:fmt==0x8227?2:fmt==0x1903||fmt==0x1906?1:0;
-    if(type==0x140b)return n*channels*2;
-    if(type==0x1406)return n*channels*4;
-    if(!channels||type!=0x1401)return -1;
-    return n*channels;
+/// How many bytes a pixel takes, or 0 if the viewer cannot take such pixels.
+static int pixel(U fmt,U type){
+    if(type==0x8363||type==0x8033||type==0x8034)return 2;
+    int channels=fmt==0x1908?4:fmt==0x1907?3:fmt==0x8227||fmt==0x190a?2:fmt==0x1903||fmt==0x1906||fmt==0x1909?1:0;
+    return type==0x1401?channels:type==0x140b?channels*2:type==0x1406?channels*4:0;
 }
+/// Every row but the last one ends at a multiple of this many bytes.
+static int unpack_alignment=4;
+static long volume(int w,int h,int layers,U fmt,U type){
+    int each=pixel(fmt,type);
+    if(w<=0||h<=0||layers<=0||w>4096||h>4096||layers>2048||!each)return -1;
+    long row=(long)w*each,stride=(row+unpack_alignment-1)/unpack_alignment*unpack_alignment;
+    return stride*((long)h*layers-1)+row;
+}
+static long pixels(int w,int h,U fmt,U type){return volume(w,h,1,fmt,type);}
 #define TRACE(s) do { if(!streaming()) write(2,"GLES probe: " s "\n",sizeof("GLES probe: " s)); } while(0)
 const char *glGetString(unsigned name){
     TRACE("string");
@@ -170,7 +175,7 @@ void glStencilFunc(U a,int b,U c){LOG("StencilFunc %u %d %u",a,b,c);}
 void glStencilFuncSeparate(U a,U b,int c,U d){LOG("StencilFuncSeparate %u %u %d %u",a,b,c,d);}
 void glStencilOp(U a,U b,U c){LOG("StencilOp %u %u %u",a,b,c);}
 void glStencilOpSeparate(U a,U b,U c,U d){LOG("StencilOpSeparate %u %u %u %u",a,b,c,d);}
-void glPixelStorei(U a,int b){LOG("PixelStorei %d %d",a,b);}
+void glPixelStorei(U a,int b){if(a==0x0cf5&&(b==1||b==2||b==4||b==8))unpack_alignment=b;LOG("PixelStorei %d %d",a,b);}
 
 #define UNITS 96
 /* What is bound and set now. An app reads it to put it back later, and calls it by its own names, which only this side knows. */
@@ -606,9 +611,27 @@ void glCompressedTexSubImage2D(U target,int level,int x,int y,int w,int h,U form
     blob(data,size);
 }
 void glTexStorage2D(U a,int b,U c,int d,int e){LOG("TexStorage2D %d %d %d %d %d",a,b,c,d,e);}
-IGNORE(TexStorage3D,U a,int b,U c,int d,int e,int f)
-IGNORE(TexImage3D,U a,int b,int c,int d,int e,int f,int g,U h,U i,const void *p)
-IGNORE(TexSubImage3D,U a,int b,int c,int d,int e,int f,int g,int h,U i,U j,const void *p)
+void glTexStorage3D(U a,int b,U c,int d,int e,int f){LOG("TexStorage3D %u %d %u %d %d %d",a,b,c,d,e,f);}
+void glTexImage3D(U a,int b,int c,int d,int e,int f,int g,U h,U i,const void *p){
+    if(full())return;
+    say("DGL glTexImage3D %u %d %d %d %d %d %d %u %u ",a,b,c,d,e,f,g,h,i);
+    blob(p,volume(d,e,f,h,i));
+}
+void glTexSubImage3D(U a,int b,int c,int d,int e,int f,int g,int h,U i,U j,const void *p){
+    if(full())return;
+    say("DGL glTexSubImage3D %u %d %d %d %d %d %d %d %u %u ",a,b,c,d,e,f,g,h,i,j);
+    blob(p,volume(f,g,h,i,j));
+}
+void glCompressedTexImage3D(U target,int level,U format,int w,int h,int layers,int border,int size,const void *data){
+    if(full())return;
+    say("DGL glCompressedTexImage3D %u %d %u %d %d %d %d %d ",target,level,format,w,h,layers,border,size);
+    blob(data,size);
+}
+void glCompressedTexSubImage3D(U target,int level,int x,int y,int z,int w,int h,int layers,U format,int size,const void *data){
+    if(full())return;
+    say("DGL glCompressedTexSubImage3D %u %d %d %d %d %d %d %d %u %d ",target,level,x,y,z,w,h,layers,format,size);
+    blob(data,size);
+}
 void glGenerateMipmap(U a){LOG("GenerateMipmap %u",a);}
 void glCompressedTexImage2D(U target,int level,U format,int w,int h,int border,int size,const void *data){
     if(full())return;
@@ -618,11 +641,9 @@ void glCompressedTexImage2D(U target,int level,U format,int w,int h,int border,i
 void glCopyTexImage2D(U a,int b,U c,int d,int e,int f,int g,int h){LOG("CopyTexImage2D %u %d %u %d %d %d %d %d",a,b,c,d,e,f,g,h);}
 void glCopyTexSubImage2D(U a,int b,int c,int d,int e,int f,int g,int h){LOG("CopyTexSubImage2D %u %d %d %d %d %d %d %d",a,b,c,d,e,f,g,h);}
 void glCopyBufferSubData(U a,U b,long c,long d,long e){LOG("CopyBufferSubData %u %u %ld %ld %ld",a,b,c,d,e);}
+void glFramebufferTextureLayer(U a,U b,U c,int d,int e){changed(a);LOG("FramebufferTextureLayer %u %u %u %d %d",a,b,c,d,e);}
 void glBlitFramebuffer(int a,int b,int c,int d,int e,int f,int g,int h,U i,U j){LOG("BlitFramebuffer %d %d %d %d %d %d %d %d %u %u",a,b,c,d,e,f,g,h,i,j);}
 // Not reproduced by the replayer, but logged so a wrong image can be explained.
-void glCompressedTexImage3D(U a,int b,U c,int d,int e,int f,int g,int h,const void *p){LOG("CompressedTexImage3D %u",a);}
-void glCompressedTexSubImage3D(U a,int b,int c,int d,int e,int f,int g,int h,U i,int j,const void *p){LOG("CompressedTexSubImage3D %u",a);}
-void glFramebufferTextureLayer(U a,U b,U c,int d,int e){LOG("FramebufferTextureLayer %u",a);}
 void glClearBufferfi(U a,int b,float c,int d){LOG("ClearBufferfi %u",a);}
 void glClearBufferfv(U a,int b,const float *c){LOG("ClearBufferfv %u",a);}
 void glClearBufferuiv(U a,int b,const U *c){LOG("ClearBufferuiv %u",a);}

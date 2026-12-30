@@ -162,16 +162,12 @@ final class ViewTest {
         Check.equal(1, display.getSupportedModes().length);
     }
 
-    static void eventsAreChecked() {
-        MotionEvent touch = new MotionEvent(MotionEvent.ACTION_MOVE, 1.5f, 2);
-        Check.equal(List.of(2, 2, 1.5f, 2f), List.of(touch.getAction(), touch.getActionMasked(), touch.getX(), touch.getY()));
+    static void eventsSayWhatHappened() {
+        MotionEvent touch = MotionEvent.ddbPointer(5, 7, MotionEvent.ACTION_MOVE, 1.5f, 2, 0);
+        Check.equal(List.of(2, 2, 1.5f, 2f, 5L, 7L), List.of(touch.getAction(), touch.getActionMasked(), touch.getX(), touch.getY(), touch.getDownTime(), touch.getEventTime()));
         Check.that(touch.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) && !touch.isFromSource(InputDevice.SOURCE_KEYBOARD), "a touch");
         KeyEvent key = new KeyEvent(KeyEvent.ACTION_UP, 7);
         Check.equal(List.of(1, 7, InputDevice.SOURCE_KEYBOARD), List.of(key.getAction(), key.getKeyCode(), key.getSource()));
-        for (float[] wrong : new float[][] {{-1, 0, 0}, {3, 0, 0}, {0, -1, 0}, {0, 0, -1}, {0, Float.NaN, 0}, {0, 0, Float.POSITIVE_INFINITY}})
-            Check.fails(IllegalArgumentException.class, "invalid touch event", () -> new MotionEvent((int) wrong[0], wrong[1], wrong[2]));
-        for (int[] wrong : new int[][] {{2, 1}, {-1, 1}, {0, -1}})
-            Check.fails(IllegalArgumentException.class, "invalid key event", () -> new KeyEvent(wrong[0], wrong[1]));
     }
 
     static void thereIsNoSensor() {

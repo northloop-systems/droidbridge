@@ -3,6 +3,7 @@ use std::{env, ffi::{c_char, OsString}, fs::{self, File}, io, os::{fd::{AsRawFd,
 
 extern "C" {
     fn memfd_create(name: *const c_char, flags: u32) -> i32;
+    fn dup(from: i32) -> i32;
     fn dup2(from: i32, to: i32) -> i32;
 }
 
@@ -58,8 +59,9 @@ fn built() -> &'static Path {
 /// Start a program with the shared memory.
 fn start(command: &mut Command, memory: &File) -> Child {
     let memory = memory.as_raw_fd();
-    // SAFETY: This only makes one system call between fork and exec.
-    unsafe { command.pre_exec(move || if dup2(memory, 5) == 5 { Ok(()) } else { Err(io::Error::last_os_error()) }) };
+    // It may already have that number, and would then be closed without the copy.
+    // SAFETY: This only makes two system calls between fork and exec.
+    unsafe { command.pre_exec(move || if dup2(dup(memory), 5) == 5 { Ok(()) } else { Err(io::Error::last_os_error()) }) };
     command.spawn().unwrap()
 }
 /// Run a method of app.Checks. Returns what it wrote.

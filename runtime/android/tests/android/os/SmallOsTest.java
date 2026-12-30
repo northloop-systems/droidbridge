@@ -29,6 +29,13 @@ final class SmallOsTest {
         Check.fails(IllegalArgumentException.class, "Invalid path: /none", () -> room.restat("/none"));
     }
 
+    static void settingsThatAreNotThereGiveTheAppsOwnAnswer() {
+        Check.equal(List.of("", "mine", "", Build.MODEL, Build.MODEL), List.of(SystemProperties.get("ro.none"), SystemProperties.get("ro.none", "mine"), SystemProperties.get("ro.none", null), SystemProperties.get("ro.product.model"), SystemProperties.get("ro.product.model", "mine")));
+        Check.equal(List.of(35, 7, 35L, 7L), List.of(SystemProperties.getInt("ro.build.version.sdk", 7), SystemProperties.getInt("ro.none", 7), SystemProperties.getLong("ro.build.version.sdk", 7), SystemProperties.getLong("ro.none", 7)));
+        Check.that(SystemProperties.getBoolean("ro.none", true) && !SystemProperties.getBoolean("ro.none", false), "the app's own");
+        Check.fails(RuntimeException.class, "cannot change", () -> SystemProperties.set("ro.none", "1"));
+    }
+
     static void memoryComesFromTheReport() {
         ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
         ActivityManager.ddbRead("MemTotal:       1000 kB\nMemFree: 1 kB\nMemAvailable:    40 kB\n", info);

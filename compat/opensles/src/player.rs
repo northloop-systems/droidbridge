@@ -14,6 +14,8 @@ unsafe impl Send for Callback {}
 
 pub struct Player {
     pub realized: bool, pub state: u32, pub callback: Option<Callback>,
+    /// How loud, in hundredths of a decibel.
+    pub level: i16, pub mute: bool,
     rate: u32, channels: u32, capacity: usize,
     /// The buffer that plays is not in here, but counts until it is done.
     buffers: [Option<Block<u8>>; MAX_BUFFERS], first: usize, count: usize,
@@ -24,7 +26,7 @@ pub struct Player {
 }
 impl Player {
     pub fn new(rate: u32, channels: u32, capacity: usize) -> Self {
-        Self { realized: false, state: STOPPED, callback: None, rate, channels, capacity, buffers: [const { None }; MAX_BUFFERS], first: 0, count: 0, done: 0, frames: 0, stops: 0, clears: 0 }
+        Self { realized: false, state: STOPPED, callback: None, level: 0, mute: false, rate, channels, capacity, buffers: [const { None }; MAX_BUFFERS], first: 0, count: 0, done: 0, frames: 0, stops: 0, clears: 0 }
     }
     fn frame(&self) -> usize { 2 * self.channels as usize }
     pub fn set(&mut self, state: u32) {
@@ -46,6 +48,12 @@ impl Player {
         (self.count, self.done) = (0, 0);
         self.stops = self.stops.wrapping_add(1);
         self.clears = self.clears.wrapping_add(1);
+    }
+    /// What to multiply samples with.
+    fn gain(&self) -> f32 {
+        if self.mute || self.level <= -9600 { return 0.; }
+        // A decibel, or a hundredth of one, less each time.
+        (0..self.level.unsigned_abs() / 100).fold(1., |gain: f32, _| gain * 0.891_250_9) * (0..self.level.unsigned_abs() % 100).fold(1., |gain: f32, _| gain * 0.998_849_4)
     }
     pub fn queue(&self) -> QueueState { QueueState { count: self.count as u32, index: self.done } }
     pub fn milliseconds(&self) -> u32 { u32::try_from(self.frames * 1000 / u64::from(self.rate)).unwrap_or(u32::MAX) }
@@ -103,11 +111,17 @@ fn play(number: u32, buffer: &[u8], stops: u32, rate: u32, channels: u32) {
     let mut block = [0; WHOLE];
     for part in buffer.chunks((WHOLE - HEADER) / 4 * 4) {
         for (to, word) in block.chunks_exact_mut(4).zip([rate, channels, part.len() as u32]) { to.copy_from_slice(&word.to_le_bytes()); }
-        block[HEADER..HEADER + part.len()].copy_from_slice(part);
         let mut waited = 0;
         loop {
-            let paused = match mine(&mut STATE.lock(), number) { Some(player) if player.stops == stops => player.state == PAUSED, _ => return };
+            let (paused, gain) = match mine(&mut STATE.lock(), number) { Some(player) if player.stops == stops => (player.state == PAUSED, player.gain()), _ => return };
             if paused { sleep(10_000_000); continue; }
+            block[HEADER..HEADER + part.len()].copy_from_slice(part);
+            if gain != 1. {
+                for sample in block[HEADER..HEADER + part.len()].chunks_exact_mut(2) {
+                    let quieter = (f32::from(i16::from_le_bytes([sample[0], sample[1]])) * gain) as i16;
+                    sample.copy_from_slice(&quieter.to_le_bytes());
+                }
+            }
             if pipe.write(&block[..HEADER + part.len()]).is_some() { break; }
             // Nobody plays it, so this part is lost.
             if waited == 250 { break; }

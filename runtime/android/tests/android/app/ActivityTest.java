@@ -50,7 +50,7 @@ final class ActivityTest {
             EVENTS.add("focused " + focused);
             surface = view.getHolder().getSurface();
             Check.that(surface.isValid() && !isFinishing(), "the window is there");
-            Check.that(dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 1, 2)), "the Activity gets touches");
+            Check.that(dispatchTouchEvent(MotionEvent.ddbPointer(0, 0, MotionEvent.ACTION_DOWN, 1, 2, 0)), "the Activity gets touches");
             // Ends its life at once, instead of after a long silence.
             Thread.currentThread().interrupt();
         }
@@ -93,7 +93,7 @@ final class ActivityTest {
                 "app PreDestroyed", "own PreDestroyed", "fragment destroy", "app Destroyed", "own Destroyed", "onDestroy", "app PostDestroyed", "own PostDestroyed"), EVENTS);
         Check.that(!main.surface.isValid() && !main.view.isAttachedToWindow() && main.isFinishing(), "nothing is left");
         Check.that(Thread.getDefaultUncaughtExceptionHandler() == null, "Java tells of failures itself");
-        Check.that(!main.dispatchTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 1, 2)), "no more touches");
+        Check.that(!main.dispatchTouchEvent(MotionEvent.ddbPointer(0, 0, MotionEvent.ACTION_DOWN, 1, 2, 0)), "no more touches");
         Check.fails(IllegalStateException.class, "cannot be launched", main::ddbRun);
     }
 

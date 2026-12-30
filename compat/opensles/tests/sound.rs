@@ -76,6 +76,14 @@ fn an_app_can_pause_stop_and_clear() {
 }
 
 #[test]
+fn an_app_says_how_loud_it_is() {
+    let (seen, parts) = app("loudness", Some(""));
+    assert_eq!(seen, "done\n");
+    let heard: Vec<i16> = parts.iter().map(|part| i16::from_le_bytes([part.2[0], part.2[1]])).collect();
+    assert_eq!(heard, [10000, 5011, 944, 0, 0, 0]);
+}
+
+#[test]
 fn a_player_may_end_in_its_own_callback() { assert_eq!(app("from-callback", Some("")).0, "done\n"); }
 
 #[test]

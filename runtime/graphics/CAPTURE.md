@@ -14,7 +14,7 @@ the guest viewport (default 64 by 64). Existing files are never overwritten.
 
 This diagnostic captures a single command stream for up to 9,000 draws with
 a 112 MiB binary payload budget. Guest queries still use simulated capabilities
-and shader status. Some calls are ignored, including 3D uploads.
+and shader status. Some calls are ignored.
 Use the output to diagnose what reached the captured GLES entry points.
 Successful replay alone cannot establish that the guest received correct
 driver responses or that the app reached its menu.

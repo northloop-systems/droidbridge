@@ -47,6 +47,9 @@ fn meet(args: &[String]) {
     for fd in 3..5 { assert!(fs::read_link(format!("/proc/self/fd/{fd}")).unwrap().to_str().unwrap().starts_with("pipe:")); }
     let memory = fs::File::options().read(true).write(true).open("/proc/self/fd/5").unwrap();
     fs::write("/data/user/from-java", "").unwrap();
+    // Clicks and keys come from here, and sound goes there.
+    for name in ["input", "audio"] { assert!(fs::metadata(format!("/ddb-live/{name}")).is_ok(), "{name}"); }
+    assert!(fs::write("/ddb-live/closed", "").is_err() && fs::read("/proc/misc").is_err());
     let how = fs::read_to_string("/input/how").unwrap_or_default();
     if how == "app-fails" { memory.write_all_at(b"fail\0", AT + 8192).unwrap(); }
     memory.write_all_at(b"java\0", AT).unwrap();
@@ -122,6 +125,7 @@ fn main() {
             match env::var("STAND_IN_WINDOW").unwrap_or_default().as_str() {
                 "close" => { sleep(Duration::from_millis(300)); fs::write("/mnt/live/closed", "").unwrap(); }
                 "fail" => { sleep(Duration::from_millis(300)); eprintln!("no display"); exit(1); }
+                "crash" => { sleep(Duration::from_millis(300)); exit(139); }
                 _ => sleep(Duration::from_secs(60)),
             }
         }

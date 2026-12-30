@@ -9,13 +9,22 @@ use std::{ffi::{OsStr, OsString}, fs, io::{BufRead, BufReader, IsTerminal, Read,
 
 const SANDBOX: [&str; 15] = ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--new-session", "--die-with-parent", "--clearenv",
     "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C.UTF-8", "--proc", "/proc"];
+/// Say which hardware and drivers the computer has. Android keeps them from apps too, and
+/// without these mounts an app could read them.
+const SECRETS: [&str; 3] = ["/proc/misc", "/proc/modules", "/proc/devices"];
+fn sandbox(command: &mut Command) -> &mut Command {
+    command.args(SANDBOX);
+    // Opening it fails, as a sandbox like this one has no devices.
+    for file in SECRETS.iter().filter(|file| Path::new(file).exists()) { command.args(["--ro-bind", "/dev/null", file]); }
+    command
+}
 /// The system's own libraries. Arch looks for them only under /usr.
 const LIBRARIES: [&str; 12] = ["--ro-bind", "/lib", "/lib", "--ro-bind", "/lib64", "/lib64", "--ro-bind", "/usr/lib", "/usr/lib", "--ro-bind-try", "/usr/lib64", "/usr/lib64"];
 
 /// A command in an empty sandbox with only these folders, read-only.
 pub fn offline(folders: &[(&Path, &str)]) -> Command {
     let mut command = Command::new("bwrap");
-    command.args(SANDBOX).args(LIBRARIES).args(["--unshare-net", "--dev", "/dev", "--tmpfs", "/tmp"]);
+    sandbox(&mut command).args(LIBRARIES).args(["--unshare-net", "--dev", "/dev", "--tmpfs", "/tmp"]);
     for (from, to) in folders { command.arg("--ro-bind").args([from.as_os_str(), to.as_ref()]); }
     command
 }
@@ -40,7 +49,7 @@ const CALLS: Java = Java { limits: &["--as=34359738368"], options: &["-Xmx512m",
 /// With these folders too: how, from where and to where.
 pub fn jvm(jre: &Path, input: &Path, out: &Path, kind: Java, more: &[(&str, &Path, &str)]) -> Command {
     let mut command = Command::new("prlimit");
-    command.args(kind.limits).args(["--nofile=128", "--core=0", "bwrap"]).args(SANDBOX).args(LIBRARIES).arg("--unshare-net")
+    sandbox(command.args(kind.limits).args(["--nofile=128", "--core=0", "bwrap"])).args(LIBRARIES).arg("--unshare-net")
         .arg("--ro-bind").arg(jre).arg("/jdk").arg("--ro-bind").arg(input).arg("/input").arg("--bind").arg(out).arg("/out");
     for (how, from, to) in more { command.arg(how).arg(from).arg(to); }
     command.args(["--dev", "/dev", "--size", "16777216", "--tmpfs", "/tmp", "--chdir", "/out", "/jdk/bin/java", "-Xms32m", "-XX:+UseSerialGC", "-XX:-UsePerfData", "-XX:+DisableAttachMechanism", "-Djava.awt.headless=true", "-Djava.io.tmpdir=/tmp", "-Duser.timezone=UTC"]).args(kind.options);
@@ -52,7 +61,7 @@ fn guest(runtime: &Path, app: &Path, live: &Path, save: &Path, hosts: Option<&Pa
     const APEX: &str = "/apex/com.android.runtime";
     let mut command = Command::new("prlimit");
     // Android's allocator and Unity reserve far more address space than they use.
-    command.args(["--as=68719476736", "--data=4294967296", "--nofile=128", "--core=0", "bwrap"]).args(SANDBOX);
+    sandbox(command.args(["--as=68719476736", "--data=4294967296", "--nofile=128", "--core=0", "bwrap"]));
     let mut bind = |kind: &str, from: &Path, to: &str| { command.arg(kind).arg(from).arg(to); };
     if let Some(hosts) = hosts {
         bind("--ro-bind", hosts, "/system/etc/hosts");
@@ -156,6 +165,10 @@ impl Group {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+    /// It ended by a signal, which its sandbox passes on as a number from 128 on.
+    fn crashed(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(Some(status)) if status.code().is_none_or(|code| code >= 128))
+    }
 }
 impl Drop for Group {
     fn drop(&mut self) {
@@ -253,7 +266,7 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
         let calls = std::env::var_os("DDB_CALLS").is_some();
         // What the app sees in the same place from both sides
         let guest_files = folder.join("guest");
-        let shared = [("--bind", save.as_path(), "/data/user"), ("--ro-bind", &guest_files, "/fixture"), ("--ro-bind", &answers, "/answers")];
+        let shared = [("--bind", save.as_path(), "/data/user"), ("--ro-bind", &guest_files, "/fixture"), ("--ro-bind", &answers, "/answers"), ("--ro-bind", &live, "/ddb-live")];
         let mut java = jvm(&runtime.join("jre"), &folder.join("boot"), &dir.join("out"), if calls { CALLS } else { PLAY }, if calls { &shared } else { &[] });
         java.args(["-Xverify:all", if calls { "-Dddb.dataRoot=/data/user/0" } else { "-Dddb.dataRoot=/out/data" }]).arg(format!("-Dddb.display={}x{}", options.size.0, options.size.1));
         if std::env::var_os("DDB_LOG").is_some() { java.arg("-Dddb.log=true"); }
@@ -292,7 +305,10 @@ pub fn play(runtime: &Path, folder: &Path, options: &Options) -> Result<End> {
         if status.is_none() { drop(viewer); bridge[0].wait(5); }
         // An app that ends by itself takes its window along, which may still have to
         // hand over what was copied.
-        else { viewer.wait(2); }
+        else if viewer.wait(2) && status == Some(true) && viewer.crashed() {
+            keep_logs(dir, options);
+            return Err("The app's window crashed".into());
+        }
         // It may also have failed over that, before the loop saw the window end.
         status.filter(|_| !live.join("closed").exists())
     } else { Some(false) };

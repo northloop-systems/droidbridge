@@ -12,7 +12,7 @@ impl Place {
         for folder in ["rt/bin", "rt/jre/bin", "rt/runtime", "rt/java/broker", "rt/aapt", "rt/ndk", "rt/bionic/bin", "rt/bionic/lib64/bionic", "tmp", "tools"] { fs::create_dir_all(place.at(folder)).unwrap(); }
         fs::copy(program, place.at("rt/bin/droidbridge")).unwrap();
         for name in ["rt/bin/viewer", "rt/jre/bin/java", "rt/jre/bin/keytool", "rt/runtime/supervisor", "rt/aapt/aapt2"] { fs::copy(stand_in, place.at(name)).unwrap(); }
-        for name in ["rt/java/compat.jar", "rt/java/dex2jvm.jar", "rt/java/apksig.jar", "rt/runtime/libddb_live_jni.so", "rt/runtime/bionic_jni_harness", "rt/runtime/libddb_calls.so", "rt/runtime/calls_guest", "rt/ndk/liblog.so", "rt/ndk/libEGL.so", "rt/ndk/libGLESv2.so", "rt/ndk/libandroid.so"] { fs::write(place.at(name), name).unwrap(); }
+        for name in ["rt/java/compat.jar", "rt/java/dex2jvm.jar", "rt/java/apksig.jar", "rt/runtime/libddb_live_jni.so", "rt/runtime/bionic_jni_harness", "rt/runtime/libddb_calls.so", "rt/runtime/calls_guest", "rt/ndk/liblog.so", "rt/ndk/libEGL.so", "rt/ndk/libGLESv2.so", "rt/ndk/libandroid.so", "rt/ndk/libOpenSLES.so", "rt/ndk/libaaudio.so"] { fs::write(place.at(name), name).unwrap(); }
         place
     }
     fn at(&self, name: &str) -> PathBuf { self.0.path().join(name) }
@@ -75,7 +75,7 @@ fn an_app_is_unpacked_and_prepared() {
     assert_eq!(place.text("app/boot/libddb_calls.so"), "rt/runtime/libddb_calls.so");
     assert_eq!(place.text("app/guest/app"), "org.example.app\nsplit_config.arm64_v8a.apk\n");
     assert_eq!(place.text("app/guest/libddb_admitted_module.so"), "libmain.so");
-    for name in ["libgame.so", "liblog.so", "libEGL.so", "libGLESv2.so", "libandroid.so", "bionic_jni_harness", "calls_guest", "base.apk", "split_config.arm64_v8a.apk"] { assert!(place.at("app/guest").join(name).exists(), "{name}"); }
+    for name in ["libgame.so", "liblog.so", "libEGL.so", "libGLESv2.so", "libandroid.so", "libOpenSLES.so", "libaaudio.so", "bionic_jni_harness", "calls_guest", "base.apk", "split_config.arm64_v8a.apk"] { assert!(place.at("app/guest").join(name).exists(), "{name}"); }
     let mut jar = ZipArchive::new(fs::File::open(place.at("app/boot/guest.jar")).unwrap()).unwrap();
     let mut linked = Vec::new();
     jar.by_name("org/example/Plain.class").unwrap().read_to_end(&mut linked).unwrap();
@@ -209,6 +209,11 @@ fn running_ends_as_the_app_or_the_window_does() {
     assert!(code == 3 && said.contains("a bad signature"));
     let (code, _, said, log) = run("stay", "fail", &[]);
     assert!(code == 1 && said.contains("The app's window stopped: no display") && log.contains("no display"));
+    // The app ends well when its window is gone, and may be the first to end.
+    for app in ["", "stay"] {
+        let (code, _, said, _) = run(app, "crash", &[]);
+        assert!(code == 1 && said.contains("The app's window"), "{app}: {code} {said}");
+    }
     let without = place.command(&["run", "app"]).env("STAND_IN", "crash").output().unwrap();
     assert!(String::from_utf8_lossy(&without.stderr).contains("Use --log FILE"));
     let nowhere = place.command(&["run", "app", "--log", "no/such/place"]).output().unwrap();
@@ -282,6 +287,8 @@ int main(int count, char **args) {
     if (strcmp(args[count - 1], "/fixture/calls_guest") || readlink("/proc/self/fd/4", link, 63) < 5 || strncmp(link, "pipe:", 5)) return 2;
     while (strcmp(word, "java")) { if (pread(5, word, 5, 1L << 48) != 5) return 3; usleep(1000); }
     if (access("/data/user", W_OK) || access("/fixture/base.apk", R_OK)) return 4;
+    // They say which drivers the computer has.
+    if (!access("/proc/self/stat", R_OK) && (fopen("/proc/misc", "r") || fopen("/proc/modules", "r"))) return 7;
     fputs("the app is here\n", stderr);
     if (pwrite(5, "app", 4, (1L << 48) + 4096) != 4) return 5;
     if (pread(5, word, 5, (1L << 48) + 8192) == 5 && !strcmp(word, "fail")) return 6;

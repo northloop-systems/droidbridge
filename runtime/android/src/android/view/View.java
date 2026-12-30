@@ -16,7 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 
 /** A place in the window. Only the picture of a SurfaceView is ever shown. */
-public class View {
+public class View implements KeyEvent.Callback {
     public static final int NO_ID = -1;
     public static final int VISIBLE = 0;
     public static final int INVISIBLE = 4;
@@ -39,6 +39,7 @@ public class View {
     public interface OnTouchListener { boolean onTouch(View view, MotionEvent event); }
     public interface OnKeyListener { boolean onKey(View view, int code, KeyEvent event); }
     public interface OnGenericMotionListener { boolean onGenericMotion(View view, MotionEvent event); }
+    public interface OnHoverListener { boolean onHover(View view, MotionEvent event); }
     public interface OnFocusChangeListener { void onFocusChange(View view, boolean focused); }
     public interface OnSystemUiVisibilityChangeListener { void onSystemUiVisibilityChange(int visibility); }
     public interface OnApplyWindowInsetsListener { WindowInsets onApplyWindowInsets(View view, WindowInsets insets); }
@@ -87,6 +88,7 @@ public class View {
     private OnTouchListener touch;
     private OnKeyListener key;
     private OnGenericMotionListener motion;
+    private OnHoverListener hover;
     private OnFocusChangeListener focus;
     private OnApplyWindowInsetsListener insetsListener;
 
@@ -262,19 +264,24 @@ public class View {
     }
     public boolean onTouchEvent(MotionEvent event) {
         if (!clickable) return false;
-        if (enabled && event.getActionMasked() == MotionEvent.ACTION_UP) performClick();
+        boolean inside = event.getX() >= 0 && event.getY() >= 0 && event.getX() < getWidth() && event.getY() < getHeight();
+        if (enabled && inside && event.getActionMasked() == MotionEvent.ACTION_UP) performClick();
         return true;
     }
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_HOVER_MOVE && dispatchHoverEvent(event)) return true;
         return motion != null && enabled && motion.onGenericMotion(this, event) || onGenericMotionEvent(event);
     }
+    protected boolean dispatchHoverEvent(MotionEvent event) { return hover != null && enabled && hover.onHover(this, event) || onHoverEvent(event); }
+    public boolean onHoverEvent(MotionEvent event) { return false; }
+    public void setOnHoverListener(OnHoverListener listener) { hover = listener; }
     public boolean onGenericMotionEvent(MotionEvent event) { return false; }
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (key != null && enabled && key.onKey(this, event.getKeyCode(), event)) return true;
-        return event.getAction() == KeyEvent.ACTION_DOWN ? onKeyDown(event.getKeyCode(), event) : onKeyUp(event.getKeyCode(), event);
+        return event.dispatch(this);
     }
-    public boolean onKeyDown(int code, KeyEvent event) { return false; }
-    public boolean onKeyUp(int code, KeyEvent event) { return false; }
+    @Override public boolean onKeyDown(int code, KeyEvent event) { return false; }
+    @Override public boolean onKeyUp(int code, KeyEvent event) { return false; }
 
     public void setFocusable(boolean value) { focusable = value; }
     public void setFocusableInTouchMode(boolean value) { if (value) focusable = true; }
@@ -282,8 +289,11 @@ public class View {
     public final boolean requestFocus() { return requestFocus(0); }
     public final boolean requestFocus(int direction) { return requestFocus(direction, null); }
     public boolean requestFocus(int direction, Rect from) {
-        if (focusable) setFocused(true);
-        return focusable;
+        if (!focusable) return false;
+        View before = getRootView().findFocus();
+        if (before != null && before != this) before.setFocused(false);
+        setFocused(true);
+        return true;
     }
     public void clearFocus() { setFocused(false); }
     private void setFocused(boolean value) {

@@ -284,6 +284,8 @@ pub unsafe trait Plain: Copy {}
 unsafe impl Plain for u8 {}
 // SAFETY: As above.
 unsafe impl Plain for u16 {}
+// SAFETY: As above.
+unsafe impl Plain for f32 {}
 impl<T: Plain> Block<T> {
     pub fn new(length: usize) -> Option<Self> {
         let size = length.max(1).checked_mul(size_of::<T>())?;

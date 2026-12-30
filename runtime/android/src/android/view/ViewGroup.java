@@ -14,6 +14,8 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     private final List<View> children = new ArrayList<>();
     /** Whoever took the last touch gets the rest of it. */
     private View touched;
+    /** If the view that is touched does not want to lose it. */
+    private boolean keeps;
 
     public static class LayoutParams {
         public static final int FILL_PARENT = -1;
@@ -118,24 +120,49 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
 
     // Touches go to the view on top that is there, and are the group's own if nobody wants them.
     public boolean onInterceptTouchEvent(MotionEvent event) { return false; }
-    @Override public void requestDisallowInterceptTouchEvent(boolean refuse) { }
+    @Override public void requestDisallowInterceptTouchEvent(boolean refuse) {
+        keeps = refuse;
+        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(refuse);
+    }
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
             touched = null;
+            keeps = false;
             if (!onInterceptTouchEvent(event)) for (int i = children.size() - 1; i >= 0; i--) {
                 View child = children.get(i);
-                if (child.getVisibility() != VISIBLE || !covers(child, event) || !child.dispatchTouchEvent(event)) continue;
+                if (child.getVisibility() != VISIBLE || !covers(child, event) || !give(child, event, false)) continue;
                 touched = child;
                 return true;
             }
-        } else if (touched != null) return touched.dispatchTouchEvent(event);
+        } else if (touched != null) {
+            if (keeps || !onInterceptTouchEvent(event)) return give(touched, event, false);
+            // From now on this group wants them itself.
+            MotionEvent cancel = MotionEvent.obtain(event);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            give(touched, cancel, false);
+            touched = null;
+            return true;
+        }
         return super.dispatchTouchEvent(event);
+    }
+    /** As the view inside sees it, whose own corner is the beginning. */
+    private static boolean give(View child, MotionEvent event, boolean generic) {
+        int left = child.getLeft(), top = child.getTop();
+        event.offsetLocation(-left, -top);
+        try {
+            return generic ? child.dispatchGenericMotionEvent(event) : child.dispatchTouchEvent(event);
+        } finally {
+            event.offsetLocation(left, top);
+        }
     }
     private static boolean covers(View child, MotionEvent event) {
         return event.getX() >= child.getLeft() && event.getX() < child.getRight() && event.getY() >= child.getTop() && event.getY() < child.getBottom();
     }
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        for (int i = children.size() - 1; i >= 0; i--) if (children.get(i).dispatchGenericMotionEvent(event)) return true;
+        for (int i = children.size() - 1; i >= 0; i--) {
+            View child = children.get(i);
+            if (child.getVisibility() == VISIBLE && covers(child, event) && give(child, event, true)) return true;
+        }
         return super.dispatchGenericMotionEvent(event);
     }
     @Override public boolean dispatchKeyEvent(KeyEvent event) {

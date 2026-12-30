@@ -430,8 +430,8 @@ pub fn prepare(runtime: &Path, apks: &Path, out: &Path) -> Result<()> {
     command.arg(runtime.join("bin/ddb-nested-apk-reader")).arg(out.join("selected.apkm")).args([&app.package, &app.signer, &entry]).arg(&guest).args(app.members());
     let admitted = String::from_utf8(output(&mut command)?)?;
     let mut system: Vec<&str> = admitted.lines().filter_map(|l| l.strip_prefix("DDB runtime dependency: ")).collect();
-    // Unity opens the first by name, and Java uses all of them.
-    for library in ["libGLESv2.so", "libEGL.so", "libandroid.so"] { if !system.contains(&library) { system.push(library); } }
+    // Java uses the first three, and apps look for the ways to play sound by name.
+    for library in ["libGLESv2.so", "libEGL.so", "libandroid.so", "libOpenSLES.so", "libaaudio.so"] { if !system.contains(&library) { system.push(library); } }
     for library in system {
         let from = runtime.join("ndk").join(library);
         if library.contains('/') || !from.exists() { return Err(format!("the app needs Android's {library}, which DroidBridge does not have").into()); }

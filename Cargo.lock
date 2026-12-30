@@ -102,6 +102,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ddb-aaudio"
+version = "0.1.0"
+dependencies = [
+ "ddb-system",
+ "tempfile",
+]
+
+[[package]]
 name = "ddb-android"
 version = "0.0.0"
 dependencies = [

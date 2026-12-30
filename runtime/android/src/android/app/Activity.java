@@ -29,7 +29,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 /** The app's only screen. It is created once, stays in front, and ends with the app. */
-public class Activity extends ContextThemeWrapper implements Window.Callback, ComponentCallbacks2, LayoutInflater.Factory2 {
+public class Activity extends ContextThemeWrapper implements Window.Callback, KeyEvent.Callback, ComponentCallbacks2, LayoutInflater.Factory2 {
     public static final int RESULT_CANCELED = 0;
     public static final int RESULT_OK = -1;
     private static final int SCREEN_ORIENTATION_UNSPECIFIED = -1;
@@ -245,7 +245,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Co
     public void finishAffinity() { finish(); }
     /** Out of sight is not possible for a window. */
     public boolean moveTaskToBack(boolean always) { return false; }
-    public void onBackPressed() { finish(); }
+    /** The first screen stays, as in newer Androids. The user closes the window instead. */
+    public void onBackPressed() { if (!isTaskRoot()) finish(); }
 
     // Keys and touches go to the views first.
     public boolean dispatchTouchEvent(MotionEvent event) {
@@ -257,11 +258,19 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Co
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event == null || !isRunning()) return false;
         if (window.getDecorView().dispatchKeyEvent(event)) return true;
-        return event.getAction() == KeyEvent.ACTION_DOWN ? onKeyDown(event.getKeyCode(), event) : onKeyUp(event.getKeyCode(), event);
+        return event.dispatch(this);
     }
     public boolean onGenericMotionEvent(MotionEvent event) { return false; }
-    public boolean onKeyDown(int code, KeyEvent event) { return false; }
-    public boolean onKeyUp(int code, KeyEvent event) { return false; }
+    @Override public boolean onKeyDown(int code, KeyEvent event) {
+        if (code != KeyEvent.KEYCODE_BACK) return false;
+        event.startTracking();
+        return true;
+    }
+    @Override public boolean onKeyUp(int code, KeyEvent event) {
+        if (code != KeyEvent.KEYCODE_BACK || event.isCanceled()) return false;
+        onBackPressed();
+        return true;
+    }
     private boolean isRunning() { return state == DDB_SHOWN; }
 
     private void performCreate() {

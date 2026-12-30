@@ -14,6 +14,9 @@ public final class R {
         public static final int focusableInTouchMode = 0x010100db;
         public static final int gravity = 0x010100af;
         public static final int hint = 0x01010150;
+        public static final int singleLine = 0x0101015d;
+        public static final int inputType = 0x01010220;
+        public static final int imeOptions = 0x01010264;
         public static final int id = 0x010100d0;
         public static final int keepScreenOn = 0x01010216;
         public static final int layout_above = 0x01010184;

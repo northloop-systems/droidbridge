@@ -1,6 +1,6 @@
 //! An app that plays sound as Android's examples do. What it sees goes to its output.
 #![allow(clippy::undocumented_unsafe_blocks)] // Each only calls what the library gave, as a C program does.
-use ddb_opensles::{abi::*, slCreateEngine, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, SL_IID_ENGINE, SL_IID_PLAY};
+use ddb_opensles::{abi::*, slCreateEngine, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, SL_IID_ANDROIDCONFIGURATION, SL_IID_BUFFERQUEUE, SL_IID_ENGINE, SL_IID_PLAY, SL_IID_RECORD, SL_IID_VOLUME};
 use std::{env, ffi::c_void, mem::transmute_copy, ptr::{self, from_mut, null, null_mut}, sync::{atomic::{AtomicU32, AtomicU8, Ordering}, Mutex}, thread::sleep, time::Duration};
 
 type Out<T> = *const *const T;
@@ -140,6 +140,45 @@ fn control() {
     sound.player.destroy();
     println!("gone {} {:?}", sound.set(PLAYING), sound.player.state());
 }
+/// How loud, and what kind of sound, which an app says before the player is ready.
+fn loudness() {
+    let engine = engine(&[]).unwrap();
+    engine.realize();
+    let make = engine.get(id(&SL_IID_ENGINE)).unwrap();
+    let mix = output(make, make, &[]).unwrap();
+    mix.realize();
+    let thing = player(make, make, mix.0, Wanted { source: BUFFER_QUEUE, ..USUAL }).unwrap();
+    assert_eq!(thing.get::<VolumeVtable>(id(&SL_IID_VOLUME)).err(), Some(PRECONDITIONS));
+    let settings: Configuration = thing.get(id(&SL_IID_ANDROIDCONFIGURATION)).unwrap();
+    let mut value = 3_u32;
+    unsafe {
+        let key = c"androidPlaybackStreamType".as_ptr();
+        assert_eq!(((**settings).set)(settings, key, from_mut(&mut value).cast(), 4), 0);
+        assert_eq!([((**settings).set)(settings, null(), from_mut(&mut value).cast(), 4), ((**settings).set)(null(), key, from_mut(&mut value).cast(), 4)], [INVALID; 2]);
+        assert_eq!([((**settings).get)(settings, key, null_mut(), null_mut()), ((**settings).acquire_java)(settings, 1, null_mut())], [UNSUPPORTED; 2]);
+        assert_eq!(((**settings).release_java)(settings, 1), 0);
+    }
+    assert_eq!(thing.realize(), 0);
+    assert_eq!(thing.get::<VolumeVtable>(id(&SL_IID_RECORD)).err(), Some(UNSUPPORTED));
+    let (volume, play): (Volume, Play) = (thing.get(id(&SL_IID_VOLUME)).unwrap(), thing.get(&PLAY_ID).unwrap());
+    let queue: Queue = thing.get(id(&SL_IID_BUFFERQUEUE)).unwrap();
+    let sound = Sound { engine, mix, make, player: thing, play, queue };
+    let sample = 10000_i16.to_le_bytes().repeat(2);
+    let (mut level, mut most, mut mute) = (1, 1, 1);
+    unsafe {
+        assert_eq!((((**volume).get_most)(volume, &mut most), most), (0, 0));
+        assert_eq!([((**volume).set_level)(volume, 1), ((**volume).set_level)(null(), 0), ((**volume).get_level)(volume, null_mut()), ((**volume).get_most)(volume, null_mut()), ((**volume).set_mute)(null(), 0), ((**volume).get_mute)(volume, null_mut())], [INVALID; 6]);
+        sound.set(PLAYING);
+        for (wanted, quiet) in [(0, 0), (-600, 0), (-2050, 0), (-9600, 0), (i16::MIN, 0), (0, 1)] {
+            assert_eq!((((**volume).set_level)(volume, wanted), ((**volume).set_mute)(volume, quiet)), (0, 0));
+            assert_eq!((((**volume).get_level)(volume, &mut level), level), (0, wanted));
+            assert_eq!((((**volume).get_mute)(volume, &mut mute), mute), (0, quiet));
+            sound.add(&sample);
+            sound.wait(0);
+        }
+    }
+    println!("done");
+}
 fn from_callback() {
     let mut sound = Sound::new(USUAL);
     for turn in 1..20 {
@@ -204,5 +243,5 @@ fn refusals() {
 }
 
 fn main() {
-    match env::args().nth(1).unwrap().as_str() { "long" => long(), "formats" => formats(), "control" => control(), "from-callback" => from_callback(), "refusals" => refusals(), other => panic!("{other}") }
+    match env::args().nth(1).unwrap().as_str() { "long" => long(), "formats" => formats(), "control" => control(), "from-callback" => from_callback(), "loudness" => loudness(), "refusals" => refusals(), other => panic!("{other}") }
 }

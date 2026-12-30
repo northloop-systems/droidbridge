@@ -27,7 +27,7 @@ public final class Screens {
 
     static Activity make(Intent intent) throws ReflectiveOperationException { return maker.make(intent); }
 
-    private static Activity front() { return OPEN.isEmpty() ? null : OPEN.get(OPEN.size() - 1); }
+    static Activity front() { return OPEN.isEmpty() ? null : OPEN.get(OPEN.size() - 1); }
 
     /** Shows this one, and those that it leads to, until the last one has ended. */
     public static void run(Activity first) {

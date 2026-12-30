@@ -7,6 +7,7 @@ import java.nio.file.Paths;
 /** Starts an app from the files that the launcher made of it. */
 public final class InstalledLauncher {
     private static final Path INPUT = Paths.get("/input");
+    private static final Path WINDOW = Paths.get("/ddb-live");
 
     private InstalledLauncher() { }
 
@@ -26,7 +27,10 @@ public final class InstalledLauncher {
             } else {
                 NativeLoad.configure(app, arguments[1], INPUT.resolve("native-declarations.txt"));
             }
-            ManagedProcess.run(manifest, app, PipeAssetBackend.connectInherited(), activity -> activity.ddbRun());
+            ManagedProcess.run(manifest, app, PipeAssetBackend.connectInherited(), activity -> {
+                if (calls) Input.start(WINDOW.resolve("input"));
+                activity.ddbRun();
+            });
             if (!calls) {
                 NativeLoad.requireLoaded();
                 NativeBootstrap.finishInstalled();

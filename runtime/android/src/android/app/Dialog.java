@@ -25,7 +25,7 @@ import java.util.Objects;
  * A window over the Activity. The desktop shows it, with its texts and what can be pressed as
  * buttons, but not what the app wants it to look like.
  */
-public class Dialog implements DialogInterface, Window.Callback {
+public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callback {
     private final Context context;
     private final Window window;
     private CharSequence title;
@@ -154,11 +154,11 @@ public class Dialog implements DialogInterface, Window.Callback {
     public void onBackPressed() { cancel(); }
     public boolean onTouchEvent(MotionEvent event) { return false; }
     public boolean onGenericMotionEvent(MotionEvent event) { return false; }
-    public boolean onKeyDown(int code, KeyEvent event) { return false; }
-    public boolean onKeyUp(int code, KeyEvent event) { return false; }
+    @Override public boolean onKeyDown(int code, KeyEvent event) { return false; }
+    @Override public boolean onKeyUp(int code, KeyEvent event) { return false; }
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         if (key != null && key.onKey(this, event.getKeyCode(), event) || window.getDecorView().dispatchKeyEvent(event)) return true;
-        return event.getAction() == KeyEvent.ACTION_DOWN ? onKeyDown(event.getKeyCode(), event) : onKeyUp(event.getKeyCode(), event);
+        return event.dispatch(this);
     }
     @Override public boolean dispatchTouchEvent(MotionEvent event) { return window.getDecorView().dispatchTouchEvent(event) || onTouchEvent(event); }
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {

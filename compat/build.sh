@@ -49,6 +49,7 @@ c format compat/log/src/format.c -O2 -Wall -Werror
 safe_library liblog log "$work/format.o"
 safe_library libmediandk media
 safe_library libOpenSLES opensles
+safe_library libaaudio aaudio
 
 # These belong to the drawing in runtime/graphics. They offer all that they have.
 c live_egl runtime/graphics/live-egl.c

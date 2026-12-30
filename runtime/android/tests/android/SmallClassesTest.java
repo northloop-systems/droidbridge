@@ -161,6 +161,7 @@ final class SmallClassesTest {
         Check.that(sensors.getDefaultSensor(1) == null && !sensors.registerListener(null, null, 0), "no sensors");
         AudioManager audio = new AudioManager();
         Check.that(audio.getStreamVolume(3) > 0 && audio.getStreamVolume(3) <= audio.getStreamMaxVolume(3), "the sound is on");
+        Check.equal(java.util.Arrays.asList("48000", "480", null), java.util.Arrays.asList(audio.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE), audio.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER), audio.getProperty("other")));
         new PhoneStateListener().onCallStateChanged(0, "");
         ContentObserver observer = new ContentObserver(null) { };
         observer.onChange(true);

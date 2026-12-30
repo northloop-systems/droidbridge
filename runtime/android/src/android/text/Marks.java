@@ -22,7 +22,7 @@ final class Marks {
         if (!(from instanceof Spanned)) return;
         Spanned marked = (Spanned) from;
         for (Object what : marked.getSpans(start, end, Object.class)) {
-            if (find(what) != null) continue;
+            if (what instanceof NoCopySpan || find(what) != null) continue;
             set(what, at + Math.max(start, marked.getSpanStart(what)) - start, at + Math.min(end, marked.getSpanEnd(what)) - start, marked.getSpanFlags(what));
         }
     }

@@ -47,6 +47,48 @@ static GLuint ref(const Names &names, GLuint n) {
     check(names.count(n), "missing object " + to_string(n));
     return names.at(n);
 }
+/// How many bytes a picture of this size takes.
+static size_t needed(int width,int height,int layers,GLenum format,GLenum type) {
+    size_t each;
+    switch(format){
+        case GL_RED: case GL_ALPHA: case GL_LUMINANCE: each=1;break;
+        case GL_RG: case GL_LUMINANCE_ALPHA: each=2;break;
+        case GL_RGB: each=3;break;
+        case GL_RGBA: each=4;break;
+        default: throw runtime_error("unsupported texture format");
+    }
+    switch(type){
+        case GL_UNSIGNED_BYTE:break;
+        case GL_HALF_FLOAT:each*=2;break;
+        case GL_FLOAT:each*=4;break;
+        case GL_UNSIGNED_SHORT_5_6_5:
+        case GL_UNSIGNED_SHORT_4_4_4_4:
+        case GL_UNSIGNED_SHORT_5_5_5_1:each=2;break;
+        default: throw runtime_error("unsupported texture type");
+    }
+    check(width>0 && height>0 && layers>0,"texture without a size has data");
+    GLint alignment;
+    glGetIntegerv(GL_UNPACK_ALIGNMENT,&alignment);
+    size_t row=width*each,stride=(row+alignment-1)/alignment*alignment;
+    return stride*(size_t(height)*layers-1)+row;
+}
+// Apps may keep depth and stencil in two buffers, as phones can. Desktop drivers
+// refuse that, so each such buffer has room for both, and the one with the depth is used.
+static GLenum together(GLenum format) {
+    return format==GL_DEPTH_COMPONENT16||format==GL_DEPTH_COMPONENT24||format==GL_STENCIL_INDEX8?GL_DEPTH24_STENCIL8:format;
+}
+static GLuint attached(GLenum to,GLenum part) {
+    GLint kind=0,name=0;
+    glGetFramebufferAttachmentParameteriv(to,part,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,&kind);
+    if(kind!=GL_RENDERBUFFER) return 0;
+    glGetFramebufferAttachmentParameteriv(to,part,GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,&name);
+    return name;
+}
+static void attach(GLenum to,GLenum part,GLenum kind,GLuint buffer) {
+    GLuint depth=buffer && part==GL_STENCIL_ATTACHMENT?attached(to,GL_DEPTH_ATTACHMENT):0;
+    glFramebufferRenderbuffer(to,part,kind,depth?depth:buffer);
+    if(buffer && part==GL_DEPTH_ATTACHMENT && attached(to,GL_STENCIL_ATTACHMENT)) glFramebufferRenderbuffer(to,GL_STENCIL_ATTACHMENT,kind,buffer);
+}
 static void init(int w,int h) {
     setenv("LIBGL_ALWAYS_SOFTWARE","1",1);
     setenv("__EGL_VENDOR_LIBRARY_FILENAMES","/usr/share/glvnd/egl_vendor.d/50_mesa.json",1);
@@ -159,8 +201,8 @@ int main(int argc,char **argv) try {
         else if(op=="glTexParameterf") glTexParameterf(n(0),n(1),f(2));
         else if(op=="glBindRenderbuffer") glBindRenderbuffer(n(0),ref(renderbuffer,n(1)));
         else if(op=="glFramebufferTexture2D") glFramebufferTexture2D(n(0),n(1),n(2),ref(texture,n(3)),n(4));
-        else if(op=="glFramebufferRenderbuffer") glFramebufferRenderbuffer(n(0),n(1),n(2),ref(renderbuffer,n(3)));
-        else if(op=="glRenderbufferStorage") glRenderbufferStorage(n(0),n(1),bounded(n(2),4096),bounded(n(3),4096));
+        else if(op=="glFramebufferRenderbuffer") attach(n(0),n(1),n(2),ref(renderbuffer,n(3)));
+        else if(op=="glRenderbufferStorage") glRenderbufferStorage(n(0),together(n(1)),bounded(n(2),4096),bounded(n(3),4096));
         else if(op=="glGenBuffers") gen(buffer,glGenBuffers);
         else if(op=="glGenVertexArrays") gen(vao,glGenVertexArrays);
         else if(op=="glCreateShader") shader[n(1)]=glCreateShader(n(0));
@@ -285,39 +327,31 @@ int main(int argc,char **argv) try {
             auto bytes=blob(a.at(8));
             check(bytes.size()==size_t(size),"bad compressed texture size");
             glCompressedTexSubImage2D(n(0),n(1),n(2),n(3),width,height,n(6),size,bytes.data());
-        } else if(op=="glTexImage2D"||op=="glTexSubImage2D"){
-            bool sub=op=="glTexSubImage2D";
-            int width=bounded(n(sub?4:3),4096),height=bounded(n(sub?5:4),4096);
-            auto b=blob(a.at(8));
-            bool empty=b.empty();
-            check(!sub || !empty || !width || !height,"missing texture data");
-            if(!empty) {
-                int channels;
-                switch(n(6)){
-                    case GL_RED: case GL_ALPHA: channels=1;break;
-                    case GL_RG: channels=2;break;
-                    case GL_RGB: channels=3;break;
-                    case GL_RGBA: channels=4;break;
-                    default: throw runtime_error("unsupported texture format");
-                }
-                int bytes=channels;
-                switch(n(7)){
-                    case GL_UNSIGNED_BYTE:break;
-                    case GL_HALF_FLOAT:bytes*=2;break;
-                    case GL_FLOAT:bytes*=4;break;
-                    case GL_UNSIGNED_SHORT_5_6_5:
-                    case GL_UNSIGNED_SHORT_4_4_4_4:
-                    case GL_UNSIGNED_SHORT_5_5_5_1:bytes=2;break;
-                    default: throw runtime_error("unsupported texture type");
-                }
-                GLint alignment;
-                glGetIntegerv(GL_UNPACK_ALIGNMENT,&alignment);
-                size_t row=width*bytes, stride=(row+alignment-1)/alignment*alignment;
-                check(height>0 && b.size()>=stride*(height-1)+row,"texture upload truncated");
-            }
-            if(sub) glTexSubImage2D(n(0),n(1),n(2),n(3),width,height,n(6),n(7),b.data());
-            else glTexImage2D(n(0),n(1),n(2),width,height,n(5),n(6),n(7),empty?nullptr:b.data());
-        } else if(op=="glTexStorage2D") glTexStorage2D(n(0),n(1),n(2),bounded(n(3),4096),bounded(n(4),4096));
+        } else if(op=="glTexImage2D"||op=="glTexSubImage2D"||op=="glTexImage3D"||op=="glTexSubImage3D"){
+            bool sub=op=="glTexSubImage2D"||op=="glTexSubImage3D",flat=op[op.size()-2]=='2';
+            // The size, and after it the format, the type and the pixels.
+            int at=flat?(sub?4:3):(sub?5:3),format=flat?6:sub?8:7;
+            int width=bounded(n(at),4096),height=bounded(n(at+1),4096),layers=flat?1:bounded(n(at+2),2048);
+            auto b=blob(a.at(format+2));
+            check(!sub || !b.empty() || !width || !height || !layers,"missing texture data");
+            if(!b.empty()) check(b.size()>=needed(width,height,layers,n(format),n(format+1)),"texture upload truncated");
+            auto from=b.empty()?nullptr:b.data();
+            if(op=="glTexSubImage2D") glTexSubImage2D(n(0),n(1),n(2),n(3),width,height,n(6),n(7),from);
+            else if(op=="glTexImage2D") glTexImage2D(n(0),n(1),n(2),width,height,n(5),n(6),n(7),from);
+            else if(sub) glTexSubImage3D(n(0),n(1),n(2),n(3),n(4),width,height,layers,n(8),n(9),from);
+            else glTexImage3D(n(0),n(1),n(2),width,height,layers,n(6),n(7),n(8),from);
+        } else if(op=="glTexStorage3D") glTexStorage3D(n(0),n(1),n(2),bounded(n(3),4096),bounded(n(4),4096),bounded(n(5),2048));
+        else if(op=="glCompressedTexImage3D"||op=="glCompressedTexSubImage3D"){
+            bool sub=op=="glCompressedTexSubImage3D";
+            int at=sub?5:3,size=bounded(n(sub?9:7),256<<20);
+            int width=bounded(n(at),4096),height=bounded(n(at+1),4096),layers=bounded(n(at+2),2048);
+            auto b=blob(a.at(sub?10:8));
+            check(b.size()==size_t(size),"bad compressed texture size");
+            if(sub) glCompressedTexSubImage3D(n(0),n(1),n(2),n(3),n(4),width,height,layers,n(8),size,b.data());
+            else glCompressedTexImage3D(n(0),n(1),n(2),width,height,layers,n(6),size,b.data());
+        }
+        else if(op=="glFramebufferTextureLayer") glFramebufferTextureLayer(n(0),n(1),ref(texture,n(2)),n(3),n(4));
+        else if(op=="glTexStorage2D") glTexStorage2D(n(0),n(1),n(2),bounded(n(3),4096),bounded(n(4),4096));
         else if(op=="glTexParameteri") glTexParameteri(n(0),n(1),n(2));
         else if(op=="glActiveTexture") glActiveTexture(n(0));
         else if(op=="glPixelStorei"){

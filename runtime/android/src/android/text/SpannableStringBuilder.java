@@ -34,9 +34,13 @@ public class SpannableStringBuilder implements CharSequence, Spannable, Editable
             last = other.length();
         }
         CharSequence kept = taken.subSequence(first, last);
+        TextWatcher[] watchers = getSpans(0, length(), TextWatcher.class);
+        for (TextWatcher each : watchers) each.beforeTextChanged(this, start, end - start, kept.length());
         text.replace(start, end, kept.toString());
         marks.replaced(start, end, kept.length());
         marks.copy(kept, 0, kept.length(), start);
+        for (TextWatcher each : watchers) each.onTextChanged(this, start, end - start, kept.length());
+        for (TextWatcher each : watchers) each.afterTextChanged(this);
         return this;
     }
     @Override public SpannableStringBuilder replace(int start, int end, CharSequence source) { return replace(start, end, source, 0, source.length()); }

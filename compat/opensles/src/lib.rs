@@ -5,7 +5,7 @@
 pub mod abi;
 mod player;
 use abi::*;
-use core::{ffi::c_void, ptr};
+use core::{ffi::{c_char, c_void}, ptr};
 use ddb_system::Mutex;
 use player::{Callback, Player, MAX_BUFFERS, MAX_BYTES};
 
@@ -15,6 +15,11 @@ pub struct Fixed<T: 'static>(&'static T);
 #[no_mangle] pub static SL_IID_ENGINE: Fixed<InterfaceId> = Fixed(&ENGINE_ID);
 #[no_mangle] pub static SL_IID_PLAY: Fixed<InterfaceId> = Fixed(&PLAY_ID);
 #[no_mangle] pub static SL_IID_ANDROIDSIMPLEBUFFERQUEUE: Fixed<InterfaceId> = Fixed(&QUEUE_ID);
+#[no_mangle] pub static SL_IID_BUFFERQUEUE: Fixed<InterfaceId> = Fixed(&STANDARD_QUEUE_ID);
+#[no_mangle] pub static SL_IID_VOLUME: Fixed<InterfaceId> = Fixed(&VOLUME_ID);
+#[no_mangle] pub static SL_IID_ANDROIDCONFIGURATION: Fixed<InterfaceId> = Fixed(&CONFIGURATION_ID);
+/// No object has this one, but some apps play nothing if they cannot find its name.
+#[no_mangle] pub static SL_IID_RECORD: Fixed<InterfaceId> = Fixed(&RECORD_ID);
 
 static OBJECT_TABLE: ObjectVtable = ObjectVtable {
     realize, get_state, get_interface, destroy, resume: None, register_callback: None, abort_async: None,
@@ -31,11 +36,17 @@ static PLAY_TABLE: PlayVtable = PlayVtable {
     get_mask: None, set_marker: None, clear_marker: None, get_marker: None, set_period: None, get_period: None,
 };
 static QUEUE_TABLE: QueueVtable = QueueVtable { enqueue, clear, get_state: queue_state, register_callback };
+static VOLUME_TABLE: VolumeVtable = VolumeVtable {
+    set_level, get_level, get_most, set_mute, get_mute, enable_stereo: None, is_enabled_stereo: None, set_stereo: None, get_stereo: None,
+};
+static CONFIGURATION_TABLE: ConfigurationVtable = ConfigurationVtable { set: configure, get: configuration, acquire_java, release_java };
 /// The app knows an object by the address of a pointer to its functions.
 static OBJECTS: [Fixed<ObjectVtable>; 3] = [const { Fixed(&OBJECT_TABLE) }; 3];
 static ENGINE: Fixed<EngineVtable> = Fixed(&ENGINE_TABLE);
 static PLAY: Fixed<PlayVtable> = Fixed(&PLAY_TABLE);
 static QUEUE: Fixed<QueueVtable> = Fixed(&QUEUE_TABLE);
+static VOLUME: Fixed<VolumeVtable> = Fixed(&VOLUME_TABLE);
+static CONFIGURATION: Fixed<ConfigurationVtable> = Fixed(&CONFIGURATION_TABLE);
 fn address<T>(of: &'static Fixed<T>) -> *const *const T { ptr::from_ref(of).cast() }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -98,12 +109,16 @@ unsafe extern "C" fn get_interface(object: Object, id: Iid, out: *mut c_void) ->
     let Some(kind) = kind(object).filter(|_| !out.is_null() && !id.is_null()) else { return INVALID; };
     let out = out.cast::<*const c_void>();
     out.write(ptr::null());
-    let ready = if kind == Kind::Player { player::ready(|_| Ok(())) == SUCCESS } else { STATES.lock()[kind as usize] == REALIZED };
+    // An app says how it wants to play before the player is ready.
+    let early = *id == CONFIGURATION_ID;
+    let ready = if kind == Kind::Player { player::with(|player| if player.realized || early { Ok(()) } else { Err(PRECONDITIONS) }) == SUCCESS } else { STATES.lock()[kind as usize] == REALIZED };
     if !ready { return PRECONDITIONS; }
     out.write(match (kind, *id) {
         (Kind::Engine, ENGINE_ID) => address(&ENGINE).cast(),
         (Kind::Player, PLAY_ID) => address(&PLAY).cast(),
-        (Kind::Player, QUEUE_ID) => address(&QUEUE).cast(),
+        (Kind::Player, QUEUE_ID | STANDARD_QUEUE_ID) => address(&QUEUE).cast(),
+        (Kind::Player, VOLUME_ID) => address(&VOLUME).cast(),
+        (Kind::Player, CONFIGURATION_ID) => address(&CONFIGURATION).cast(),
         _ => return UNSUPPORTED,
     });
     SUCCESS
@@ -133,7 +148,7 @@ unsafe fn read_player(source: *const DataSource, sink: *const DataSink) -> Resul
     let (source, sink) = (source.as_ref().ok_or(INVALID)?, sink.as_ref().ok_or(INVALID)?);
     if source.locator.is_null() || source.format.is_null() || sink.locator.is_null() { return Err(INVALID); }
     // Each of these starts with its kind.
-    if source.locator.cast::<u32>().read() != ANDROID_SIMPLE_QUEUE || source.format.cast::<u32>().read() != PCM || sink.locator.cast::<u32>().read() != OUTPUT_MIX { return Err(UNSUPPORTED); }
+    if ![ANDROID_SIMPLE_QUEUE, BUFFER_QUEUE].contains(&source.locator.cast::<u32>().read()) || source.format.cast::<u32>().read() != PCM || sink.locator.cast::<u32>().read() != OUTPUT_MIX { return Err(UNSUPPORTED); }
     let format = source.format.cast::<PcmFormat>().read();
     let rate = format.samples_per_sec / 1000;
     if !(8000..=192_000).contains(&rate) || !(1..=2).contains(&format.num_channels) || (format.bits_per_sample, format.container_size, format.endianness) != (16, 16, LITTLE_ENDIAN) { return Err(UNSUPPORTED); }
@@ -145,7 +160,7 @@ unsafe extern "C" fn create_audio_player(engine: Engine, out: *mut Object, sourc
     if out.is_null() { return INVALID; }
     out.write(ptr::null());
     if engine != address(&ENGINE) { return INVALID; }
-    code(has_all(count, ids, required, &[PLAY_ID, QUEUE_ID]).and_then(|()| {
+    code(has_all(count, ids, required, &[PLAY_ID, QUEUE_ID, STANDARD_QUEUE_ID, VOLUME_ID, CONFIGURATION_ID]).and_then(|()| {
         let player = read_player(source, sink)?;
         if *STATES.lock() != [REALIZED; 2] { return Err(PRECONDITIONS); }
         player::start(player)?;
@@ -194,3 +209,33 @@ unsafe extern "C" fn register_callback(queue: Queue, function: Option<BufferCall
         Ok(())
     })
 }
+
+unsafe extern "C" fn set_level(volume: Volume, level: i16) -> ResultCode {
+    if volume != address(&VOLUME) || level > 0 { return INVALID; }
+    player::ready(|player| { player.level = level; Ok(()) })
+}
+unsafe extern "C" fn get_level(volume: Volume, out: *mut i16) -> ResultCode {
+    if volume != address(&VOLUME) || out.is_null() { return INVALID; }
+    player::ready(|player| { out.write(player.level); Ok(()) })
+}
+unsafe extern "C" fn get_most(volume: Volume, out: *mut i16) -> ResultCode {
+    if volume != address(&VOLUME) || out.is_null() { return INVALID; }
+    out.write(0);
+    SUCCESS
+}
+unsafe extern "C" fn set_mute(volume: Volume, mute: u32) -> ResultCode {
+    if volume != address(&VOLUME) { return INVALID; }
+    player::ready(|player| { player.mute = mute != 0; Ok(()) })
+}
+unsafe extern "C" fn get_mute(volume: Volume, out: *mut u32) -> ResultCode {
+    if volume != address(&VOLUME) || out.is_null() { return INVALID; }
+    player::ready(|player| { out.write(player.mute.into()); Ok(()) })
+}
+
+/// What kind of sound it is, or how soon it must be heard, changes nothing here.
+unsafe extern "C" fn configure(it: Configuration, key: *const c_char, value: *const c_void, _size: u32) -> ResultCode {
+    if it != address(&CONFIGURATION) || key.is_null() || value.is_null() { INVALID } else { SUCCESS }
+}
+unsafe extern "C" fn configuration(_: Configuration, _: *const c_char, _: *mut u32, _: *mut c_void) -> ResultCode { UNSUPPORTED }
+unsafe extern "C" fn acquire_java(_: Configuration, _: u32, _: *mut *mut c_void) -> ResultCode { UNSUPPORTED }
+unsafe extern "C" fn release_java(_: Configuration, _: u32) -> ResultCode { SUCCESS }

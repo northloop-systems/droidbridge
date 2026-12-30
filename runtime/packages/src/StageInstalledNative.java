@@ -38,10 +38,10 @@ public final class StageInstalledNative {
     private static final Set<String> SYSTEM = Set.of("libc.so", "libdl.so", "libm.so");
     /** DroidBridge has these. */
     private static final Set<String> SUPPORTED = Set.of("liblog.so", "libandroid.so", "libEGL.so", "libGLESv2.so",
-            "libGLESv3.so", "libGLESv1_CM.so", "libOpenSLES.so", "libmediandk.so", "libstdc++.so", "libz.so");
+            "libGLESv3.so", "libGLESv1_CM.so", "libOpenSLES.so", "libaaudio.so", "libmediandk.so", "libstdc++.so", "libz.so");
     /** Android has these too, and would never use an app's own instead. */
     private static final Set<String> UNSUPPORTED = Set.of("libOpenMAXAL.so", "libnativewindow.so",
-            "libvulkan.so", "libjnigraphics.so", "libaaudio.so", "libcamera2ndk.so");
+            "libvulkan.so", "libjnigraphics.so", "libcamera2ndk.so");
 
     private record Library(Path file, long size, ElfLibrary elf) { }
 
