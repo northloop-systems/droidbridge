@@ -54,6 +54,8 @@ final class Calls {
             throw error;
         }
     }
+    /** Before the engine makes a frame. */
+    private static void frame() { Patch.beforeFrame(); }
     /** For FromReflectedMethod. */
     private static String signature(Object executable) {
         MethodType type = executable instanceof Method

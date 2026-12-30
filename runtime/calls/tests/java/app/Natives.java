@@ -27,6 +27,7 @@ public class Natives {
     static native int depth(int left);
     static native void failing(String message);
     static native String caught(Target target);
+    static native void loads(String how, String what, Object reflected);
     static native int reflected(Object method, Object constructor, Object field, Target target);
 
     // Strings and arrays

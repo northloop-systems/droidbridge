@@ -1,5 +1,5 @@
 //! The app's libraries.
-use super::{complain, give_up, threads};
+use super::{complain, give_up, patch, threads};
 use crate::link::{Channel, Side, PAYLOAD};
 use core::{ffi::{c_char, c_void, CStr}, mem::transmute, ptr::NonNull};
 use ddb_system::{ignore_broken_pipes, text, Library, Mutex};
@@ -41,6 +41,9 @@ pub fn load(channel: &Channel) {
         let Some(place) = all.get_mut(*count) else { return channel.answer(Side::Guest, [1, 0], &[b"too many libraries"]); };
         *place = Some(library);
         *count += 1;
+    }
+    if path == patch::PATH {
+        return if patch::start(library) { channel.answer(Side::Guest, [0, 0], &[]) } else { channel.answer(Side::Guest, [1, 0], &[b"it does not want to"]) };
     }
     // From here on the payload is no longer the path, as this may call Java.
     let version = library.symbol(c"JNI_OnLoad").map_or(0, |start| {

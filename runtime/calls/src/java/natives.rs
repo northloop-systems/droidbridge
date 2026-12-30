@@ -1,11 +1,17 @@
 //! Functions for Java's native methods. Java needs a real one for each, so there is a row of them
 //! that only differ in where they are; that says which method it is.
-use super::{ask_app_in_place, give_up, mine, jni::{address, Env, Object}};
+use super::{ask_app_in_place, give_up, mine, shared, jni::{address, Env, Object}};
 use crate::link::{ask, jni::REGISTER_NATIVES, shape};
 use std::{arch::global_asm, collections::HashMap, ffi::CString, ptr, slice, sync::{Mutex, OnceLock}};
 
 const MOST: usize = 8192;
-struct Native { function: u64, kinds: Vec<u8>, result: u8 }
+struct Native {
+    function: u64, kinds: Vec<u8>, result: u8,
+    /// The engine's one that makes a frame. A patch is called before.
+    frame: bool,
+}
+/// Unity's name and type for that.
+const FRAME: (&[u8], &[u8]) = (b"nativeRender", b"()Z");
 static ALL: [OnceLock<Native>; MOST] = [const { OnceLock::new() }; MOST];
 /// Those that have a place already, by the app's function and the type.
 type Known = HashMap<(u64, Vec<u8>), usize>;
@@ -38,6 +44,7 @@ unsafe extern "C" fn called(number: usize, saved: *const u64, mut stack: *const 
     let (numbers, fractions) = unsafe { (slice::from_raw_parts(saved, 6), slice::from_raw_parts(saved.add(6), 8)) };
     // The first is the environment, and the second the object or class.
     let env = Env::from_address(numbers[0]);
+    if native.frame { env.call_plain(shared().class, shared().frame); }
     let (mut numbers, mut fractions) = (numbers[1..].iter(), fractions.iter());
     // Java's threads have little room, and such calls can be within each other. So the arguments go
     // to the channel directly.
@@ -71,7 +78,7 @@ pub fn bind(env: Env, class: Object, name: &[u8], signature: &[u8], function: u6
         *known.entry((function, signature.to_vec())).or_insert(next)
     };
     let Some(place) = ALL.get(number) else { give_up("the app has too many native methods") };
-    place.get_or_init(|| Native { function, kinds, result });
+    place.get_or_init(|| Native { function, kinds, result, frame: (name, signature) == FRAME });
 
     let (Ok(name), Ok(signature)) = (CString::new(name), CString::new(signature)) else { return false; };
     // SAFETY: This only takes the address.

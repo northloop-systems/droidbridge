@@ -24,6 +24,7 @@ public final class InstalledLauncher {
                 sayAndroid();
                 Calls.start(app, INPUT.resolve("libddb_calls.so").toString());
                 Libraries.configure(app, INPUT.resolve("native-methods.txt"));
+                Patch.use(Patch.inside(WINDOW));
             } else {
                 NativeLoad.configure(app, arguments[1], INPUT.resolve("native-declarations.txt"));
             }

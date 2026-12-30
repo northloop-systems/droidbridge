@@ -176,6 +176,13 @@ NATIVE(jint, reflected, jobject method, jobject constructor, jobject field, jobj
     return E CallIntMethod(env, target, E FromReflectedMethod(env, method), 7) + E GetIntField(env, made, E GetFieldID(env, type, "i", "I"));
 }
 
+NATIVE(void, loads, jstring how, jstring what, jobject reflected) {
+    jclass system = E FindClass(env, "java/lang/System");
+    const char *name = E GetStringUTFChars(env, how, NULL);
+    jmethodID method = reflected ? E FromReflectedMethod(env, reflected) : E GetStaticMethodID(env, system, name, "(Ljava/lang/String;)V");
+    E CallStaticVoidMethod(env, system, method, what);
+}
+
 // Strings and arrays
 NATIVE(jstring, copy, jstring text) {
     jboolean copied = 5;

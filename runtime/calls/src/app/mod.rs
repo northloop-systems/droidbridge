@@ -5,6 +5,7 @@ use ddb_system::{Mutex, Writer, ERRORS};
 
 mod env;
 mod libraries;
+mod patch;
 mod registers;
 mod shapes;
 mod shared;

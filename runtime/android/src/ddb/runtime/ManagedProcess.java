@@ -47,6 +47,7 @@ final class ManagedProcess {
         try (AssetManager assets = new AssetManager(backend); AppStorage storage = new AppStorage(manifest.packageName)) {
             AppContext context = new AppContext(manifest, loader, assets, storage);
             Settings.Secure.ddbSetId(id(context));
+            KeyVault.open(storage);
             Process.ddbSetName(manifest.packageName);
             Environment.ddbSetStorage(new File(context.getDataDir(), "external"));
             Looper.RuntimeMain main = Looper.prepareMainLooperForRuntime();

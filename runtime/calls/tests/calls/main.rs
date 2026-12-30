@@ -102,6 +102,7 @@ fn writes(name: &str, wanted: &[&str]) {
 #[test] fn calls_back_and_forth() { good("nested"); }
 #[test] fn throws_and_catches() { good("exceptions"); }
 #[test] fn uses_reflected_members() { good("reflection"); }
+#[test] fn loads_libraries_for_the_app() { good("libraries"); }
 #[test] fn copies_strings() { good("strings"); }
 #[test] fn copies_arrays() { good("arrays"); }
 #[test] fn shares_memory() { writes("memory", &["DDB the app asks for a buffer of Java that it cannot see", "good"]); }

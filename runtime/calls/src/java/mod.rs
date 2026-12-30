@@ -25,7 +25,19 @@ fn give_up(why: &str) -> ! {
 }
 
 /// What stays the same once this has started.
-struct Shared { channels: &'static [Channel], vm: Vm, class: Object, find: u64, signature: u64, arrays: [Object; 8] }
+struct Shared {
+    channels: &'static [Channel], vm: Vm, class: Object, find: u64, signature: u64, frame: u64, arrays: [Object; 8],
+    /// Methods that load a library for this computer, each with the one that loads it for the app.
+    loaders: [(u64, u64); 2],
+    /// The class that has the second ones.
+    loader: Object,
+}
+impl Shared {
+    /// The app gets this method when it looks for that one, as its Java code does (src/launcher/prepare.rs).
+    fn method(&self, found: u64) -> u64 { self.loaders.iter().find(|loader| loader.0 == found).map_or(found, |loader| loader.1) }
+    /// The class to call this static method with, if the app has it from this one.
+    fn owner(&self, class: u64, method: u64) -> u64 { if self.loaders.iter().any(|loader| loader.1 == method) { self.loader.0 } else { class } }
+}
 // SAFETY: Global references and the numbers of methods can be used in any thread.
 unsafe impl Send for Shared {}
 // SAFETY: As above.
@@ -93,11 +105,15 @@ extern "system" fn Java_ddb_runtime_Calls_start(env: Env, class: Object) {
     let place = map(CHANNELS_AT, CHANNELS * size_of::<Channel>()).unwrap_or_else(|| give_up("the shared memory is missing"));
     // SAFETY: It is that large, stays, and any bytes are a channel.
     let channels = unsafe { slice::from_raw_parts(place.cast(), CHANNELS) };
+    let (system, own) = (env.find_class(c"java/lang/System"), env.find_class(c"ddb/runtime/NativeLoad"));
+    let loader = |name| (env.static_method(system, name, c"(Ljava/lang/String;)V"), env.static_method(own, name, c"(Ljava/lang/String;)V"));
     let made = Shared {
         channels, vm: env.vm(), class: env.keep(class),
         find: env.static_method(class, c"find", c"(Ljava/lang/String;)Ljava/lang/Class;"),
+        frame: env.static_method(class, c"frame", c"()V"),
         signature: env.static_method(class, c"signature", c"(Ljava/lang/Object;)Ljava/lang/String;"),
         arrays: [c"[Z", c"[B", c"[C", c"[S", c"[I", c"[J", c"[F", c"[D"].map(|name| env.keep(env.find_class(name))),
+        loaders: [loader(c"load"), loader(c"loadLibrary")], loader: env.keep(own),
     };
     let _ = SHARED.set(made);
     enter(MAIN, true);

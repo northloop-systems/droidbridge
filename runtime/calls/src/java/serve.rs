@@ -34,7 +34,7 @@ impl Work {
             ask::METHOD => {
                 // Java copies them before the method runs, which may use the channel again.
                 let values = channel.payload().as_ptr().expose_provenance() as u64;
-                let (object, method, class) = (second, third, fourth);
+                let (object, method, class) = (if function >= CALL_STATIC { shared().owner(second, third) } else { second }, third, fourth);
                 let exact = (CALL_NONVIRTUAL..CALL_NONVIRTUAL + 30).contains(&function);
                 let base = if exact { CALL_NONVIRTUAL } else if function < CALL { function } else if function < CALL_STATIC { CALL } else { CALL_STATIC };
                 let kind = TYPES[(function - base) / 3];
@@ -59,7 +59,8 @@ impl Work {
                 let (wanted, signature) = names(channel.payload());
                 let (wanted, signature) = (name(wanted), name(signature));
                 // SAFETY: They take a class and two texts.
-                answer(unsafe { env.plain(function, [second, wanted.as_ptr().expose_provenance() as u64, signature.as_ptr().expose_provenance() as u64, 0]) });
+                let found = unsafe { env.plain(function, [second, wanted.as_ptr().expose_provenance() as u64, signature.as_ptr().expose_provenance() as u64, 0]) };
+                answer(shared().method(found));
             }
             ask::REFLECTED => {
                 // SAFETY: It takes a method or constructor.
@@ -67,7 +68,7 @@ impl Work {
                 let signature = env.call_with(shared().class, shared().signature, Object(first));
                 let bytes = text::of(env, signature);
                 env.delete(signature);
-                channel.answer(Side::Host, [method, 0], &[&bytes]);
+                channel.answer(Side::Host, [shared().method(method), 0], &[&bytes]);
             }
             ask::THROW => {
                 let message = name(channel.payload());

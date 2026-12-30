@@ -64,6 +64,13 @@ public final class Checks {
         same(21 + 5, Natives.reflected(Target.class.getMethod("reflect", int.class), Target.class.getConstructor(int.class, String.class, double.class), Target.class.getField("i"), new Target()));
     }
 
+    /** An app's own code may ask Java to load a library, which has to go to the app's side. */
+    public static void libraries() throws Exception {
+        for (Object reflected : new Object[] {null, System.class.getMethod("load", String.class)})
+            same(true, fails(UnsatisfiedLinkError.class, () -> Natives.loads("load", "/a/libodd.so", reflected)).getMessage().startsWith("/fixture/libodd.so: "));
+        same(true, fails(UnsatisfiedLinkError.class, () -> Natives.loads("loadLibrary", "odd", null)).getMessage().startsWith("/fixture/libodd.so: "));
+    }
+
     public static void strings() {
         char[] large = new char[100_003];
         for (int i = 0; i < large.length; i++) large[i] = (char) (i * 7 % 0xd000);

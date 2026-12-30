@@ -72,7 +72,7 @@ below or brings along; the guest has no libc++ or NDK besides the app's own.
 
 | Export | When it is called |
 | --- | --- |
-| `int ddb_patch_start(const struct ddb_host *)` | Once, before the first frame. Return 0 to refuse; nothing else is called then. |
+| `int ddb_patch_start(const struct ddb_host *)` | Once, after the app's first frame, in which its engine gets ready. Return 0 to refuse; nothing else is called then. |
 | `void ddb_patch_frame(void)` | Before each frame. Optional. |
 | `int ddb_patch_key(int code, int meta, int typing)` | When a key goes down, with Android's key code and meta state. `typing` is 1 while a text field is open. Return 1 to hide the key from the app. Optional. |
 | `int ddb_patch_submit(void)` | After Enter in a single-line text field, once the app has the text. Return 1 to keep the field open. Optional. |

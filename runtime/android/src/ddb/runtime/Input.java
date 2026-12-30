@@ -10,6 +10,7 @@ import android.view.MotionEvent;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -19,8 +20,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -28,7 +31,7 @@ import java.util.function.Supplier;
  * (runtime/graphics/live.hpp): what happened, and where, or which key and what it typed.
  */
 final class Input {
-    private static final int DOWN = 0, UP = 1, DRAG = 2, HOVER = 7, SCROLL = 8, KEY_DOWN = 16, KEY_UP = 17;
+    private static final int DOWN = 0, UP = 1, DRAG = 2, HOVER = 7, SCROLL = 8, KEY_DOWN = 16, KEY_UP = 17, RESIZE = 32;
     private static final int RECORD = 12;
 
     private static final class Record {
@@ -51,6 +54,8 @@ final class Input {
     private final Supplier<Activity> front;
     private final List<Record> waiting = new ArrayList<>();
     private final Map<Integer, Held> held = new HashMap<>();
+    /** Those that are down in the window, which the app may not know yet. */
+    private final Set<Integer> pressed = new HashSet<>();
     private long touchedSince;
     private float x;
     private float y;
@@ -109,7 +114,11 @@ final class Input {
     private void give(Activity activity, Record record) {
         long time = SystemClock.uptimeMillis();
         if (record.what == KEY_DOWN || record.what == KEY_UP) {
-            key(activity, record, time);
+            ask(activity, record, time);
+            return;
+        }
+        if (record.what == RESIZE) {
+            if (Patch.current() != null) Patch.current().resize(new int[] {record.first, record.second});
             return;
         }
         float first = Float.intBitsToFloat(record.first), second = Float.intBitsToFloat(record.second);
@@ -153,8 +162,37 @@ final class Input {
         return found;
     }
 
+    /** If the app has a patch, that sees new keys first. */
+    private void ask(Activity activity, Record record, long time) {
+        int code = record.first & 0xffff, meta = record.first >>> 16;
+        boolean fresh = record.what == KEY_DOWN ? pressed.add(code) : pressed.remove(code) && record.what == KEY_DOWN;
+        Patch patch = Patch.current();
+        if (patch == null) {
+            key(activity, record, time, false);
+            return;
+        }
+        Handler main = new Handler(Looper.getMainLooper());
+        if (!fresh) {
+            patch.after(() -> main.post(() -> key(activity, record, time, false)));
+            return;
+        }
+        View field = activity.getCurrentFocus();
+        boolean typing = field instanceof EditText;
+        boolean enters = typing && ((EditText) field).isSingleLine() && (code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER);
+        patch.key(code, meta, typing, hidden -> main.post(() -> {
+            if (!hidden && enters) {
+                patch.submit(more -> main.post(() -> key(activity, record, time, more)));
+                return;
+            }
+            key(activity, record, time, hidden);
+            // The patch did what the field was for.
+            if (hidden && typing && code == KeyEvent.KEYCODE_ESCAPE)
+                for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) activity.dispatchKeyEvent(KeyEvent.ddbTyped(time, time, action, KeyEvent.KEYCODE_BACK, 0, 0, 0));
+        }));
+    }
+
     /** The key's number is in the lower half of the first number, and what else is held in the upper one. */
-    private void key(Activity activity, Record record, long time) {
+    private void key(Activity activity, Record record, long time, boolean hidden) {
         int code = record.first & 0xffff, meta = record.first >>> 16;
         boolean down = record.what == KEY_DOWN;
         Held key = held.get(code);
@@ -167,6 +205,7 @@ final class Input {
             activity.onUserInteraction();
         } else if (down) key.repeats++;
         else held.remove(code);
+        if (hidden) return;
         KeyEvent event = KeyEvent.ddbTyped(key.since, time, down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP, code, down ? key.repeats : 0, meta, record.second);
         // Android goes back when no part of an app wants the escape key.
         if (!activity.dispatchKeyEvent(event) && code == KeyEvent.KEYCODE_ESCAPE) activity.dispatchKeyEvent(event.ddbAs(KeyEvent.KEYCODE_BACK));

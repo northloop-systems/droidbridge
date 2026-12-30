@@ -95,6 +95,11 @@ impl Env {
         // SAFETY: The methods that are used with this are so.
         Object(unsafe { self.plain(CALL_STATIC + 2, [class.0, method, ptr::from_ref(&argument).expose_provenance() as u64, 0]) })
     }
+    /// Call a static method that takes and gives nothing.
+    pub fn call_plain(self, class: Object, method: u64) {
+        // SAFETY: As above.
+        unsafe { self.plain(CALL_STATIC + 3 * (TYPES.len() - 1) + 2, [class.0, method, 0, 0]); }
+    }
     pub fn delete(self, object: Object) {
         const DELETE_LOCAL: usize = 23;
         // SAFETY: It takes a reference of this thread.
