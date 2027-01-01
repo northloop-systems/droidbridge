@@ -4,6 +4,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
+#include <GLES2/gl2ext.h>
 #include "clipboard.hpp"
 #include "keys.hpp"
 #include <X11/XKBlib.h>
@@ -42,6 +43,12 @@ class Live {
     EGLDisplay egl=nullptr;
     EGLSurface surface=nullptr;
     GLuint screenBuffer=0;
+    // A graphics card that cannot draw on this X server draws here, and the
+    // finished picture is copied into the window.
+    bool copied=false,swapped=false;
+    GLuint copyBuffer=0,copyColor=0;
+    int copyWidth=0,copyHeight=0;
+    std::vector<unsigned char> copy;
     std::vector<char> data=std::vector<char>(1<<22);
     size_t begin=0,end=0;
     bool pressed=false,shown=false;
@@ -178,6 +185,75 @@ class Live {
         glBindFramebuffer(GL_READ_FRAMEBUFFER,read);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER,draw);
     }
+    /// Draws without a graphics card, on the processor.
+    static bool software() {
+        auto name=reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+        return !name||strstr(name,"llvmpipe")||strstr(name,"softpipe")||strstr(name,"swrast");
+    }
+    /// Use a graphics card without the X server. Invisible screens, such as Xvfb,
+    /// and remote ones have none of their own.
+    bool useCard() {
+        auto devices=reinterpret_cast<PFNEGLQUERYDEVICESEXTPROC>(eglGetProcAddress("eglQueryDevicesEXT"));
+        EGLDeviceEXT found[16];
+        EGLint count=0;
+        if(!devices||!devices(16,found,&count))return false;
+        for(int i=0;i<count;i++){
+            auto display=eglGetPlatformDisplay(EGL_PLATFORM_DEVICE_EXT,found[i],nullptr);
+            if(!display||!eglInitialize(display,nullptr,nullptr))continue;
+            EGLint attrs[]={EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES3_BIT,
+                EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_NONE};
+            EGLint version[]={EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE},one[]={EGL_WIDTH,1,EGL_HEIGHT,1,EGL_NONE};
+            EGLConfig config;
+            EGLint configs=0;
+            if(eglChooseConfig(display,attrs,&config,1,&configs)&&configs){
+                auto small=eglCreatePbufferSurface(display,config,one);
+                auto context=eglCreateContext(display,config,EGL_NO_CONTEXT,version);
+                if(small&&context&&eglMakeCurrent(display,small,small,context)&&!software()){
+                    egl=display;surface=small;
+                    return copied=true;
+                }
+            }
+            eglMakeCurrent(display,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
+            eglTerminate(display);
+        }
+        return false;
+    }
+    /// Make the picture for the window as large as that is now.
+    void sizeCopy() {
+        if(copyWidth==outWidth&&copyHeight==outHeight)return;
+        GLint renderbuffer;
+        glGetIntegerv(GL_RENDERBUFFER_BINDING,&renderbuffer);
+        if(!copyBuffer){glGenFramebuffers(1,&copyBuffer);glGenRenderbuffers(1,&copyColor);}
+        glBindRenderbuffer(GL_RENDERBUFFER,copyColor);
+        glRenderbufferStorage(GL_RENDERBUFFER,GL_RGBA8,outWidth,outHeight);
+        glBindRenderbuffer(GL_RENDERBUFFER,renderbuffer);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,copyBuffer);
+        glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_RENDERBUFFER,copyColor);
+        copyWidth=outWidth;copyHeight=outHeight;
+        copy.resize(size_t(outWidth)*outHeight*4);
+    }
+    /// Put the finished picture, which is upside down for OpenGL, into the window.
+    void present() {
+        GLint pack[4],buffer;
+        const GLenum packing[]={GL_PACK_ALIGNMENT,GL_PACK_ROW_LENGTH,GL_PACK_SKIP_ROWS,GL_PACK_SKIP_PIXELS};
+        for(int i=0;i<4;i++){glGetIntegerv(packing[i],&pack[i]);glPixelStorei(packing[i],i?0:4);}
+        glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&buffer);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER,0);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,copyBuffer);
+        glReadPixels(0,0,outWidth,outHeight,swapped?GL_BGRA_EXT:GL_RGBA,GL_UNSIGNED_BYTE,copy.data());
+        glBindBuffer(GL_PIXEL_PACK_BUFFER,buffer);
+        for(int i=0;i<4;i++)glPixelStorei(packing[i],pack[i]);
+        if(!swapped)for(size_t i=0;i<copy.size();i+=4)std::swap(copy[i],copy[i+2]);
+        int screen=DefaultScreen(x);
+        auto image=XCreateImage(x,DefaultVisual(x,screen),DefaultDepth(x,screen),ZPixmap,0,
+            reinterpret_cast<char*>(copy.data()),outWidth,outHeight,32,0);
+        if(!image)return;
+        image->byte_order=LSBFirst;
+        XPutImage(x,win,DefaultGC(x,screen),image,0,0,0,0,outWidth,outHeight);
+        XFlush(x);
+        image->data=nullptr; // It belongs to `copy`.
+        XDestroyImage(image);
+    }
     void show() {
         GLint read,draw;
         GLboolean mask[4],scissor=glIsEnabled(GL_SCISSOR_TEST);
@@ -189,12 +265,14 @@ class Live {
         glDisable(GL_SCISSOR_TEST);
         glColorMask(1,1,1,1);
         glClearColor(0,0,0,1);
+        if(copied)sizeCopy();
         glBindFramebuffer(GL_READ_FRAMEBUFFER,screenBuffer);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,copied?copyBuffer:0);
         glClear(GL_COLOR_BUFFER_BIT);
         auto a=area();
-        glBlitFramebuffer(0,0,width,height,a.x,outHeight-a.y-a.h,a.x+a.w,outHeight-a.y,GL_COLOR_BUFFER_BIT,GL_LINEAR);
-        eglSwapBuffers(egl,surface);
+        if(copied)glBlitFramebuffer(0,0,width,height,a.x,a.y+a.h,a.x+a.w,a.y,GL_COLOR_BUFFER_BIT,GL_LINEAR);
+        else glBlitFramebuffer(0,0,width,height,a.x,outHeight-a.y-a.h,a.x+a.w,outHeight-a.y,GL_COLOR_BUFFER_BIT,GL_LINEAR);
+        if(copied)present();else eglSwapBuffers(egl,surface);
         glBindFramebuffer(GL_READ_FRAMEBUFFER,read);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER,draw);
         glColorMask(mask[0],mask[1],mask[2],mask[3]);
@@ -281,12 +359,21 @@ public:
         EGLint version[]={EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};
         auto context=eglCreateContext(egl,config,EGL_NO_CONTEXT,version);
         need(surface&&context&&eglMakeCurrent(egl,surface,surface,context),"eglMakeCurrent failed");
+        // Who sets Mesa's variable wants to draw on the processor. The picture
+        // is copied as four bytes a pixel, in the order that nearly all have.
+        auto visual=DefaultVisual(x,DefaultScreen(x));
+        if(software()&&!getenv("LIBGL_ALWAYS_SOFTWARE")&&DefaultDepth(x,DefaultScreen(x))==24&&visual->red_mask==0xff0000&&visual->blue_mask==0xff){
+            auto slow=egl;auto slowSurface=surface;
+            if(useCard()){eglDestroyContext(slow,context);eglDestroySurface(slow,slowSurface);eglTerminate(slow);}
+            else need(eglMakeCurrent(egl,surface,surface,context),"eglMakeCurrent failed");
+        }
         // Presenting never blocks, so frames cannot pile up in the pipe.
         eglSwapInterval(egl,0);
         std::cerr<<glGetString(GL_RENDERER)<<" "<<glGetString(GL_VERSION)<<'\n';
         auto extensions=reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
         if(extensions&&strstr(extensions,"GL_KHR_texture_compression_astc_ldr"))
             close(open((dir+"/astc").c_str(),O_WRONLY|O_CREAT|O_CLOEXEC,0600));
+        swapped=extensions&&strstr(extensions,"GL_EXT_read_format_bgra");
         glGenFramebuffers(1,&screenBuffer);
         allocate();
         glBindFramebuffer(GL_FRAMEBUFFER,screenBuffer);
