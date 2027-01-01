@@ -41,6 +41,7 @@ pub fn run(jni: Jni, command: &str) {
         "conversion" => conversion(jni),
         "arrays" => arrays(jni),
         "names" => names(jni),
+        "device" => device(jni),
         "certificates" => certificates(jni),
         "worker" => worker(jni),
         "packs" => for pack in rest.split(' ') { let pack = java(jni, pack) as i64; jni.ask::<()>(VOID_V, null_mut(), PLAYER, "getAssetPackState", "(Ljava/lang/String;Lcom/unity3d/player/IAssetPackManagerStatusQueryCallback;)V", &[pack, 0]); }
@@ -219,6 +220,18 @@ fn names(jni: Jni) {
     assert_eq!(jni.length(splits), 2);
     assert_eq!([0, 1].map(|i| jni.text(jni.element(splits, i))), ["/fixture/split_one.apk", "/fixture/split_two.apk"]);
     assert_eq!([jni.element(splits, 2), jni.element(splits, -1)], [null_mut(); 2]);
+}
+
+/// How Unity asks for the ID of the device.
+fn device(jni: Jni) {
+    const SETTINGS: &str = "android/provider/Settings$Secure";
+    let resolver: Handle = jni.ask(OBJECT_V, null_mut(), "android/content/Context", "getContentResolver", "()Landroid/content/ContentResolver;", &[]);
+    let field = jni.method(jni.class(SETTINGS), "ANDROID_ID", "Ljava/lang/String;");
+    let name: Handle = jni.call(145, null_mut(), field, &[]);
+    assert!(!resolver.is_null());
+    let read = |name: Handle| jni.ask::<Handle>(STATIC_OBJECT_V, null_mut(), SETTINGS, "getString", "(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;", &[resolver as i64, name as i64]);
+    assert!(read(java(jni, "bluetooth_name")).is_null() && read(null_mut()).is_null());
+    see(format!("device {}", jni.text(read(name))));
 }
 
 /// The chain that Unity follows to the trusted certificates.

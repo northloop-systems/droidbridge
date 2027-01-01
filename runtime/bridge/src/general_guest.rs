@@ -10,6 +10,7 @@ mod arrays;
 mod audio;
 mod classes;
 mod clipboard;
+mod device;
 mod eos;
 mod input;
 mod inspect;

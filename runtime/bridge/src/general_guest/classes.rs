@@ -160,6 +160,8 @@ static NAMES: &[&CStr] = &[
     c"com/google/games/bridge/TokenResult",
     c"com/google/android/gms/common/api/ResultCallback",
     c"com/google/android/gms/common/api/ApiException",
+    c"android/content/ContentResolver",
+    c"android/provider/Settings$Secure",
     c"com/google/android/gms/auth/api/signin/GoogleSignInAccount",
     c"com/google/android/gms/games/Games",
     c"com/google/android/gms/games/PlayersClient",

@@ -1,6 +1,6 @@
 //! JNI for the app's main thread: classes, objects, references and calls of Java
 //! methods. Each call goes to the file here that knows the method.
-use super::{abi, app, args::Args, arrays, audio, classes, clipboard, eos, input, java, log::{note, note_text}, natives, owner_state, packs, play, pool, references::{Identity, Ref},
+use super::{abi, app, args::Args, arrays, audio, classes, clipboard, device, eos, input, java, log::{note, note_text}, natives, owner_state, packs, play, pool, references::{Identity, Ref},
     reflection, refresh, softinput, strings, threads, trust, workers, anything, g, Env, Handle, Native, super::{bytes, complain}};
 use core::{ffi::{c_char, c_void}, ptr::null_mut};
 
@@ -93,6 +93,7 @@ unsafe extern "system" fn member(_: *mut Env, class: Handle, name: *const c_char
         .or_else(|| audio::method_id(class, name, signature))
         .or_else(|| play::method_id(class, name))
         .or_else(|| app::method_id(name, signature))
+        .or_else(|| device::method_id(name, signature))
         .or_else(|| eos::method_id(class, name, signature))
         .or_else(|| java::method_id(name, signature))
         .or_else(|| packs::method_id(name, signature))
@@ -111,6 +112,7 @@ unsafe fn call(object: Handle, method: Handle, args: Args) -> Handle {
         .or_else(|| input::call(method, args))
         .or_else(|| clipboard::call(method))
         .or_else(|| app::call(method, args))
+        .or_else(|| device::call(method, args))
         .or_else(|| refresh::call(method, args))
         .unwrap_or_else(|| { note("a method that returns an object is unavailable"); null_mut() })
 }
@@ -137,7 +139,7 @@ unsafe extern "system" fn static_float_a(_: *mut Env, _: Handle, _: Handle, _: *
 unsafe extern "system" fn field(_: *mut Env, object: Handle, field: Handle) -> Handle { app::field(object, field).unwrap_or(null_mut()) }
 unsafe extern "system" fn static_field(_: *mut Env, _: Handle, field: Handle) -> Handle {
     if eos::object(field) { return field; }
-    play::field(field).or_else(|| app::static_field(field)).unwrap_or(null_mut())
+    play::field(field).or_else(|| app::static_field(field)).or_else(|| device::static_field(field)).unwrap_or(null_mut())
 }
 
 unsafe extern "system" fn new_array(_: *mut Env, length: i32, class: Handle, _: Handle) -> Handle {

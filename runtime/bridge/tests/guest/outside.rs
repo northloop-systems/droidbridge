@@ -126,3 +126,20 @@ fn saved_keys_survive_a_restart() {
     assert_eq!(game.seen(), ["read \"second\"", "read \"é\"", "read \"\""]);
     game.end();
 }
+
+#[test]
+fn each_save_is_a_device_of_its_own() {
+    let id = |save: &str| {
+        let mut game = Setup::new().file("save/.ddb-keychain", save).start();
+        for _ in 0..2 { game.say("device"); }
+        let (seen, kept) = (game.seen(), fs::read_to_string(game.at("save/.ddb-keychain")).unwrap());
+        game.end();
+        assert_eq!(seen[0], seen[1]);
+        (seen[0].strip_prefix("device ").unwrap().to_owned(), kept)
+    };
+    let (first, save) = id("account\0first\0");
+    assert!(first.len() == 16 && first.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{first}");
+    assert_eq!(save, format!("account\0first\0droidbridge.android_id\0{first}\0"));
+    assert_eq!(id(&save), (first.clone(), save));
+    assert_ne!(id("").0, first);
+}

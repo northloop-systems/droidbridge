@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "droidbridge"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "command-fds",
  "common",
